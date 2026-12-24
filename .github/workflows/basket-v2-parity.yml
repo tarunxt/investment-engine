@@ -30,7 +30,7 @@ jobs:
         run: node --test tests/basket-display-calculations.test.mjs tests/basket-submission-safety.test.mjs tests/basket-stable-row-order.test.mjs
       - name: Responsive presentation and selection parity
         run: node scripts/basket-v2-presentation-offline.mjs
-      - name: India native mock submission and reconciliation parity
+      - name: India & US native preview, approval, mock submission and reconciliation parity
         run: node scripts/basket-v2-india-payload-parity.mjs
       - name: US native fractional settings and popup tests
         run: npm run test:indmoney-basket-offline

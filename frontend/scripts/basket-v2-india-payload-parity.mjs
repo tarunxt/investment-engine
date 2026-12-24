@@ -7,7 +7,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 const fixture=path.join(path.dirname(fileURLToPath(import.meta.url)),'basket-submission-safety-playwright.mjs');
 function run(view) {
-  const result=spawnSync(process.execPath,[fixture],{env:{...process.env,BASKET_PARITY_VIEW:view},encoding:'utf8',timeout:240000,maxBuffer:16*1024*1024});
+  const result=spawnSync(process.execPath,[fixture],{env:{...process.env,BASKET_PARITY_VIEW:view,BASKET_US_ONLY:"false"},encoding:'utf8',timeout:240000,maxBuffer:16*1024*1024});
   if(result.status!==0)throw new Error(view+' native fixture did not pass: '+result.stderr+'\n'+result.stdout);
   const evidence=JSON.parse(result.stdout);
   assert.equal(evidence.presentation,view);
@@ -24,4 +24,5 @@ function deterministic(results){
     : row);
 }
 assert.deepEqual(deterministic(v2.results),deterministic(v1.results));
-console.log(JSON.stringify({market:'india',modes:v1.results.map(row=>row.mode),exactPayloads:Object.keys(v1.payloads),generatedAttemptReferenceValidated:true,duplicateSafety:true,realOrderRequests:0},null,2));
+assert.ok(v1.results.some(row=>row.mode==='us-native-final-preview' && row.realOrderRequests===0));
+console.log(JSON.stringify({markets:['india','us'],modes:v1.results.map(row=>row.mode),exactPayloads:Object.keys(v1.payloads),generatedAttemptReferenceValidated:true,duplicateSafety:true,realOrderRequests:0},null,2));

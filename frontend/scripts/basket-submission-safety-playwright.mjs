@@ -59,10 +59,31 @@ function SwingFixture() {
   </AuthContext.Provider>;
 }
 `;
+const usFixture = `
+const usStocks = [{symbol:'FIXSELL',settled:0.43219876,value:60,score:0,action:'Sell All',price:42.26}, {symbol:'FIXBUY',settled:0,value:0,score:100,action:'Buy New',price:15}];
+const usRows = usStocks.map(row=>({...row,listing:'NASDAQ:'+row.symbol,exchange:'NASDAQ',name:row.symbol,final:row.score,signed:row.score,units:row.settled,status:'Complete',scores:{technical:row.score},screeners:['Fixture screener']}));
+const usRevision={finalId:124,sequence:184,capturedAt:captured,finalRows:new Map(usRows.map(row=>[row.listing,row])),divisors:[],differences:[],saved:new Map(),originals:new Map()};
+const usUniverse=usRows.map(row=>({stock:{key:row.listing,symbol:row.symbol,exchange:row.exchange,rows:[],usIdentity:{holdingSafe:true}},detail:{calculatedScore:row.score,calculatedAction:row.action,technicalScanSourceRunId:null},formulaScore:row.score,formulaAction:row.action}));
+const usOrders=usRows.map((row,i)=>({id:'us-'+i,symbol:row.symbol,exchange:row.exchange,side:i?'BUY':'SELL',action:row.action,units:i?1:row.settled,baseUnits:i?1:row.settled,currentUnits:row.settled,price:row.price,lastPrice:row.price,amount:i?15:row.settled*row.price,availableBalance:940,percent:100,orderKind:'Market',stock:usUniverse[i].stock,detail:usUniverse[i].detail,technicalScan:null}));
+const usSnapshot={captured_at:captured,snapshot_date:captured.slice(0,10),parse_status:'parsed',holdings_count:1,reported_holdings_count:1,wallet_balance:940,current_value:60,holdings:[{symbol:'FIXSELL',quantity:0.43219876,current_value:60,invested_value:50}]};
+function UsFixture(){
+ const [selected,setSelected]=useState(new Set()),[view,setView]=useState(params.get('presentation')==='v2'?'v2':'v1');
+ function toggle(id){setSelected(previous=>{const next=new Set(previous); if(next.has(id))next.delete(id);else next.add(id);return next;});}
+ function toggleAll(ids){setSelected(previous=>{const next=new Set(previous),all=ids.every(id=>next.has(id));for(const id of ids)all?next.delete(id):next.add(id);return next;});}
+ return <ScopedZerodhaBasketPreviewDialog open={true} presentation={view} onPresentationChange={setView} loading={false} error={null} orders={usOrders} allocationUniverse={usUniverse} scoreSourceRuns={[]} selectedIds={selected} onClose={()=>{}} onToggle={toggle} onToggleAll={toggleAll} onToggleSection={(_,ids)=>toggleAll(ids)} onOrderKindChange={()=>{}} onPercentChange={()=>{}} onUnitsChange={()=>{}} onPlaceOrder={()=>{window.unexpectedUSExecution=(window.unexpectedUSExecution??0)+1;}} placing={false} detailsData={{portfolioSnapshot:usSnapshot}} historicalRows={[]} formulaConfig={{}} onFormulaConfigChange={()=>{}} buyThreshold={1.5} buyThresholdDraft='1.5' onBuyThresholdDraftChange={()=>{}} tradingViewMarket="us" basketBrokerLabel="IndMoney" basketCurrency="USD" basketTitle="IndMoney Final Order Basket" primaryButtonLabel="Review Final Order" scoreRevision={usRevision} />;
+}
+`;
 await writeFile(path.join(temporary,'entry.tsx'),entry
   .replace("import React from 'react';", "import React from 'react'; import {AuthContext} from '@/hooks/useAuth'; import {setWorkflowOwner} from '@/lib/workflowOwnerLifetime';")
-  .replace('<Fixture/>', "mode === 'swing' ? <SwingFixture/> : <Fixture/>") + swingFixture);
+  .replace('<Fixture/>', "mode === 'swing' ? <SwingFixture/> : mode === 'us' ? <UsFixture/> : <Fixture/>") + swingFixture + usFixture);
 await writeFile(path.join(temporary,'api.ts'),"export class APIError extends Error{constructor(status,message){super(message);this.status=status}};export class NetworkError extends Error{};export const apiService={zerodhaDisplayQuotes:async keys=>({quotes:[],missing:[],upstox_quotes:(new URL(location.href).searchParams.get('mode')==='missing'?[]:keys).map(instrument=>({instrument,isin:'IN0000000001',price:100,as_of:new Date(Date.now()-(new URL(location.href).searchParams.get('mode')==='stale'?180000:0)).toISOString(),source:'Upstox offline fixture'}))}),zerodhaQuoteCapabilities:async()=>({upstox_ltp_enabled:true}),getBasketScoreHistory:async p=>{const now=Date.now(),as_of=new Date(now).toISOString();return {market:'india',symbols:p.symbols,days:p.days,as_of,window_start:new Date(now-p.days*86400000).toISOString(),timezone:'Asia/Kolkata',truncated:false,notes:[],observations:[],basis:'workflow_final',workflow_finals:[{sequence:1,symbol:'ADD',exchange:'NSE',score:100,covered_at:as_of}]};},zerodhaOrders:async()=>{window.mockOrderChecks=(window.mockOrderChecks??0)+1;return {checked_at:new Date().toISOString(),data:location.search.includes('legacy-open')?[{order_id:'mock-open',status:'OPEN'}]:[]};},zerodhaPortfolioOverview:async()=>({latest:window.mockSynced?{captured_at:new Date(Date.now()+1).toISOString(),snapshot_date:new Date().toISOString().slice(0,10),holdings:[],holdings_count:0,positions:{net:[],day:[]},available_margin:9900,holdings_market_value:0}:{captured_at:'2026-01-01T00:00:00Z'}}),zerodhaSyncPortfolio:async()=>{window.mockSyncCalls=(window.mockSyncCalls??0)+1;window.mockSynced=location.search.includes('legacy-recovery');return {status:'queued'};},zerodhaBasketReconciliation:async tag=>{const mode=new URL(location.href).searchParams.get('mode');if(!/^cx[0-9a-f]{18}$/.test(tag))throw Error('Unexpected attempt tag');if(!['response-lost','placed','reduced','resolved'].includes(mode)){window.mockReceiptChecks=(window.mockReceiptChecks??0)+1;return {resolved:false,unresolved:1,expected:1,skipped:0,checked_at:new Date().toISOString(),orders:[],rows:[{exchange:'NSE',tradingsymbol:'ADD',transaction_type:'BUY',reviewed_quantity:9,skipped_quantity:0,state:'unverified',reason:'No matching Kite order'}]};}if(mode==='resolved')return {resolved:true,unresolved:0,expected:1,skipped:1,orders:[]};const quantity=mode==='reduced'?3:window.mockQuantity;return {resolved:true,unresolved:0,expected:1,skipped:mode==='reduced'?1:0,orders:[{exchange:'NSE',tradingsymbol:'ADD',transaction_type:'BUY',status:'COMPLETE',order_id:'mock-receipt',quantity,filled_quantity:quantity,average_price:100}]};},zerodhaPlaceProtectedMarketOrdersSequenced:async data=>{if(!/^cx[0-9a-f]{18}$/.test(data.basket_attempt))throw Error('Attempt did not carry its reference');window.mockCalls=(window.mockCalls??0)+1;window.mockQuantity=data.orders[0].quantity;window.mockPayload=structuredClone(data);const mode=new URL(location.href).searchParams.get('mode');if(mode==='race')await new Promise(resolve=>setTimeout(resolve,100));window.mockDispatched=mode==='response-lost';const base={sell_results:[],buy_results:[{exchange:'NSE',tradingsymbol:'ADD',transaction_type:'BUY',quantity:window.mockQuantity,status:'placed',order_id:'mock-receipt'}],skipped_buy_results:[],messages:[],placed_count:1,failed_count:0,skipped_count:0};if(mode==='placed')return base;if(mode==='reduced')return {...base,buy_results:[{...base.buy_results[0],quantity:3}],skipped_buy_results:[{exchange:'NSE',tradingsymbol:'ADD',transaction_type:'BUY',quantity:window.mockQuantity-3,status:'skipped',error:'Synthetic explicit reduction'}],skipped_count:1};if(mode==='empty-id')return {...base,buy_results:[{...base.buy_results[0],order_id:''}]};if(mode==='omitted')return {...base,buy_results:[],placed_count:0};if(mode==='counts')return {...base,placed_count:0};if(mode==='partial')return {...base,buy_results:[{...base.buy_results[0],quantity:3}]};if(mode==='definitive')throw new APIError(422,'Synthetic validation rejection');if(mode==='resolved')return {sell_results:[],buy_results:[],skipped_buy_results:[{exchange:'NSE',tradingsymbol:'ADD',transaction_type:'BUY',quantity:window.mockQuantity,status:'skipped',error:'Synthetic affordable quantity is zero'}],messages:[],placed_count:0,failed_count:0,skipped_count:1};throw new Error(window.mockDispatched?'Synthetic response lost after mock dispatch':'Synthetic timeout before mock dispatch');}};");
+// Synthetic broker read/approval responses. No URL outside localhost is permitted.
+await writeFile(path.join(temporary,'api.ts'),(await readFile(path.join(temporary,'api.ts'),'utf8'))+`
+const indiaHistory=apiService.getBasketScoreHistory;
+apiService.getBasketScoreHistory=async p=>p.market!=='us'?indiaHistory(p):({market:'us',symbols:p.symbols,days:p.days,as_of:p.as_of,window_start:new Date(Date.parse(p.as_of)-p.days*86400000).toISOString(),timezone:'UTC',truncated:false,notes:[],observations:[],basis:'workflow_final',workflow_finals:[]});
+apiService.indmoneyDisplayQuotes=async keys=>{const at=new Date().toISOString();return {provider:'Alpaca',feed:'iex',checked_at:at,missing:[],quote_estimates:[],quotes:keys.map(instrument=>({instrument,provider:'Alpaca',feed:'iex',currency:'USD',security_id:instrument,listing_mic:'XNAS',share_class:'common',price:instrument.endsWith('FIXSELL')?42.26:15,as_of:at,received_at:at,source:'US vendor Alpaca · IEX offline fixture'}))};};
+apiService.post=async (endpoint,body)=>{if(endpoint.endsWith('/approvals')){window.fixtureApprovals??=[];window.fixtureApprovals.push({endpoint,body:structuredClone(body)});return {id:55,approved_at:new Date().toISOString()};}if(endpoint.endsWith('/read'))return {};throw Error('Unexpected fixture POST: '+endpoint);};
+`);
 await writeFile(path.join(temporary,'loader.cjs'),`const ts=require(${JSON.stringify(require.resolve('typescript'))});module.exports=function(s){return ts.transpileModule(s,{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2020},fileName:this.resourcePath}).outputText;};`);
 await writeFile(path.join(temporary,'css-loader.cjs'),`module.exports=function(s){const names=[...s.matchAll(/\\.([a-zA-Z_][\\w-]*)/g)].map(m=>m[1]);return 'module.exports='+JSON.stringify(Object.fromEntries(names.map(n=>[n,n])))+';';};`);
 let browser,server;
@@ -86,6 +107,51 @@ try{
    await page.locator('[data-basket-presentation="'+presentation+'"]').waitFor();
    if(presentation==='v2') await page.getByRole('button',{name:'All columns',exact:true}).click();
  }
+ const us=await context.newPage(),usErrors=[];
+ us.on('pageerror',e=>{usErrors.push(e.message);console.error('US PAGEERROR',e.message);});
+ await us.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async content=>{window.fixtureClipboard=content;}}}));
+ await us.goto(viewUrl('us'));await fullColumns(us);
+ const usDialog=us.getByRole('dialog',{name:'IndMoney Final Order Basket',exact:true});
+ const reviewTrigger=usDialog.getByRole('button',{name:'Review Final Order',exact:true});
+ await reviewTrigger.waitFor();
+ assert.equal(await reviewTrigger.isDisabled(),true);
+ for(const symbol of ['FIXSELL','FIXBUY']){
+   const checkbox=usDialog.getByLabel('Select NASDAQ '+symbol,{exact:true});
+   await us.waitForFunction(s=>{const n=document.querySelector('[aria-label="Select NASDAQ '+s+'"]');return n&&!n.disabled;},symbol);
+   await checkbox.check();
+ }
+ await usDialog.getByRole('status').filter({hasText:'2 selected'}).waitFor();
+ await usDialog.getByRole('button',{name:presentation==='v1'?'Switch to Basket 2':'Switch to original Basket',exact:true}).click();
+ await us.locator('[data-basket-presentation="'+(presentation==='v1'?'v2':'v1')+'"]').waitFor();
+ await usDialog.getByRole('status').filter({hasText:'2 selected'}).waitFor();
+ assert.equal(await us.evaluate(()=>window.fixtureApprovals?.length??0),0);
+ await usDialog.getByRole('button',{name:presentation==='v1'?'Switch to original Basket':'Switch to Basket 2',exact:true}).click();
+ await fullColumns(us);
+ await reviewTrigger.click();
+ const usReview=us.getByRole('dialog',{name:'Review Final Order',exact:true});
+ await usReview.waitFor();
+ const copy=usReview.getByRole('button',{name:'Copy selected orders',exact:true});
+ await copy.click();
+ await us.getByText('Selected orders copied.',{exact:true}).waitFor();
+ const clipboard=await us.evaluate(()=>window.fixtureClipboard);
+ assert.match(clipboard,/NASDAQ:FIXSELL\tSELL\t0\.43219876\t/);
+ assert.match(clipboard,/NASDAQ:FIXBUY\tBUY\t/);
+ const freeze=usReview.getByRole('button',{name:'Freeze approved basket',exact:true});
+ await freeze.click();
+ await usReview.getByRole('button',{name:'Approval saved',exact:true}).waitFor();
+ assert.equal(await usReview.getByRole('button',{name:'Approval saved',exact:true}).isDisabled(),true);
+ const approvals=await us.evaluate(()=>window.fixtureApprovals.map(entry=>{const {request_id,...body}=entry.body;if(!request_id)throw Error('No approval request reference');return {...entry,body};}));
+ assert.equal(approvals.length,1);
+ const previewTotals=await usReview.locator('dl').first().innerText();
+ assert.equal(await us.evaluate(()=>window.unexpectedUSExecution??0),0);
+ await usReview.getByRole('button',{name:'Back to basket',exact:true}).click();
+ await usDialog.getByLabel('Select NASDAQ FIXSELL',{exact:true}).uncheck();
+ await usDialog.getByLabel('Select NASDAQ FIXBUY',{exact:true}).uncheck();
+ assert.equal(await reviewTrigger.isDisabled(),true);
+ assert.deepEqual(usErrors,[]);
+ results.push({mode:'us-native-final-preview',clipboard,approvals,previewTotals,realOrderRequests:0});
+ await us.close();
+ if(process.env.BASKET_US_ONLY!=='true'){
  const swing=await context.newPage(), swingErrors=[];
  swing.on('pageerror',error=>swingErrors.push(error.message));
  await swing.goto(viewUrl('swing'));await fullColumns(swing);
@@ -209,5 +275,6 @@ try{
  const race=await Promise.all(racers.map(page=>page.evaluate(()=>({mockCalls:window.mockCalls??0,confirmations:window.raceConfirmations,state:window.fixtureState,record:JSON.parse(localStorage.getItem('credx:zerodha:basket-attempt:v1:71'))}))));
  assert.equal(race.reduce((n,row)=>n+row.mockCalls,0),1);for(const row of race){assert.ok(row.state.blocked);assert.deepEqual(Object.keys(row.record).sort(),['startedAt','state','tag']);}
  results.push({mode:'two-page simultaneous admission',pages:race,totalMockCalls:1});await Promise.all(racers.map(page=>page.close()));
+ }
  assert.deepEqual(denied,[]);console.log(JSON.stringify({presentation,results,payloads,externalRequests:denied,realOrderRequests:0},null,2));
 }finally{if(browser)await browser.close();if(server)await new Promise(r=>server.close(r));await rm(temporary,{recursive:true,force:true});}
