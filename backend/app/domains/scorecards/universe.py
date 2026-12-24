@@ -82,28 +82,29 @@ def us_holding_key(holding):
     return (venue, symbol) if separator else ("US", venue)
 
 
-async def add_us_holding_directory(owner, holdings, registry, now):
-    """Admit holdings outside the selected scans using the existing listing directory."""
+async def add_us_input_directory(owner, requested, registry, now, *, frozen_roster=()):
+    """Recover only requested exact US listings, using already verified server evidence."""
     from .csv_import_identity import directory_for
+    from .us_merge_identity import admit_verified_inputs, missing_symbols
 
-    registered = {row["symbol"] for row in registry}
-    missing = {us_holding_key(holding)[1] for holding in holdings} - registered
-    missing = {symbol for symbol in missing if re.fullmatch(r"[A-Z0-9.-]{1,24}", symbol)}
-    if not missing:
-        return {}
-    directory, _ = await directory_for("us", owner, now)
-    sources = {}
-    for row in directory:
-        if row["symbol"] in missing and row["directory"] == "Nasdaq and SEC equity directories":
-            identity = row["identity"]
-            registry.append(identity)
-            sources[identity["instrument"]] = row["directory"]
-    # Keep every exact listing here so the resolver can reject a ticker-only
-    # holding when the directory has more than one possible venue.
+    sources = admit_verified_inputs(registry, requested, frozen_roster,
+                                    "Frozen Nasdaq and SEC rule roster")
+    missing = missing_symbols(registry, requested)
+    if missing:
+        directory, _ = await directory_for("us", owner, now)
+        sources.update(admit_verified_inputs(
+            registry, requested,
+            [row for row in directory if row["directory"] == "Nasdaq and SEC equity directories"],
+            "Nasdaq and SEC equity directories"))
     return sources
 
 
-async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify_us_holdings=False):
+async def add_us_holding_directory(owner, holdings, registry, now):
+    """Compatibility entry point for callers that only recover holdings."""
+    return await add_us_input_directory(owner, {us_holding_key(holding) for holding in holdings}, registry, now)
+
+
+async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify_us_holdings=False, us_identity_roster=()):
     india = workflow.portfolio == "india"
     market = "india" if india else "us"
     latest = uses_latest_snapshot(body, workflow.portfolio)
@@ -149,8 +150,27 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
                 registered.add(instrument)
             verified_candidates.append((reference, candidate))
 
-    holding_sources = (await add_us_holding_directory(owner, snap.holdings, registry, datetime.now(timezone.utc))
-                       if verify_us_holdings and not india else {})
+    # Parse the saved jobs before resolution: the recovery set must include Swing
+    # candidates, even when every rule-based screener returned zero matches.
+    swing_sources = []
+    for run, job in jobs:
+        if any((i.stage, i.market) != ("swing", market) for i in (analysis_run_identity(run), analysis_run_identity(job))) or not job.response or job.status not in ("partial", "completed"):
+            raise HTTPException(422, f"Job {job.id} is not a usable selected Swing source")
+        source = normalize_output(job.response, "swing")
+        if not source.rows:
+            raise HTTPException(422, f"Swing job {job.id} has no readable recommendations")
+        swing_sources.append((run, job, source))
+
+    identity_sources = {}
+    if not india:
+        from .us_merge_identity import normalized_key
+
+        requested = {us_holding_key(holding) for holding in snap.holdings}
+        requested.update(normalized_key(dict(obs.source_values).get("exchange_symbol"),
+                                        dict(obs.source_values).get("stock_symbol"))
+                         for _, _, source in swing_sources for obs in source.rows)
+        identity_sources = await add_us_input_directory(owner, requested, registry, datetime.now(timezone.utc),
+                                                       frozen_roster=us_identity_roster)
 
     def listing(venue, ticker, name, origin, *, job_id=None, screener_run=None):
         venue, ticker = str(venue or "").strip().upper(), str(ticker or "").strip().upper()
@@ -165,9 +185,12 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
                                **({"screener_run": screener_run} if screener_run else {})})
             return None
         key = f"{venue}:{ticker}"
-        return listings.setdefault(key, {"listing": key, "identity": identity, "exchange": venue, "symbol": ticker,
+        row = listings.setdefault(key, {"listing": key, "identity": identity, "exchange": venue, "symbol": ticker,
             "name": name or ticker, "origin": "contender", "units": 0, "settled": 0, "average_cost": None,
             "price": None, "value": 0, "weight": 0, "sector": None, "sources": []})
+        if key in identity_sources:
+            row["listing_identity_source"] = identity_sources[key]
+        return row
     for holding in snap.holdings:
         if india:
             venue, symbol = holding.get("exchange"), (holding.get("tradingsymbol") or "").split(":")[-1]
@@ -176,8 +199,6 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
         row = listing(venue, symbol, holding.get("company_name") or holding.get("name"), "holding")
         if not row:
             continue
-        if source := holding_sources.get(row["listing"]):
-            row["listing_identity_source"] = source
         isin = holding.get("isin") if india else None
         if isinstance(isin,str) and re.fullmatch(r"IN[A-Z0-9]{10}",isin):
             row["isin"] = isin
@@ -194,24 +215,22 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
     if india:
         for row in listings.values():
             row["weight"] = 100 * row["value"] / total if total and row["value"] is not None else None
-    for run, job in jobs:
-        if any((i.stage, i.market) != ("swing", market) for i in (analysis_run_identity(run), analysis_run_identity(job))) or not job.response or job.status not in ("partial", "completed"):
-            raise HTTPException(422, f"Job {job.id} is not a usable selected Swing source")
-        source = normalize_output(job.response, "swing")
-        if not source.rows:
-            raise HTTPException(422, f"Swing job {job.id} has no readable recommendations")
+    for run, job, source in swing_sources:
         blocks = {block.index:block for block in source.blocks}
         for observation in source.rows:
             raw = dict(observation.source_values)
+            block = blocks[observation.source.fragment]
+            original = dict(zip(block.headers, block.rows[observation.source.row-1]))
             row = listing(raw.get("exchange_symbol"), raw.get("stock_symbol"), raw.get("stock_name"), "swing", job_id=job.id)
             if not row:
+                if not india:
+                    unresolved[-1].update(run_id=run.id, name=raw.get("stock_name"),
+                                          original_headers=list(block.headers), original_row=original)
                 continue
             if row["origin"] == "holding":
                 row["origin"] = "both"
             if job.id not in row["sources"]:
                 row["sources"].append(job.id)
-            block = blocks[observation.source.fragment]
-            original = dict(zip(block.headers, block.rows[observation.source.row-1]))
             evidence.append({"original_headers":list(block.headers),"original_row":original,"listing": row["listing"], "run_id": run.id, "job_id": job.id, "model": job.model,
                              "source_time": utc(job.updated_at).isoformat(), "row": {k: str(v) if v is not None else None for k,v in raw.items()}})
     for reference, match in verified_candidates:
@@ -238,6 +257,10 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
             row.update(units=None, settled=None, weight=None, value=None)
     for row in listings.values():
         row.update(currency="INR" if india else "USD", position_status="unknown" if row["units"] is None else "held" if row["units"] else "absent")
+    if not india:
+        from .us_merge_identity import reconciliation
+
+        identity_coverage = reconciliation(snap.holdings_count, listings.values(), unresolved)
     captured = utc(snap.captured_at)
     cash = None
     if not research_only and not any(row["origin"] == "holding" for row in unresolved):
@@ -253,6 +276,7 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
             "currency": "INR" if india else "USD", "as_of": datetime.now(timezone.utc).isoformat(),
             "verified_listings":corrections, "snapshot_id": snap.id, "snapshot_at": captured.isoformat(), "swing_job_ids": selected,
             **({"snapshot_selection": "latest"} if latest else {}),
+            **({"identity_coverage": identity_coverage} if not india else {}),
             **({"holdings_reconciliation": "valuation_only_partial", "holdings_warnings": list(snap.parse_warnings)} if research_only else {}),
             "funds": {"type": "available_margin" if india else "wallet_balance", "value": snap.available_margin if india else None if research_only else snap.wallet_balance,"captured_at":captured.isoformat()},
             **({"spendable_cash": cash} if cash else {}),

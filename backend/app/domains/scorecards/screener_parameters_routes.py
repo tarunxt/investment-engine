@@ -338,7 +338,7 @@ async def stage_capture(db, owner, base, request, filename, raw, as_of, rows):
 
 
 async def save_capture(db, base, filename, raw, as_of, rows, *, waiting_only=False, source="Run parameters CSV",
-                       content_hash=None, input_coverage=None, repair_revision=None):
+                       content_hash=None, input_coverage=None, repair_revision=None, manifest_base=None):
     """Publish a validated capture while the caller holds the workflow lock."""
     content_hash = content_hash or sha256(raw).hexdigest()
     latest = await latest_for_source(db, base)
@@ -352,13 +352,14 @@ async def save_capture(db, base, filename, raw, as_of, rows, *, waiting_only=Fal
             raise HTTPException(409, "This run already has a CSV with the same or a later capture time.")
 
     now = datetime.now(timezone.utc)
-    cutoff = max(datetime.fromisoformat(base.manifest["as_of"]), datetime.fromisoformat(as_of)).isoformat()
+    source_manifest = manifest_base if manifest_base is not None else base.manifest
+    cutoff = max(datetime.fromisoformat(source_manifest["as_of"]), datetime.fromisoformat(as_of)).isoformat()
     if base.manifest["market"] == "india" and input_coverage is None:
         from .india_run_technicals import backfill
 
         rows = await backfill(db, base.manifest, rows, as_of)
-    manifest = {**base.manifest, "as_of": cutoff, "run_parameters": {
-        "sources": parameters.selected_sources(base.manifest), "eligible": len(rows), "rows": rows,
+    manifest = {**source_manifest, "as_of": cutoff, "run_parameters": {
+        "sources": parameters.selected_sources(source_manifest), "eligible": len(rows), "rows": rows,
         **({"input_coverage": input_coverage} if input_coverage is not None else {}),
         "csv": {"filename": filename, "source": source, "records": len(rows),
                 "data_as_of": as_of, "uploaded_at": now.isoformat(), "content_sha256": content_hash,

@@ -499,10 +499,12 @@ function Evidence({
         ["Inputs", manifest?.stocks.length ?? coverage.data?.listing_count],
         ["Verified listings", manifest?.verified_listings?.length],
         ["Unresolved inputs", manifest?.unresolved.length],
+        ["Holdings reconciled", manifest?.identity_coverage && `${manifest.identity_coverage.holdings_resolved}/${manifest.identity_coverage.holdings_expected}`],
         ["Evidence cutoff", manifest?.as_of ? formatApiTimestamp(manifest.as_of) : undefined],
         ["Expected", published?.expected], ["Assessed", published?.covered],
       ]}>
         <Feedback query={coverage}/>
+        {manifest?.identity_coverage?.blocker && <p role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">{manifest.identity_coverage.blocker}</p>}
         {!!manifest?.unresolved.length && <Table columns={["Listing", "Source", "Reason"]} empty="No unresolved input listings."
           rows={manifest.unresolved.map((row, index) => ({ key: index, cells: [
             String(row.listing ?? row.symbol ?? "—"), String(row.origin ?? "—"), String(row.reason ?? "—"),
