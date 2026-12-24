@@ -265,12 +265,13 @@ def test_filing_evidence_remains_a_filing_not_an_urgent_exit():
 @pytest.mark.asyncio
 async def test_current_exit_coverage_latest_owner_capture_and_exact_evidence(monkeypatch):
     from app.domains.portfolio_events.exit_read import current_exit_coverage
+    from app.domains.runs.models import AutoRebalanceWorkflow, AutoRebalanceWorkflowStage
     from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
 
     engine = create_async_engine("sqlite+aiosqlite://")
     try:
         async with engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all, tables=[User.__table__, ZerodhaPortfolioSnapshot.__table__, PortfolioRiskSnapshot.__table__])
+            await connection.run_sync(Base.metadata.create_all, tables=[User.__table__, ZerodhaPortfolioSnapshot.__table__, PortfolioRiskSnapshot.__table__, AutoRebalanceWorkflow.__table__, AutoRebalanceWorkflowStage.__table__])
         factory = async_sessionmaker(engine, expire_on_commit=False)
         at = stamp("2026-12-10T22:00:00Z")
         def capture(owner, captured, symbol):
@@ -312,3 +313,68 @@ async def test_us_exit_registry_reuses_only_exact_owner_capture_and_held_roles(m
     assert len(registry) == 2
     holdings, gaps = snapshot_holdings_with_gaps(snapshot, "us", registry)
     assert not holdings and len(gaps) == 1
+
+
+def test_shadow_setup_support_does_not_use_decision_candle_or_activate_level():
+    from app.domains.portfolio_events.protective_setups import candidates, CARDS
+
+    start = stamp("2026-09-01T20:00:00Z")
+    bars = []
+    schedule = {}
+    for i in range(70):
+        at = start + timedelta(days=i)
+        day = at.date().isoformat()
+        center = 100 + i / 10
+        low = center - 1
+        if i == 45:
+            low = 88
+        if i == 60:
+            low = 96
+        if i == 69:
+            low = 70  # the decision candle cannot become its own support
+        bars.append((day, (center, center+1, low, center, 100)))
+        schedule[day] = at.isoformat()
+    evidence = {"bars":bars, "session_times":schedule, "basis":"provider-split-adjusted",
+                "source":"https://example.test/verified", "decision_at":at.isoformat(), "received_at":at.isoformat()}
+    result = candidates("us", "NASDAQ:ABC", "us:test", evidence, cutoff=at)
+    assert set(result) == set(CARDS)
+    assert result[CARDS[0]]["support"] == 88
+    assert result[CARDS[0]]["support_date"] == bars[45][0]
+    assert result[CARDS[1]]["support"] == 96
+    assert result[CARDS[1]]["support_date"] == bars[60][0]
+    assert all(row["proposed_stop"] is None and row["review_only"] for row in result.values())
+    assert all(row["atr14"] for row in result.values())
+    evidence["basis"] = "unverified-provider"
+    assert all(row["status"] == "Unverified" for row in candidates("us", "NASDAQ:ABC", "us:test", evidence, cutoff=at).values())
+
+
+def test_shadow_output_full_universe_even_if_numeric_rows_omitted():
+    from app.domains.scorecards.protective_shadow import card_output
+    from app.domains.portfolio_events.protective_setups import CARDS
+
+    manifest = {"market":"india", "stocks":[{"listing":"NSE:A","isin":"INABCDEFGHI1"},
+                                          {"listing":"NSE:B","isin":"INABCDEFGHI2"}]}
+    result = card_output(manifest, CARDS[2])
+    assert result["input_count"] == 2
+    assert {row["listing"] for row in result["rows"]} == {"NSE:A", "NSE:B"}
+    assert result["known_supports"] == 0
+    assert all(row["status"] == "Unverified" for row in result["rows"])
+
+
+@pytest.mark.asyncio
+async def test_shadow_receipt_exact_owner_capture_identity_only():
+    from app.domains.portfolio_events.exit_read import add_current_shadow
+
+    at = stamp("2026-12-10T22:00:00Z")
+    snapshot = SimpleNamespace(id=42, captured_at=at)
+    def document(owner=1, capture=at):
+        return SimpleNamespace(id=17, summary_json={"manifest":{"owner_id":owner,"market":"india","snapshot_at":capture.isoformat(),
+            "stocks":[{"listing":"NSE:ABC","isin":"INABCDEFGHI1","origin":"both",
+                       "protective_setup_proposals":{"review_only":True, "active_level":None, "proposals":{}}}]}})
+    projection = {"rows":[{"listing":"NSE:ABC","identity":"INABCDEFGHI1"},
+                           {"listing":"NSE:ABC","identity":"INABCDEFGHI2"}]}
+    db = SimpleNamespace(scalars=AsyncMock(return_value=SimpleNamespace(all=lambda:[document(owner=2),
+        document(capture=at-timedelta(days=1)),document()])))
+    result = await add_current_shadow(db, 1, "india", snapshot, projection)
+    assert result["rows"][0]["shadow_proposals"]["input_revision"] == 17
+    assert "shadow_proposals" not in result["rows"][1]

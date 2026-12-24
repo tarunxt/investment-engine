@@ -4,6 +4,8 @@ import { useContext, useEffect, useState } from "react";
 import { AuthContext } from "@/hooks/useAuth";
 import { URLs } from "@/lib/urls";
 import { apiService } from "@/services/api";
+import { ProtectiveShadow } from "@/components/scorecards/ProtectiveShadow";
+import type { ProtectiveShadowProposal } from "@/lib/independentScorecards";
 
 export type ExitMarket = "india" | "us";
 type Evidence = {
@@ -17,6 +19,7 @@ export type ExitCoverageRow = {
   active_level: number | null; verified_ltp: number | null; distance_percent: number | null;
   threat_score: number | null; technical_evidence: Evidence | null; filings: Evidence[];
   identity_reason: string | null;
+  shadow_proposals?: {input_revision: number; proposals: Record<string, ProtectiveShadowProposal>};
 };
 type Track = {status: string; blocker: string; assessed: number; legacy_checked_at: string | null; next_scheduled_run?: string | null};
 type ExitCoverage = {
@@ -112,7 +115,8 @@ export function ExitScans({market}: {market: ExitMarket}) {
             <td className="p-2">{price(row.active_level, market)}</td><td className="p-2">{price(row.verified_ltp, market)}</td><td className="p-2">Unavailable</td>
             <td className="p-2 text-amber-800">{row.technical_status}</td>
             <td className="p-2">{row.technical_evidence ? <details><summary>{row.technical_evidence.status} · historical only</summary>
-              <p>Previous support {price(row.technical_evidence.support, market)} · completed close {price(row.technical_evidence.close, market)}</p><EvidenceDetails evidence={row.technical_evidence}/></details> : "No matching saved check"}</td>
+              <p>Previous support {price(row.technical_evidence.support, market)} · completed close {price(row.technical_evidence.close, market)}</p><EvidenceDetails evidence={row.technical_evidence}/></details> : "No matching saved check"}
+              {row.shadow_proposals && <><p className="text-xs">Stage 3 input revision #{row.shadow_proposals.input_revision}</p><ProtectiveShadow compact rows={Object.values(row.shadow_proposals.proposals)}/></>}</td>
           </tr>)}</tbody>
         </table></div>
       </section>

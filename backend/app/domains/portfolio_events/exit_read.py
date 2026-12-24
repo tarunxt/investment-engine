@@ -47,6 +47,37 @@ async def saved_us_registry(db, owner, snapshot, records):
     return registry
 
 
+async def add_current_shadow(db, owner, market, snapshot, projection):
+    """Only publish shadow scorecard provenance matching the exact current capture."""
+    portfolio = "india" if market == "india" else "indmoney_us"
+    documents = (await db.scalars(select(Stage).join(Workflow).where(
+        Workflow.user_id == owner, Workflow.portfolio == portfolio, storage.of_kind("revision"),
+        Stage.summary_json["manifest"]["snapshot_id"].as_integer() == snapshot.id,
+    ).order_by(Stage.id.desc()).limit(10))).all()
+    for document in documents:
+        manifest = (document.summary_json or {}).get("manifest", {})
+        if (manifest.get("owner_id") != owner or manifest.get("market") != market
+                or market_archive.timestamp(manifest.get("snapshot_at")) != utc(snapshot.captured_at)):
+            continue
+        from app.domains.scorecards.og_advice_sources import manifest_identity
+
+        stocks = {}
+        for stock in manifest.get("stocks", []):
+            if stock.get("origin") in ("holding", "both"):
+                key = (stock["listing"], manifest_identity(stock, market))
+                if key in stocks:
+                    stocks[key] = None
+                else:
+                    stocks[key] = stock.get("protective_setup_proposals")
+        for row in projection["rows"]:
+            proposal = stocks.get((row["listing"], row["identity"])) if row["identity"] else None
+            if proposal:
+                row["shadow_proposals"] = {**proposal, "input_revision": document.id}
+        # Never replace a newer exact capture revision with older shadow output.
+        break
+    return projection
+
+
 async def current_exit_coverage(db, owner, market):
     model = CAPTURE_MODELS[market]
     snapshot = await db.scalar(select(model).where(model.user_id == owner)
@@ -62,6 +93,7 @@ async def current_exit_coverage(db, owner, market):
     ).order_by(PortfolioRiskSnapshot.cutoff.desc(), PortfolioRiskSnapshot.version).limit(10))).all() if valid else []
     directory = await saved_us_registry(db, owner, snapshot, records) if valid and market == "us" else None
     holdings, gaps = snapshot_holdings_with_gaps(snapshot, market, directory) if valid else ([], [])
-    return project_exit_coverage(market=market, capture_key=key, captured_at=snapshot.captured_at,
-                                 holdings=holdings, gaps=gaps, expected=snapshot.holdings_count,
-                                 records=records, capture_valid=valid)
+    projection = project_exit_coverage(market=market, capture_key=key, captured_at=snapshot.captured_at,
+                                       holdings=holdings, gaps=gaps, expected=snapshot.holdings_count,
+                                       records=records, capture_valid=valid)
+    return await add_current_shadow(db, owner, market, snapshot, projection) if valid else projection

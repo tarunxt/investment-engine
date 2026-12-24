@@ -365,6 +365,10 @@ async def save_capture(db, base, filename, raw, as_of, rows, *, waiting_only=Fal
                 "data_as_of": as_of, "uploaded_at": now.isoformat(), "content_sha256": content_hash,
                 **({"recovered_from": repair_revision} if repair_revision else {})},
     }}
+    if source_manifest.get("strategy", "og") == "og":
+        from .protective_shadow import freeze_shadow
+
+        manifest["stocks"] = await freeze_shadow(db, manifest)
     return await storage.append(db, base.row.workflow_id, "revision", f"parameters-{base.id}-{content_hash}", {
         "manifest": manifest, "digest": digest(manifest), "parameters_base_revision_id": base.id,
     })
