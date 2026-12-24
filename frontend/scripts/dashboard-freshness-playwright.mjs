@@ -23,7 +23,7 @@ const fixture = await readFile(
   "utf8",
 );
 const mocks = {
-  "@/hooks/useAuth": 'export const useAuth = () => ({user:{id:9001, role:"admin"}})',
+  "@/hooks/useAuth": 'import {createContext} from "react"; export const AuthContext = createContext(undefined); export const useAuth = () => ({user:{id:9001, role:"admin"}})',
   "@/hooks/useRebalanceCostQuote": 'export const fetchReferenceQuote = async () => ({rate:82,date:"2026-01-01",source:"Test reference"})',
   "@/services/api": `export class APIError extends Error {
       constructor(status, message) { super(message); this.status = status; }
