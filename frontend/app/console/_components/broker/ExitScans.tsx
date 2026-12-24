@@ -233,6 +233,7 @@ export function ExitNotifications() {
     <h2 className="text-xl font-bold">Notifications</h2>
     <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-amber-950">
       Persistent risk review ledger. Independent live monitoring and email dispatch are not yet qualified. Stored counts are not proof of complete risk coverage.
+      {(india?.data?.unread_events == null || us?.data?.unread_events == null) && <span className="block">No unread count can be verified for one or both markets.</span>}
     </p>
     <label className="text-sm">Market <select className="ml-2 rounded border p-2" value={filter} onChange={event => setFilter(event.target.value as typeof filter)}>
       <option value="all">Both markets</option><option value="india">India</option><option value="us">US</option>
@@ -245,7 +246,7 @@ export function ExitNotifications() {
       <h3 className="font-semibold">{market === "india" ? "Zerodha India" : "INDmoney US"}</h3>
       <p className="text-sm">{state?.error ? "Coverage read failed. " + (state.failure ?? "") : !state ? "Loading coverage…" : state.data?.captured_at ?
         `${state.data.reconciled_holdings}/${state.data.expected_holdings} reconciled holdings · saved ${time(state.data.captured_at)}` : "Saved holdings unavailable."}</p>
-      {state?.data?.active_events != null && <p className="text-sm font-medium text-red-800">{state.data.active_events} stored unresolved · {state.data.unread_events ?? 0} unread (ledger only)</p>}
+      {state?.data?.active_events != null && <p className="text-sm font-medium text-red-800">{state.data.active_events} stored unresolved · {state.data.unread_events == null ? "unread count unavailable" : `${state.data.unread_events} unread`} (ledger only)</p>}
       <a className="text-sm underline text-blue-800" href={exitScansHref(market)}>Open Exit Scans and historical evidence</a>
     </section>)}
   </section>;
