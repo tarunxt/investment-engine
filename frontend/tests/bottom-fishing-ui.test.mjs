@@ -8,7 +8,7 @@ const frontend = new URL("../",import.meta.url).pathname;
 const mocks = {
   "next/link": 'import React from "react"; export default function Link(props){return <a {...props}/>;}',
   "next/navigation": 'export const useRouter=()=>({replace:path=>location.assign(path),push:path=>location.assign(path)});',
-  "@/hooks/useAuth": 'export const useAuth=()=>({user:{id:7}});',
+  "@/hooks/useAuth": 'import {createContext} from "react"; export const AuthContext = createContext(undefined); export const useAuth=()=>({user:{id:7}});',
   "@/services/api": `const row={symbol:"NSE:TEST",score:82,price:100,qty:2,max_buy:100.05,stop:96,target:111,rr:2.2,reason:"Proposed buy",sources:["bottom"]};
     const state={kite_sync:{captured_at:"2026-11-25T15:30:00+05:30",holdings_count:1,available_margin:10000,holdings_market_value:242,holdings:[{exchange:"NSE",tradingsymbol:"TEST",quantity:11,average_price:20,last_price:22,invested_value:220,market_value:242,pnl:22}]},at:"2026-11-25T15:30:00+05:30",rows:[row,{...row,symbol:"NSE:WATCH",qty:undefined,score:67.57,price:222,target:235.3,reason:"Score below 70"},{...row,symbol:"NSE:MISSING",qty:undefined,score:undefined,price:undefined,target:undefined,reason:"Missing current closed candle"}],positions:{},setups:{"NSE:TEST":{discovered:"2026-11-25T15:30:00+05:30",discovery:99}}};
     const data={live:{mode:"Cloud screen",state:{status:"completed",original_results:{rows:[{symbol:"TEST",name:"Test",exchange:"NSE"}],universe_size:1,unknown:0}}},version:0,settings:{screen_query:"Current price > 10",latest_results:false,inputs:["bottom"],capital:100000,weights:{bounce:20,proximity:15,strength:15,recovery:10,roce:12,sales:10,profit:10,leverage:8}},state:{},review:{request_id:42,mode:"Manual review",state}};

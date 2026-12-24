@@ -28,12 +28,12 @@ try {
     {view==='v2'&&<BasketV2Navigation tab={tab} onTab={setTab} compact={compact} onCompact={setCompact}/>}
     {renderBasketAllocation(current,recommended,after,100000/divisor,currency,pending,view)}
     <div className="basket-preview-scroll" data-basket-v2-section="orders blocked">
-     <BasketColumnTable hidden={[]} presentationColumns={view==='v2'&&compact?basketV2CompactColumns:undefined} onOpen={()=>setCompact(false)}>
-       <table aria-label="Orders" style={{minWidth:'50rem',borderCollapse:'separate',borderSpacing:0}}><thead><tr><th data-column-label="Selection">Select</th><th>Stock</th><th>Units</th><th>Historical Weighted Score</th><th>Amount</th></tr></thead>
-       <tbody><tr><td colSpan={5}>Fixture group</td></tr>
-       <tr data-basket-v2-executable="true"><td><input type="checkbox" aria-label="Select fixture" checked={selected} onChange={e=>setSelected(e.target.checked)}/></td><td>OFFLINE</td><td><input type="number" aria-label="Units" value={units} onChange={e=>setUnits(Number(e.target.value))}/></td><td>2.75</td><td>{currency} 500</td></tr>
-       <tr><td><input type="checkbox" aria-label="Blocked fixture" disabled/></td><td>BLOCKED</td><td>0</td><td>1.25</td><td>{currency} 0</td></tr>
-       {Array.from({length:18},(_,i)=><tr key={i} data-basket-v2-executable="true"><td/><td>SCROLL-{i}</td><td>0</td><td>1.25</td><td>{currency} 0</td></tr>)}</tbody></table>
+     <BasketColumnTable hidden={["Risk Exit Status"]} attached={[{before:"Units",labels:["Risk Exit Status"],independent:true}]} presentationColumns={view==='v2'&&compact?basketV2CompactColumns:undefined} onOpen={()=>setCompact(false)}>
+       <table aria-label="Orders" style={{minWidth:'50rem',borderCollapse:'separate',borderSpacing:0}}><thead><tr><th data-column-label="Selection">Select</th><th>Stock</th><th>Risk Exit Status</th><th>Units</th><th>Historical Weighted Score</th><th>Amount</th></tr></thead>
+       <tbody><tr><td colSpan={6}>Fixture group</td></tr>
+       <tr data-basket-v2-executable="true"><td><input type="checkbox" aria-label="Select fixture" checked={selected} onChange={e=>setSelected(e.target.checked)}/></td><td>OFFLINE</td><td>Evidence Pending</td><td><input type="number" aria-label="Units" value={units} onChange={e=>setUnits(Number(e.target.value))}/></td><td>2.75</td><td>{currency} 500</td></tr>
+       <tr><td><input type="checkbox" aria-label="Blocked fixture" disabled/></td><td>BLOCKED</td><td>Evidence Pending</td><td>0</td><td>1.25</td><td>{currency} 0</td></tr>
+       {Array.from({length:18},(_,i)=><tr key={i} data-basket-v2-executable="true"><td/><td>SCROLL-{i}</td><td>Evidence Pending</td><td>0</td><td>1.25</td><td>{currency} 0</td></tr>)}</tbody></table>
       </BasketColumnTable>
     </div>
     <div data-basket-v2-section="portfolio audit">Native calculation disclosure</div>
@@ -92,6 +92,7 @@ try {
    await page.emulateMedia({colorScheme:'light'});await page.evaluate(()=>document.documentElement.classList.remove('dark'));
    for(const selected of [false,true]) {
      if(selected){await page.getByLabel('Select fixture',{exact:true}).check();await page.getByLabel('Units',{exact:true}).fill('3');}
+     assert.equal(await page.locator('th[data-basket-column="Risk Exit Status"]').isVisible(),true);
      const native=await page.getByRole('table',{name:'Portfolio allocation'}).locator('tbody tr').evaluateAll(rows=>rows.map(row=>[...row.cells].filter((_,i)=>i%2).map(c=>c.textContent)));
      await page.getByRole('button',{name:'Switch view'}).click({timeout:5000});
      for(const [i,card] of ['current','recommended','selected'].entries())for(const [j,field] of ['investments','cash'].entries())
@@ -99,6 +100,8 @@ try {
      assert.deepEqual(await page.locator('[data-card="target"] dd').allTextContents(),['Unavailable','Unavailable']);
      assert.equal(await page.getByLabel('Select fixture',{exact:true}).isChecked(),selected);
      assert.equal(await page.getByLabel('Blocked fixture').isDisabled(),true);
+     assert.equal(await page.locator('th[data-basket-column="Risk Exit Status"]').isVisible(),true);
+     assert.equal(await page.locator('tbody tr').filter({hasText:'BLOCKED'}).locator('[data-basket-column="Risk Exit Status"]').textContent(),'Evidence Pending');
      assert.equal(await page.getByLabel('Units',{exact:true}).inputValue(),selected?'3':'2');
      assert.equal(await page.getByTestId('calls').textContent(),'0');
      await page.getByRole('button',{name:'Holds & Blocked'}).click({timeout:5000});
@@ -109,6 +112,7 @@ try {
      await page.getByRole('button',{name:'Orders',exact:true}).click({timeout:5000});assert.equal(await page.getByLabel('Select fixture',{exact:true}).isChecked(),selected);
      assert.equal(await page.locator('th[data-basket-column="Historical Weighted Score"]').isVisible(),false);
      await page.getByRole('button',{name:'All columns'}).click({timeout:5000});assert.equal(await page.locator('th[data-basket-column="Historical Weighted Score"]').isVisible(),true);
+     assert.equal(await page.locator('th[data-basket-column="Risk Exit Status"]').isVisible(),true);
      // Cover both V2 projections at desktop and narrow widths, in both themes.
      for(const theme of ['light','dark']){
        await page.emulateMedia({colorScheme:theme});
@@ -137,7 +141,7 @@ try {
    await page.getByRole('button',{name:'Switch view'}).click({timeout:5000});
    assert.deepEqual(await page.locator('[data-card="recommended"] dd').allTextContents(),['Calculating…','Calculating…']);
    assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
-   evidence.push({currency,zeroAndNonzeroSelection:true,threeNativeAggregatesExact:true,unavailableTarget:true,pending:true,columnProjection:true,blockedDisplayFilter:true,stickyHeaderOpaqueAndPinned:true,widths:[1440,820,390],themes:['light','dark'],externalRequests:0,fixturePreviewCalls:0});
+   evidence.push({currency,zeroAndNonzeroSelection:true,threeNativeAggregatesExact:true,unavailableTarget:true,pending:true,columnProjection:true,mandatoryRiskColumn:true,blockedDisplayFilter:true,stickyHeaderOpaqueAndPinned:true,widths:[1440,820,390],themes:['light','dark'],externalRequests:0,fixturePreviewCalls:0});
    await page.close();
  }
  console.log(JSON.stringify(evidence,null,2));

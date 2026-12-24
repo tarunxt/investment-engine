@@ -9,7 +9,7 @@ export const basketV2Enabled = process.env.NEXT_PUBLIC_BASKET_V2 === "true";
 // A transient display projection. Native saved hidden-column preferences remain
 // independent; the chooser and expanded evidence always expose the full table.
 export const basketV2CompactColumns: readonly string[] = [
-  "Selection", "Stock", "Buy History", "Screener", "Score", "Entry",
+  "Selection", "Stock", "Risk Exit Status", "Buy History", "Screener", "Score", "Entry",
   "Current Weight", "Target Weight", "Guarded Target Weight", "Anti-Churning", "Stage 4 Signal", "Action New",
   "Anti-Churning Decision", "Anti-Churning Reason", "Action", "Side",
   "Units", "Upstox LTP", "Vendor LTP", "Amount", "Order Type", "Status",

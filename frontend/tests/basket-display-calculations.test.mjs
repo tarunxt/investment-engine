@@ -528,6 +528,9 @@ test('actual broker preview renders US copy and labels without India routing con
    ...load('../lib/ogBasketEntry.ts', math),
    ...load('../components/BasketEntryReview.tsx', {...math, ...load('../lib/ogBasketEntry.ts', math)}),
    useBasketChartReview: () => ({ loading: false, rows: {} }),
+   useExitCoverage: () => null,
+   exitScansHref: market => market === "india" ? "/exit-scans/india" : "/exit-scans/us",
+   ExitRiskCell: () => React.createElement("span", {}, "Evidence Pending"),
    usePairedBasketCapture: () => ({}),
    captureWorkflowOwner: () => null,
    useBasketSelectionPilot: () => ({ active: false, pending: false, isParked: () => false, restrictDefaults: ids => ids }),
@@ -544,6 +547,8 @@ test('actual broker preview renders US copy and labels without India routing con
  assert.match(html,/draft quantities and amounts are allocation estimates/);
  const columnLabels = find(us, n => n.props?.names?.["Action New"] === "Allocation estimate");
  assert.ok(columnLabels);
+ assert.match(html,/Risk Exit Status/); assert.match(html,/Evidence Pending/);
+ assert.deepEqual(columnLabels.props.attached.find(group=>group.labels.includes("Risk Exit Status")), {before:"Screener", labels:["Risk Exit Status"], independent:true});
  assert.deepEqual(columnLabels.props.attached.at(-1), {before:"Current Weight", labels:["Entry"]});
  assert.doesNotMatch(html, /Saved workflow action|scorecard action of Hold/);
  const button=find(us,n=>n.type===Button);assert.ok(button);assert.equal(typeof button.props.onClick,'function');

@@ -1,4 +1,5 @@
 "use client";
+import { ExitRiskCell, exitScansHref, useExitCoverage } from "../../_components/broker/ExitScans";
 import { BasketV2Navigation, basketV2Enabled, basketV2CompactColumns, type BasketPresentation, type BasketV2Tab } from "@/components/BasketV2Presentation";
 import { deliveryCostPaise, fundedZerodhaSelection, zerodhaMinimumCashPaise } from "@/lib/zerodhaCashAllocation";
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
@@ -3087,6 +3088,8 @@ function ScopedZerodhaBasketPreviewDialog({
   const editStrategySetups = !savedSwingRun;
   const entryEnabled = !savedSwingRun;
   const basketMarket = usBasket ? "indmoney_us" : "india";
+  const exitMarket = usBasket ? "us" : "india";
+  const exitCoverage = useExitCoverage(exitMarket, open && (usBasket || isZerodhaPreview));
   const entryScope = [scoreRevision?.sequence, scoreRevision?.inputRevision, scoreRevision?.finalId].join(":");
   const [expandedEntry, setExpandedEntry] = useState<{ id: string; scope: string } | null>(null);
   if (expandedEntry && (!open || expandedEntry.scope !== entryScope)) setExpandedEntry(null);
@@ -3122,7 +3125,7 @@ function ScopedZerodhaBasketPreviewDialog({
   };
   const [unitsDetailId, setUnitsDetailId] = useState<string | null>(null);
   const [localHiddenColumns, setHiddenColumns] = useState<string[]>([]);
-  const hiddenColumns = columnPreferences?.hiddenColumns ?? localHiddenColumns;
+  const hiddenColumns = (columnPreferences?.hiddenColumns ?? localHiddenColumns).filter(label => label !== "Risk Exit Status");
   const [columnMenu, setColumnMenu] = useState<string[] | null>(null);
   const [renameColumn, setRenameColumn] = useState<string | null>(null);
   useEffect(() => { if (!open) { setUnitsDetailId(null); setColumnMenu(null); } }, [open]);
@@ -4148,6 +4151,7 @@ function ScopedZerodhaBasketPreviewDialog({
                 </p>}
               </div>
               <h3 data-basket-v2-section="orders blocked" className="sticky left-5 mb-2 text-lg font-bold text-slate-900">Order Basket</h3>
+              <p className="mb-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"><strong>Independent Risk Exit:</strong> Live exit monitoring and urgent events are not activated. Evidence Pending is not a clear signal; existing order safeguards remain unchanged. <a className="underline" href={exitScansHref(exitMarket)}>Exit Scans</a></p>
               {pilot.error && <p role="alert" className="sticky left-5 mb-3 text-sm text-red-700">{pilot.error}</p>}
               {!savedSwingRun && buyCoverage && <p role="status" className={`sticky left-5 mb-2 text-xs ${buyCoverage.reconciled === buyCoverage.total && !buyCoverage.identityGaps.length ? "text-emerald-700" : "text-amber-800"}`}>
                 Buy history: {buyCoverage.reconciled}/{buyCoverage.total} holdings reconciled · {buyCoverage.scored}/{buyCoverage.total} with purchase scores.
@@ -4187,7 +4191,8 @@ function ScopedZerodhaBasketPreviewDialog({
                 {!sectionGroups.some(group => group.review.length || group.orders.some(order => !selectableIds.includes(order.id))) && <span className="block font-semibold">No blocked or review-only rows in this display.</span>}</p>}
               <div data-basket-v2-section="orders blocked" className="basket-preview-scroll mb-5 w-max min-w-full rounded-2xl border border-slate-200">
                   <BasketColumnTable presentationColumns={v2 && basketV2Compact && !buyHistory.shown && !scorecardsExpanded && !churn.expanded ? basketV2CompactColumns : undefined} hidden={hiddenColumns} order={columnPreferences?.order} names={displayCalculations.parameters ? { "Historical Weighted Score": `${displayCalculations.parameters.days}-day mean of Workflow final score`, ...columnNames } : columnNames} onOpen={labels => { if (v2) setBasketV2Compact(false); setColumnMenu(labels); }} onRequestRename={setRenameColumn}
-                    attached={savedSwingRun ? [basketScorecardColumns(shownScorecards)] : [
+                    attached={savedSwingRun ? [{before: "Screener", labels: ["Risk Exit Status"], independent: true}, basketScorecardColumns(shownScorecards)] : [
+                      {before: "Screener", labels: ["Risk Exit Status"], independent: true},
                       buyHistoryColumns(buyHistory.shown), basketScorecardColumns(shownScorecards),
                       { before: "Current Weight", labels: ["Entry"] },
                       ...(churnEnabled ? [churnColumns(churn.expanded)] : []),
@@ -4201,6 +4206,7 @@ function ScopedZerodhaBasketPreviewDialog({
                           <input type="checkbox" disabled={placing || pilot.pending || !bulkSelectableIds.length} checked={allSelected} onChange={() => { selectionEdited.current = pilot.active || (isZerodhaPreview && !savedSwingRun) || allSelected; onToggleAll(bulkSelectableIds); }} aria-label="Select or deselect all basket rows" data-basket-v2-bulk="true" className="size-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
                         </th>
                         <th className="px-4 py-3 font-semibold">Stock</th>
+                        <th className="px-4 py-3 font-semibold">Risk Exit Status</th>
                         {!savedSwingRun && buyHistoryHeaders(buyHistory.shown, buyHistory.bodyId, () => buyHistory.setShown(!buyHistory.shown))}
                         <th className="px-4 py-3 font-semibold">Screener</th>
                         <th className="px-4 py-3 font-semibold">Score</th>
@@ -4301,6 +4307,7 @@ function ScopedZerodhaBasketPreviewDialog({
                                   </div>
                                   {usPriceNote && <small className="block font-normal text-amber-800">{usPriceNote}</small>}
                                 </td>
+                                <td className="px-4 py-3"><ExitRiskCell state={exitCoverage} market={exitMarket} listing={stockIdentity(order.symbol, order.exchange)} identity={usBasket ? savedRow?.identity : savedRow?.isin} /></td>
                                 {!swingRow && historyCells(history)}
                                 {screenerCell(labels, stockIdentity(order.symbol, order.exchange))}
                                 <td className="whitespace-nowrap px-4 py-3 font-semibold text-slate-800" data-sort-value={(savedRow ? savedRow.final : getZerodhaBasketScore(order)) ?? undefined}>
@@ -4429,6 +4436,7 @@ function ScopedZerodhaBasketPreviewDialog({
                                     <small className="block"><TradingViewSymbolLink symbol={row.symbol} exchange={row.exchange} market={tradingViewMarket}>{row.name}</TradingViewSymbolLink></small>
                                   </div>
                                 </div></td>
+                                <td className="px-4 py-3"><ExitRiskCell state={exitCoverage} market={exitMarket} listing={row.listing} identity={usBasket ? row.identity : row.isin} /></td>
                                 {!swingRow && historyCells(history)}
                                 {screenerCell(labels, row.listing)}
                                 <td className="whitespace-nowrap px-4 py-3" data-sort-value={row.final ?? undefined}>{renderSavedScore(row)}</td>

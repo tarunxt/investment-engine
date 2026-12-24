@@ -12,7 +12,7 @@ from app.infrastructure.database.session import get_async_db
 router = APIRouter(prefix="/dashboard/preferences", tags=["dashboard"])
 ACTION = "dashboard.presentation.preference"
 OPTIONS = {
-    "tab": {"overview", "market-review"}, "basis": {"cost", "value"},
+    "tab": {"overview", "market-review", "notifications"}, "basis": {"cost", "value"},
     "chartStyle": {"Doughnuts", "100% bars", "Tables"}, "marketScope": {"combined", "india", "us"},
     "sourceSort": {"", "0-asc", "0-desc", "1-asc", "1-desc", "2-asc", "2-desc"},
     "positions": {5, 10, 20}, "reviewView": {"Charts", "Tables", "Events"},

@@ -37,6 +37,7 @@ import {
 
 const DashboardDetailDialog = dynamic(() => import("./_components/DashboardDetailDialog"));
 const MarketReview = dynamic(() => import("./market-review/MarketReview"));
+const ExitNotifications = dynamic(() => import("../_components/broker/ExitScans").then(module => module.ExitNotifications));
 
 const PortfolioDistributions = dynamic(
   () => import("./distributions/PortfolioDistributions"),
@@ -142,12 +143,13 @@ function Board({
   const [savedTab, setTab] = useDashboardPreference<string>("tab", "overview", [
     "overview",
     "market-review",
+    "notifications",
   ]);
   const [urlTab, setUrlTab] = useState<string | null>(null);
   useEffect(() => {
     const sync = () => {
       const raw = new URLSearchParams(window.location.search).get("tab");
-      const selected = raw === "market-review" ? raw : raw ? "overview" : null;
+      const selected = (raw === "market-review" || raw === "notifications") ? raw : raw ? "overview" : null;
       setUrlTab(selected);
       if (selected) setTab(selected);
     };
@@ -164,7 +166,7 @@ function Board({
     setUrlTab(value);
     setTab(value);
     const url = new URL(window.location.href);
-    if (value === "market-review") url.searchParams.set("tab", value);
+    if (value === "market-review" || value === "notifications") url.searchParams.set("tab", value);
     else {
       url.searchParams.delete("tab");
       url.searchParams.delete("date");
@@ -473,6 +475,7 @@ function Board({
             ["overview", "Overview"],
 
             ["market-review", "Today's Market Review"],
+            ["notifications", "Notifications 🔔"],
           ].map(([id, label]) => (
             <TabsTrigger
               key={id}
@@ -494,6 +497,7 @@ function Board({
             <MarketReview />
           </TabsContent>
         )}
+        {tab === "notifications" && <TabsContent value="notifications"><ExitNotifications /></TabsContent>}
         <TabsContent value="overview" className="space-y-3">
           {tab === "overview" && hasEquities && (
             <PortfolioMarketPerformance

@@ -203,3 +203,112 @@ def test_duplicate_us_alias_with_invalid_quantity_does_not_certify_other_row():
     assert holdings == []
     assert len(gaps) == 2
     assert all("Duplicate" in row["reason"] for row in gaps)
+
+
+from app.domains.portfolio_events.exit_projection import project_exit_coverage
+
+
+EXIT_TEST_AT = datetime(2026, 12, 24, 10, tzinfo=UTC)
+EXIT_TEST_HOLDING = SimpleNamespace(listing="NYSE:ABC", identity="verified-id", units=2)
+
+
+def projection(records=(), holdings=(EXIT_TEST_HOLDING,), gaps=(), expected=1, valid=True):
+    return project_exit_coverage(market="us", capture_key="15", captured_at=EXIT_TEST_AT,
+                                 holdings=holdings, gaps=gaps, expected=expected,
+                                 records=records, capture_valid=valid)
+
+
+def snapshot(identity, kind, **kwargs):
+    return SimpleNamespace(version="legacy-revision", cutoff=EXIT_TEST_AT, kind=kind,
+                           payload={"holdings": [{"listing": EXIT_TEST_HOLDING.listing, "identity": identity}], **kwargs})
+
+
+def test_legacy_support_break_never_becomes_live_breach():
+    result = projection([snapshot(EXIT_TEST_HOLDING.identity, "close", held=[
+        {"listing": EXIT_TEST_HOLDING.listing, "identity": EXIT_TEST_HOLDING.identity, "status": "Confirmed support break", "support": 90}
+    ])])
+    row = result["rows"][0]
+    assert row["technical_evidence"]["support"] == 90
+    assert row["active_level"] is None and row["verified_ltp"] is None
+    assert row["risk_exit_status"] == "Evidence Pending"
+    assert result["urgent_count"] is None and result["technical"]["assessed"] == 0
+
+
+def test_identity_mismatch_excludes_old_evidence_and_no_event_is_not_no_risk():
+    result = projection([snapshot("different-id", "preopen", overnight=[
+        {"listing": EXIT_TEST_HOLDING.listing, "status": "Event risk", "reason": "8-K"}
+    ])])
+    assert not result["rows"][0]["filings"]
+    assert result["threat"]["assessed"] == 0
+    assert result["threat"]["next_scheduled_run"] is None
+    assert result["rows"][0]["threat_score"] is None
+
+
+def test_full_roster_gaps_preserved_and_incomplete_capture_explicit():
+    result = projection(gaps=[{"listing": "Unverified holding row 2", "reason": "Identity conflict"}], expected=3)
+    assert len(result["rows"]) == 2
+    assert result["expected_holdings"] == 3 and result["unaccounted_holdings"] == 1
+    assert result["rows"][1]["identity"] is None
+    assert result["rows"][1]["technical_status"] == "Unverified"
+    assert projection(holdings=[], expected=3, valid=False)["capture_valid"] is False
+
+
+def test_filing_evidence_remains_a_filing_not_an_urgent_exit():
+    result = projection([snapshot(EXIT_TEST_HOLDING.identity, "preopen", overnight=[
+        {"listing": EXIT_TEST_HOLDING.listing, "status": "Event risk", "reason": "8-K"}
+    ])])
+    assert result["rows"][0]["filings"][0]["evidence_revision"] == "legacy-revision"
+    assert result["rows"][0]["threat_status"] == "Evidence Pending"
+    assert result["notifications_status"] == "Unavailable"
+
+
+@pytest.mark.asyncio
+async def test_current_exit_coverage_latest_owner_capture_and_exact_evidence(monkeypatch):
+    from app.domains.portfolio_events.exit_read import current_exit_coverage
+    from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
+
+    engine = create_async_engine("sqlite+aiosqlite://")
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all, tables=[User.__table__, ZerodhaPortfolioSnapshot.__table__, PortfolioRiskSnapshot.__table__])
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        at = stamp("2026-12-10T22:00:00Z")
+        def capture(owner, captured, symbol):
+            return ZerodhaPortfolioSnapshot(user_id=owner, snapshot_date=captured.date(), captured_at=captured,
+                holdings_count=1, holdings=[{"exchange":"NSE", "tradingsymbol":symbol, "quantity":1, "isin":"INABCDEFGHI1"}])
+        async with factory() as db:
+            db.add_all([capture(1, at, "OLD"), capture(1, at+timedelta(days=1), "NEW"), capture(2, at, "PRIVATE")])
+            await db.commit()
+            owner = await current_exit_coverage(db, 1, "india")
+            assert [row["listing"] for row in owner["rows"]] == ["NSE:NEW"]
+            assert owner["reconciled_holdings"] == 1 and owner["technical"]["assessed"] == 0
+            other = await current_exit_coverage(db, 2, "india")
+            assert [row["listing"] for row in other["rows"]] == ["NSE:PRIVATE"]
+            assert not (await current_exit_coverage(db, 3, "india"))["capture_valid"]
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_us_exit_registry_reuses_only_exact_owner_capture_and_held_roles(monkeypatch):
+    from app.domains.portfolio_events import exit_read
+    from app.domains.portfolio_events.risk_evidence import snapshot_holdings_with_gaps
+
+    at = stamp("2026-12-10T22:00:00Z")
+    snapshot = SimpleNamespace(id=42, user_id=1, captured_at=at, holdings=[{"symbol":"ABC","quantity":2}])
+    def document(owner=1, capture=at, origin="both", security="SEC:42:ABC"):
+        identity = 'us:["'+security+'","XNAS","COMMON"]'
+        return SimpleNamespace(summary_json={"manifest":{"owner_id":owner,"market":"us","snapshot_at":capture.isoformat(),
+            "stocks":[{"listing":"NASDAQ:ABC","identity":identity,"origin":origin}]}})
+    monkeypatch.setattr(exit_read, "read_verified_listings", lambda owner: {"listings":[]})
+    db = SimpleNamespace(scalars=AsyncMock(return_value=SimpleNamespace(all=lambda:[document(owner=2),
+        document(capture=at-timedelta(days=1)),document(origin="contender"),document()])))
+    registry = await exit_read.saved_us_registry(db, 1, snapshot, [])
+    assert len(registry) == 1
+    holdings, gaps = snapshot_holdings_with_gaps(snapshot, "us", registry)
+    assert [row.listing for row in holdings] == ["NASDAQ:ABC"] and not gaps
+    db.scalars.return_value = SimpleNamespace(all=lambda:[document(),document(security="SEC:99:ABC")])
+    registry = await exit_read.saved_us_registry(db, 1, snapshot, [])
+    assert len(registry) == 2
+    holdings, gaps = snapshot_holdings_with_gaps(snapshot, "us", registry)
+    assert not holdings and len(gaps) == 1

@@ -10,11 +10,14 @@ import { PortfolioWorkflowSlot } from './WorkflowSurfaceSlots';
 import { GptScreenerOutput } from './GptScreenerOutput';
 import { GptCsvScreenerOutput } from './GptCsvScreenerOutput';
 import { scorecardTab } from '@/components/scorecards/ScorecardPresentation';
+import dynamic from "next/dynamic";
 import { PortfolioTradeReconciliation } from '@/components/PortfolioTradeReconciliation';
 import { PortfolioStrategyMenu } from './ZerodhaStrategyMenu';
 import { PortfolioStrategyTemplate, type ZerodhaTemplateSync } from './ZerodhaStrategyTemplate';
 import { usePortfolioStrategyPreferences, zerodhaStrategies, indmoneyStrategies } from './zerodhaStrategyPreferences';
 
+const ExitScans = dynamic(() => import("./broker/ExitScans").then(module => module.ExitScans));
+const exitHash = '#exit-scans';
 const othersHash = '#gpt-screener-output';
 const csvOutputHash = '#gpt-screener-output-2';
 
@@ -50,6 +53,7 @@ export function BrokerPortfolioTabs({ market, children, strategySync }: Props) {
   const showWorkflow = hash ? workflowAnchor : rememberedTab === 'rebalance';
   const showCsvOutput = hash ? hash === csvOutputHash : rememberedTab === 'others-csv';
   const showOthers = showCsvOutput || (hash ? hash === othersHash : rememberedTab === 'others');
+  const showExit = hash ? hash === exitHash : rememberedTab === 'exit-scans';
   const strategies = usePortfolioStrategyPreferences(userId, market, showWorkflow);
   const builtIns = market === 'zerodha' ? zerodhaStrategies : indmoneyStrategies;
   const visible = (id: string) => !strategies.hidden.includes(id);
@@ -57,16 +61,17 @@ export function BrokerPortfolioTabs({ market, children, strategySync }: Props) {
   useEffect(() => {
     if (!hash || !preferenceKey) return;
     try {
-      window.localStorage.setItem(preferenceKey, showWorkflow ? 'rebalance' : showCsvOutput ? 'others-csv' : showOthers ? 'others' : 'portfolio');
+      window.localStorage.setItem(preferenceKey, showWorkflow ? 'rebalance' : showCsvOutput ? 'others-csv' : showOthers ? 'others' : showExit ? 'exit-scans' : 'portfolio');
     } catch {
       // Fragment navigation still works when browser storage is unavailable.
     }
-  }, [hash, preferenceKey, showWorkflow, showOthers, showCsvOutput]);
+  }, [hash, preferenceKey, showWorkflow, showOthers, showCsvOutput, showExit]);
   const tabs = [
     { label: 'Rebalance', href: workflowHash, current: showWorkflow },
-    { label: `My ${broker} Portfolio`, href: '#broker-portfolio', current: !showWorkflow && !showOthers },
+    { label: `My ${broker} Portfolio`, href: '#broker-portfolio', current: !showWorkflow && !showOthers && !showExit },
     { label: 'Executed trades', href: market === 'zerodha' ? '/console/zerodha/trades' : '/console/indmoney-us/trades', current: false },
     { label: 'Strategy Analytics', href: market === 'zerodha' ? '/console/zerodha/strategy-analytics' : '/console/indmoney-us/strategy-analytics', current: false },
+    { label: 'Exit Scans', href: exitHash, current: showExit },
     { label: 'Others', href: othersHash, current: showOthers },
   ];
 
@@ -88,8 +93,9 @@ export function BrokerPortfolioTabs({ market, children, strategySync }: Props) {
           }} />}
       </nav>
       <div aria-hidden="true" className="h-12" />
-      {userId && !showOthers && <PortfolioTradeReconciliation key={`${userId}:${market}`} market={market === 'zerodha' ? 'india' : 'us'} summaryOnly />}
-      <div id="broker-portfolio" className="scroll-mt-16" hidden={showWorkflow || showOthers}>{children}</div>
+      {userId && !showOthers && !showExit && <PortfolioTradeReconciliation key={`${userId}:${market}`} market={market === 'zerodha' ? 'india' : 'us'} summaryOnly />}
+      <div id="broker-portfolio" className="scroll-mt-16" hidden={showWorkflow || showOthers || showExit}>{children}</div>
+      {showExit && userId && <ExitScans key={`${market}:${userId}`} market={market === "zerodha" ? "india" : "us"} />}
       <div className="min-w-0 space-y-3" hidden={!showOthers}>
         {showOthers && <nav aria-label="Screener outputs" className="flex flex-wrap gap-2">
           <a href={othersHash} aria-current={!showCsvOutput ? 'page' : undefined} className={scorecardTab(!showCsvOutput)}>

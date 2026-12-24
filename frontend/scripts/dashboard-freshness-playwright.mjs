@@ -23,7 +23,7 @@ const fixture = await readFile(
   "utf8",
 );
 const mocks = {
-  "@/hooks/useAuth": 'export const useAuth = () => ({user:{id:9001, role:"admin"}})',
+  "@/hooks/useAuth": 'import {createContext} from "react"; export const AuthContext = createContext(undefined); export const useAuth = () => ({user:{id:9001, role:"admin"}})',
   "@/hooks/useRebalanceCostQuote": 'export const fetchReferenceQuote = async () => ({rate:82,date:"2026-01-01",source:"Test reference"})',
   "@/services/api": `export class APIError extends Error {
       constructor(status, message) { super(message); this.status = status; }
@@ -263,7 +263,7 @@ try {
         assert.ok((await overview.innerText()).includes("₹1.28L"));
       }
     }
-    assert.equal(await page.getByRole("tab").count(),2);
+    assert.deepEqual((await page.getByRole("tab").allTextContents()).map(value => value.trim()), ["Overview", "Today's Market Review", "Notifications 🔔"]);
     assert.equal(/Bullpen/.test(await overview.innerText()), state === "enabled");
     assert.equal((await page.evaluate(() => window.reads)).includes("bullpen"), state === "enabled");
     if(state==="success"){
@@ -271,6 +271,13 @@ try {
       await page.getByRole("button",{name:"Exclude cash",exact:true}).click();
       await page.getByRole("button",{name:"Top 20 stocks",exact:true}).click();
       await page.getByRole("button",{name:"Tables",exact:true}).click();
+      await page.getByRole("tab",{name:"Notifications 🔔",exact:true}).click();
+      await page.getByText(/Urgent risk inbox unavailable/).waitFor();
+      await page.getByRole("heading",{name:"Zerodha India",exact:true}).waitFor();
+      await page.getByRole("heading",{name:"INDmoney US",exact:true}).waitFor();
+      await page.reload();
+      await page.getByRole("tab",{name:"Notifications 🔔",selected:true}).waitFor();
+      await page.getByText(/No unread count can be verified/).waitFor();
       await page.getByRole("tab",{name:"Today's Market Review"}).click();
       await page.reload();
       await page.getByRole("tab",{name:"Today's Market Review",selected:true}).waitFor();
