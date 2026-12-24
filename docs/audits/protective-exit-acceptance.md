@@ -1,0 +1,92 @@
+# Protective Exit — frozen implementation and acceptance contract (2026-12-24)
+Baseline a408b55b96190022f476d9ab444632cb6568931a. Scope: owner-scoped India and US. This is a preregistered checklist, not evidence of implementation, activation, paid admission or execution. All rows start OPEN. For each row record PR/commit, actual served SHA, exact unit/integration/end-to-end test and authenticated live evidence (private evidence stays private). Use explicit BLOCKED/UNVERIFIED, never infer pass from CI. Changes to thresholds require separate validation and approval.
+
+## Non-negotiable release gates
+- Review-only/shadow by default, with no order submit/modify/cancel or automatic selection, no change to rank/allocation/sizing/FIFO/re-entry, no unapproved charges or security/credential changes. Keep independent protective risk even outside OG and after 48 hours without rebalance; distinguish current membership from saved membership and feed freshness.
+- Phase 0: reconcile authoritative holdings roster, canonical broker/exchange identity, basket and lots independently; never drop missing identities or change denominator. Compare India and US, latest run and historical saved revision. Investigate US downstream mismatch; no fabricated quantities/IDs. Validate exact account-specific live quote entitlement and renewal, trading calendar, source rate limits and existing cost admission.
+- Technical: four setup-specific proposals (CSV structural trend support, pullback higher low, tight base floor, reclaimed support); N/A vs Unverified vs conflict. Support/resistance and timestamp/bar, verified OHLCV/adjustment/identity/source, Wilder daily ATR14, tick rounding, k candidates 0.25/0.5/0.75/1/1.5; test against current rule, no approved production numerical winner. Save initial/previous/active protection with original entry thesis, frozen lineage and evidence; no mechanical averaging/tightest choice or automatic downward movement; reviewed denomination exceptions, verified current baseline if historical thesis absent. Never retroactively backdate protection. Signed distance, ATR distance, downside % and indicative exposure.
+- Backend feed: verified stream preferred; bounded session-aware 15–30s polling only with quota/entitlement. Detect initial fresh eligible trade <= level including gap; 15m and closing confirmation distinct; proposed half-ATR proximity; confirmation alternatives 1.3x volume/two completed closes for shadow evaluation. Recovery does not erase incident. Separate halts, invalid ticks, stale/unknown membership, split/dividend adjustments, exchange time/DST, special sessions. Measure p95 persistence <=2s stream, dashboard <=5s, provider acceptance <=30s, polling <=45s, disconnect <=15s; targets not guarantees.
+- Threat evidence: held + contenders on immutable rebalance roster, held-only periodic roster; canonical rows for every item, source links/time/verified facts/inference/impact/likelihood/urgency/confidence/horizon/rationale/prior change. Unknown null, no material threat only sufficient coverage. 50/30/20 anchored shadow candidate, no change to 70/20/10 scorecard. Critical verified primary evidence independent of LLM and composite; size review only. Lightweight 5–15 minute evidence discovery if supported, periodic checks 00/03/06/09/12/15/18/21 IST including weekends, plus prompt Stage 3 request. One backend queue and one authenticated event-triggered ChatGPT wake-up where supported (email only wake-up; backend clock owns periodic schedule); verify actual trigger, expiry/lease/fencing/idempotency, scope, schema, retries/readback, dedupe and cache lineage. No new paid admission without verified written account-specific all-in INR cap, cumulative reservations, user-approved daily/monthly scope. Never silently expand existing 500 paise workflow cap into recurring spend; evidence-only must remain available. Do not enable second paid schedule.
+- Stage 3 tile below rule scorecards, participation independent of standalone monitoring, counts/partial/blocked/run/revision/times/model/spend/coverage/errors. Preserve ordinary scorecards and explicit Stage 4 protective coverage. Exit Scans left of Others both markets, technical over threats with histories. Dashboard Notifications immediately after Today's Market Review, persistent filtered inbox. Basket V1/V2 compact/full always-visible pinned Risk Exit Status and urgent group, identical backend projection, no auto selection, existing guards unchanged. Green means sufficient verified coverage with no active signal, not risk-free. Durable one event ID across inbox/scans/baskets/email; related distinct track events grouped, acknowledgement separate from resolution, recoverable private outbox and delivery state. 
+- Data: owner/market/security/listing/position lifecycle, append-only proposal/level/evidence/assessment/event/history, compatible storage and migrations, isolated workers, secret-safe authenticated endpoints, closed-by-default feature switches, monitoring and rollback preserving history. No broker execution dependency. Prompt injection and SSRF protection. Backward-compatible UI and schema.
+- Replay: baseline vs technical vs threat vs combined, India/US independent frozen development and holdout, gap/slippage/charges and actual receipt provenance, no future data or survivor bias. Pre-register sample sizes/criteria before holdout, no automatic activation on unvalidated result. Live 48h and prospective holdout require elapsed time. 
+- Audits: update applicable Cred-X Master(s), operative audit PDF/Instructions and repository criteria; preserve original versions, verify changes; do not conflate documents with live evidence.
+
+## Frozen acceptance matrix
+Each row OPEN pending evidence. Fields to append: PR/commit, served SHA, test ID/results, live evidence reference, market, status and blocker.
+
+| ID | Acceptance |
+|---|---|
+| T01 | Wilder ATR fixture and exact tick rounding |
+| T02 | Applicable setup returns complete protection proposal |
+| T03 | Non-applicable setup returns N/A |
+| T04 | Missing/conflicting chart returns Unverified |
+| T05 | Conflicting candidates resolve with thesis/provenance |
+| T06 | Weaker candidate cannot loosen active level |
+| T07 | Confirmed higher support auditable tightening |
+| T08 | Eligible fresh quote equal to level triggers |
+| T09 | First opening gap below level triggers |
+| T10 | 48 hours without rebalance, injected valid breach, event and email |
+| T11 | Fresh HTTP response with stale trade time not fresh |
+| T12 | Disconnect/reconnect, explicit health/cursor |
+| T13 | Split denomination economic equivalence |
+| T14 | Held stock omitted from all screeners stays monitored |
+| T15 | High aggregate score during breakdown still alerts |
+| T16 | Missing original support labelled current baseline or unknown |
+| T17 | Recovery retains original breach |
+| T18 | Early close, special session, DST |
+| T19 | Halt/no valid trade/liquidity gap explicitly limited |
+| T20 | Duplicate/corrected tick audit |
+| H01 | Critical verified news despite intact support |
+| H02 | Five sources same event deduped |
+| H03 | Unverified headline not critical |
+| H04 | Generic macro without issuer linkage not stock-specific |
+| H05 | Missing evidence null, not zero |
+| H06 | Wrong issuer/share class rejected |
+| H07 | Contradictory official input explicit conflict |
+| H08 | Critical deterministic evidence survives paid outage |
+| H09 | All eight periodic IST slots recorded |
+| H10 | Eligible manual rebalance request promptly wakes |
+| H11 | Overlapping scheduled/manual reuse or delta |
+| H12 | Duplicate email one claim and canonical publication |
+| H13 | Untrusted email no legitimate request → no dispatch |
+| H14 | Wrong market/run/revision rejected |
+| H15 | Expired claim safe fenced retry |
+| H16 | Missing price ceiling zero paid calls |
+| H17 | Concurrent reservations cannot overspend |
+| H18 | Unknown billing reservation retained |
+| H19 | Cancellation cannot publish into stopped run |
+| H20 | Unchanged evidence reused with original timestamp |
+| N01 | Initial breach same event ID all surfaces |
+| N02 | Both tracks independent histories grouped |
+| N03 | Repeated breach quotes one initial alert |
+| N04 | Material worsened/confirmed updates linked |
+| N05 | Delivery failure durable pending/failed + retry |
+| N06 | Ambiguous email acceptance reconciliation |
+| N07 | Acknowledge only marks seen |
+| N08 | Recovery history preserved, not auto-cleared |
+| N09 | Verified complete sale closes lifecycle |
+| N10 | Browser closed/reload persistent inbox |
+| N11 | V1/V2 parity of values, statuses and IDs |
+| N12 | Compact/full mandatory Risk Exit Status |
+| N13 | Dark/light accessible status |
+| N14 | Narrow, horizontal scroll and sticky header |
+| N15 | FIFO-blocked urgent review visible, no guard override |
+| R01 | US run roster/basket all expected holdings accounted |
+| R02 | Every scored US listing correct held/contender role |
+| R03 | India baseline reconciliation preserved |
+| R04 | Missing buy history risk row visible, ledger issue distinct |
+| R05 | Young FIFO holding breach independent notification |
+| R06 | No replacement needed for protective review |
+| R07 | Add More conflicting risk explicitly shown, no auto eligibility change |
+| R08 | Later risk update leaves original rank/allocation untouched |
+| R09 | Historical basket decision pinned, live overlay timestamped |
+| R10 | Disabled module explicit not monitored; legacy intact |
+| R11 | Non-OG holdings monitored |
+| R12 | No broker execution route invoked |
+| V01 | Frozen historical India holdout and after-cost evidence |
+| V02 | Frozen historical US holdout and after-cost evidence |
+| V03 | Measured source coverage/latency, actual feed health, restart |
+| V04 | Authenticated deployed SHA, migration, health, rollback and parity |
+| V05 | Master spreadsheets/PDF/Instructions and repository audit verification |
+| V06 | No unapproved spend, scheduler activation, secret exposure or broker order |

@@ -33,17 +33,51 @@ class Holding:
     units: float
 
 
-def snapshot_holdings(snapshot, market, directory=None):
+def snapshot_holdings_with_gaps(snapshot, market, directory=None):
+    """Keep every broker row accountable without manufacturing an identity.
+
+    Only unique, valid, bounded positions reach external evidence collectors.
+    Other rows get explicit review gaps, including malformed or duplicate rows.
+    The ordinal is a snapshot-local display reference, not a listing identity.
+    """
     india = market == "india"
     registry = [] if india else (directory if directory is not None else read_verified_listings(snapshot.user_id)["listings"])
-    result = []
-    for raw in snapshot.holdings:
-        units = raw.get("quantity")
-        pending = raw.get("t1_quantity") if india else None
-        if type(units) not in (int, float) or not isfinite(units) or units < 0:
+    candidates, gaps = [], []
+
+    def gap(index, reason):
+        gaps.append({"listing": f"Unverified holding row {index}", "status": "Unverified",
+                     "reason": reason, "snapshot_row": index})
+
+    def source_key(raw):
+        if not isinstance(raw, dict):
+            return None
+        if india:
+            venue = str(raw.get("exchange") or "").strip().upper()
+            symbol = str(raw.get("tradingsymbol") or "").split(":")[-1].strip().upper()
+            return (venue, symbol) if symbol else None
+        # The pasted US holding may not have a venue. A conflicting venue on
+        # another row with the same alias also defeats unique membership.
+        _, symbol = us_holding_key(raw)
+        return ("US", symbol) if symbol else None
+
+    source_counts = Counter(key for raw in snapshot.holdings if (key := source_key(raw)) is not None)
+    for index, raw in enumerate(snapshot.holdings, 1):
+        if not isinstance(raw, dict):
+            gap(index, "Malformed broker holding")
             continue
-        units += pending if type(pending) in (int, float) and isfinite(pending) and pending > 0 else 0
+        key = source_key(raw)
+        if key is not None and source_counts[key] > 1:
+            gap(index, f"Duplicate broker listing alias {key[0]}:{key[1]}; identity/quantity requires reconciliation")
+            continue
+        units = raw.get("quantity")
+        pending = raw.get("t1_quantity", 0) if india else 0
+        if (type(units) not in (int, float) or not isfinite(units) or units < 0
+                or type(pending) not in (int, float) or not isfinite(pending) or pending < 0):
+            gap(index, "Broker holding quantity unavailable or invalid")
+            continue
+        units += pending
         if units <= 0:
+            gap(index, "Broker holding has no positive reconciled quantity")
             continue
         if india:
             venue, symbol = str(raw.get("exchange") or "").upper(), str(raw.get("tradingsymbol") or "").split(":")[-1].upper()
@@ -55,10 +89,26 @@ def snapshot_holdings(snapshot, market, directory=None):
             if not safe:
                 identity = None
         if not symbol:
+            gap(index, "Broker holding symbol unavailable")
             continue
-        result.append(Holding(listing, identity if archive.identity_matches(market, listing, identity) else None, units))
-    counts = Counter(item.listing for item in result)
-    return [item for item in result if counts[item.listing] == 1][:MAX_HOLDINGS]
+        candidates.append((index, Holding(listing, identity if archive.identity_matches(market, listing, identity) else None, units)))
+    counts = Counter(item.listing for _, item in candidates)
+    result = []
+    for index, item in candidates:
+        if counts[item.listing] != 1:
+            gap(index, f"Duplicate broker listing {item.listing}; identity/quantity requires reconciliation")
+        elif not item.identity:
+            gap(index, f"Listing identity unverified for {item.listing}")
+        elif len(result) >= MAX_HOLDINGS:
+            gap(index, f"Evidence collector limit reached for {item.listing}")
+        else:
+            result.append(item)
+    return result, sorted(gaps, key=lambda row: row["snapshot_row"])
+
+
+def snapshot_holdings(snapshot, market, directory=None):
+    """Backward-compatible collection of verified positions only."""
+    return snapshot_holdings_with_gaps(snapshot, market, directory)[0]
 
 
 def event_from_notice(listing, notice, after, received, cutoff, *, hosts):

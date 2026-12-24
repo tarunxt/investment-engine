@@ -85,7 +85,7 @@ import { type ChurnPolicyDraft, useAntiChurningReview, churnColumns, churnHeader
 import { BasketChurnSettings } from "@/components/BasketChurnSettings";
 import { BasketColumnTable, BasketColumnPicker, BasketColumnRename } from "@/components/BasketColumnPicker";
 import { BuyHistoryTools, buyHistoryCells, buyHistoryColumns, buyHistoryHeaders, buyHistoryTransactionRows, useBasketBuyHistory } from "@/components/BasketBuyHistory";
-import { basketBuyHistory, basketBuyHoldings, buyHistoryCoverage } from "@/lib/basketBuyHistory";
+import { basketBuyHistory, basketBuyHoldings, basketBrokerBuyCoverage, recoverSavedUsBuyHoldings } from "@/lib/basketBuyHistory";
 import { FreezeBasketButton, type ApprovalRow } from "@/components/BasketExecutionTracker";
 import type { BasketUnitsTrace } from "@/lib/basketUnitsExplanation";
 import { useWorkflowConfiguration } from "@/app/console/_components/WorkflowConfiguration";
@@ -3499,18 +3499,21 @@ function ScopedZerodhaBasketPreviewDialog({
   const displayedChurnKeys = new Set([...editableListings, ...reviewRows.map(row => row.listing)]);
   const additionalChurnReviews = Object.entries(churnRows).filter(([listing]) => !displayedChurnKeys.has(listing));
   const buyHistorySnapshot = detailsData.buyHistorySnapshot ?? detailsData.portfolioSnapshot;
-  const buyHoldings = basketBuyHoldings(buyHistorySnapshot, tradingViewMarket, [
+  const buyCandidates = [
     ...basketRows.map(order => ({
       symbol: order.symbol, exchange: order.exchange,
       group: scoreRevision?.finalRows?.get(stockIdentity(order.symbol, order.exchange))?.verified_venues,
       usIdentityIssue: Boolean(order.stock.identityIssue) || order.stock.usIdentity?.holdingSafe === false,
     })),
     ...reviewRows.map(row => ({symbol: row.symbol, exchange: row.exchange, group: row.verified_venues})),
-  ]);
+  ];
+  const mappedBuyHoldings = basketBuyHoldings(buyHistorySnapshot, tradingViewMarket, buyCandidates);
+  const buyHoldings = tradingViewMarket === "us" ? recoverSavedUsBuyHoldings(buyHistorySnapshot,
+    detailsData.portfolioSnapshot, mappedBuyHoldings, buyCandidates, Array.from(scoreRevision?.finalRows?.values() ?? [])) : mappedBuyHoldings;
   const buyHistory = useBasketBuyHistory(open && !savedSwingRun && widthOwner != null, tradingViewMarket,
     Array.from(buyHoldings.values(), holding => holding.listing), buyHistorySnapshot?.captured_at);
-  const buyCoverage = !buyHistory.loading && !buyHistory.error && buyHoldings.size
-    ? buyHistoryCoverage(buyHoldings, buyHistory.rows) : null;
+  const buyCoverage = !buyHistory.loading && !buyHistory.error && (buyHoldings.size || (tradingViewMarket === "us" && buyHistorySnapshot))
+    ? basketBrokerBuyCoverage(buyHoldings, buyHistory.rows, buyHistorySnapshot, tradingViewMarket) : null;
   const stockHistory = (symbol: string, exchange: string) => {
     const key = stockIdentity(symbol, exchange);
     const holding = buyHoldings.get(key);
@@ -4146,7 +4149,7 @@ function ScopedZerodhaBasketPreviewDialog({
               </div>
               <h3 data-basket-v2-section="orders blocked" className="sticky left-5 mb-2 text-lg font-bold text-slate-900">Order Basket</h3>
               {pilot.error && <p role="alert" className="sticky left-5 mb-3 text-sm text-red-700">{pilot.error}</p>}
-              {!savedSwingRun && buyCoverage && <p role="status" className={`sticky left-5 mb-2 text-xs ${buyCoverage.reconciled === buyCoverage.total ? "text-emerald-700" : "text-amber-800"}`}>
+              {!savedSwingRun && buyCoverage && <p role="status" className={`sticky left-5 mb-2 text-xs ${buyCoverage.reconciled === buyCoverage.total && !buyCoverage.identityGaps.length ? "text-emerald-700" : "text-amber-800"}`}>
                 Buy history: {buyCoverage.reconciled}/{buyCoverage.total} holdings reconciled · {buyCoverage.scored}/{buyCoverage.total} with purchase scores.
                 {buyCoverage.missing.length > 0 && <> Missing execution records: {buyCoverage.missing.join(", ")}.</>}
                 {buyCoverage.unreconciled.length > 0 && <> Quantity/cost or earlier FIFO discrepancy: {buyCoverage.unreconciled.join(", ")}.</>}

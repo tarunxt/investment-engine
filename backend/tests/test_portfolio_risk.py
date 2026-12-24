@@ -140,3 +140,66 @@ async def test_risk_reads_do_not_replace_capture_or_cross_owner():
             assert await latest_risk(db, 1, "us", "43", at) == empty
     finally:
         await engine.dispose()
+
+
+def test_every_india_broker_row_accounted_including_unverified_and_over_limit(monkeypatch):
+    from app.domains.portfolio_events import risk_evidence
+
+    monkeypatch.setattr(risk_evidence, "MAX_HOLDINGS", 1)
+    def row(symbol, quantity=1, isin="INABCDEFGHI1", t1_quantity=0):
+        return {"exchange": "NSE", "tradingsymbol": symbol, "quantity": quantity,
+                "isin": isin, "t1_quantity": t1_quantity}
+    snapshot = SimpleNamespace(user_id=1, holdings=[
+        row("A"), row("B"), row("C"), row("C"), row("D", None),
+        row("E", isin=None), row("", 1), row("F", 0, t1_quantity=1), None,
+    ])
+    holdings, gaps = risk_evidence.snapshot_holdings_with_gaps(snapshot, "india")
+    assert [item.listing for item in holdings] == ["NSE:A"]
+    assert [row["snapshot_row"] for row in gaps] == list(range(2, 10))
+    assert all(row["status"] == "Unverified" for row in gaps)
+    assert "limit" in gaps[0]["reason"]
+    assert all("Duplicate" in row["reason"] for row in gaps[1:3])
+    assert len(holdings) + len(gaps) == len(snapshot.holdings)
+
+
+def test_us_listing_gaps_never_reach_evidence_collectors():
+    from app.domains.portfolio_events.risk_evidence import snapshot_holdings_with_gaps
+
+    directory = [{"instrument": "NASDAQ:TEST", "symbol": "TEST",
+                  "security_id": "SEC:123:TEST", "listing_mic": "XNAS", "share_class": "TEST"}]
+    snapshot = SimpleNamespace(user_id=1, holdings=[
+        {"symbol": "TEST", "quantity": 1.5},
+        {"symbol": "UNKNOWN", "quantity": 1},
+        {"symbol": "NYSE:OTHER", "quantity": 1},
+        {"symbol": "INVALID", "quantity": float("nan")},
+    ])
+    holdings, gaps = snapshot_holdings_with_gaps(snapshot, "us", directory)
+    assert [(item.listing, item.units) for item in holdings] == [("NASDAQ:TEST", 1.5)]
+    assert [row["snapshot_row"] for row in gaps] == [2, 3, 4]
+    assert all(row["status"] == "Unverified" for row in gaps)
+    assert "identity unverified" in gaps[0]["reason"]
+
+
+def test_coverage_gaps_are_preserved_in_stored_read_schema():
+    from app.domains.portfolio_events.risk_router import Coverage, HeldObservation
+
+    gap = {"listing": "Unverified holding row 2", "status": "Unverified",
+           "reason": "Listing identity unverified", "snapshot_row": 2}
+    coverage = Coverage(checked=1, holdings=2, gaps=[gap])
+    assert coverage.model_dump()["gaps"] == [gap]
+    assert HeldObservation(**gap).snapshot_row == 2
+    assert Coverage(checked=1, holdings=1).gaps is None
+
+
+def test_duplicate_us_alias_with_invalid_quantity_does_not_certify_other_row():
+    from app.domains.portfolio_events.risk_evidence import snapshot_holdings_with_gaps
+
+    directory = [{"instrument": "NASDAQ:TEST", "symbol": "TEST",
+                  "security_id": "SEC:123:TEST", "listing_mic": "XNAS", "share_class": "TEST"}]
+    snapshot = SimpleNamespace(user_id=1, holdings=[
+        {"symbol": "TEST", "quantity": 1.5}, {"symbol": "NYSE:TEST", "quantity": None},
+    ])
+    holdings, gaps = snapshot_holdings_with_gaps(snapshot, "us", directory)
+    assert holdings == []
+    assert len(gaps) == 2
+    assert all("Duplicate" in row["reason"] for row in gaps)

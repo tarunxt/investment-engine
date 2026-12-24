@@ -203,3 +203,64 @@ export function buyHistoryCoverage(holdings: Map<string, Holding>, rows: BuyHist
   }
   return coverage;
 }
+
+type FrozenUsHolding = BasketListing & {listing: string; identity?: string; origin: string; settled: number | null; units: number | null};
+
+/** Saved identity may recover acquisition history, never a quote/vendor mapping
+ * or execution entitlement. The current and archived broker capture must be
+ * the identical immutable snapshot; quantity and unique exact venue must agree. */
+export function recoverSavedUsBuyHoldings(
+  current: ZerodhaPortfolioSnapshotDetail | IndMoneyUsPortfolioSnapshotDetail | null,
+  pinned: ZerodhaPortfolioSnapshotDetail | IndMoneyUsPortfolioSnapshotDetail | null,
+  holdings: Map<string, Holding>, candidates: BasketListing[], saved: FrozenUsHolding[],
+) {
+  if (!current || !pinned || !("parse_status" in current) || !("parse_status" in pinned)
+      || !Number.isInteger(current.id) || current.id !== pinned.id
+      || !Number.isFinite(Date.parse(current.captured_at))
+      || Date.parse(current.captured_at) !== Date.parse(pinned.captured_at)) return holdings;
+  const mic: Record<string,string> = {NASDAQ:"XNAS", NYSE:"XNYS", NYSEARCA:"ARCX", NYSEAMERICAN:"XASE"};
+  const valid = (row: FrozenUsHolding) => {
+    if (row.origin !== "holding" || row.listing !== stockIdentity(row.symbol, row.exchange)
+        || !mic[row.exchange] || !row.identity?.startsWith("us:") || !finite(row.settled)
+        || row.settled <= 0 || row.settled !== row.units) return false;
+    try {
+      const parts: unknown = JSON.parse(row.identity.slice(3));
+      return Array.isArray(parts) && parts.length === 3 && parts[1] === mic[row.exchange]
+        && typeof parts[0] === "string" && Boolean(parts[0].trim())
+        && typeof parts[2] === "string" && Boolean(parts[2].trim());
+    } catch { return false; }
+  };
+  const result = new Map(holdings);
+  const roster = saved.map(row => ({symbol: row.symbol, exchange: row.exchange,
+    usIdentityIssue: !valid(row) || saved.filter(other => other.symbol === row.symbol).length !== 1 ||
+      saved.filter(other => other.identity === row.identity).length !== 1 ||
+      candidates.some(other => other.symbol === row.symbol && other.exchange !== row.exchange)}));
+  for (const [key, holding] of basketBuyHoldings(current, "us", roster)) {
+    const row = saved.find(item => item.listing === key);
+    if (row && row.settled === holding.quantity && !result.has(key)) result.set(key, holding);
+  }
+  return result;
+}
+
+/** Coverage denominator is the source broker roster, not the mapped subset. */
+export function basketBrokerBuyCoverage(
+  holdings: Map<string, Holding>, rows: BuyHistoryResponse,
+  snapshot: ZerodhaPortfolioSnapshotDetail | IndMoneyUsPortfolioSnapshotDetail | null,
+  market: BuyHistoryMarket,
+) {
+  const coverage = buyHistoryCoverage(holdings, rows);
+  const identityGaps: string[] = [];
+  if (market !== "us" || !snapshot || !("parse_status" in snapshot) || !Array.isArray(snapshot.holdings)) return {...coverage, identityGaps};
+  const total = Math.max(snapshot.holdings.length,
+    Number.isInteger(snapshot.holdings_count) ? snapshot.holdings_count : 0,
+    Number.isInteger(snapshot.reported_holdings_count) ? snapshot.reported_holdings_count! : 0);
+  const matched = [...holdings.values()];
+  for (const [index, raw] of snapshot.holdings.entries()) {
+    const symbol = typeof raw?.symbol === "string" ? raw.symbol.trim().toUpperCase() : "";
+    const unique = Boolean(symbol) && snapshot.holdings.filter(row => typeof row?.symbol === "string" && row.symbol.trim().toUpperCase() === symbol).length === 1;
+    if (!unique || matched.filter(row => row.listing.symbol === symbol && row.quantity === raw.quantity).length !== 1)
+      identityGaps.push(symbol || `Broker row ${index+1}`);
+  }
+  if (total > snapshot.holdings.length) identityGaps.push(`${total-snapshot.holdings.length} unparsed broker row(s)`);
+  return {...coverage, total, identityGaps};
+}
