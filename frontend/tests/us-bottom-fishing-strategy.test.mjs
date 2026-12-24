@@ -9,7 +9,7 @@ const frontend = new URL("../", import.meta.url).pathname;
 const mocks = {
   "next/link": 'import React from "react"; export default function Link(props){return <a {...props}/>;}',
   "next/navigation": 'export const useRouter=()=>({push:path=>location.assign(path)});',
-  "@/hooks/useAuth": 'export const useAuth=()=>({user:{id:7}});',
+  "@/hooks/useAuth": 'import {createContext} from "react"; export const AuthContext = createContext(undefined); export const useAuth=()=>({user:{id:7}});',
   "@/services/api": `
     const as_of="2026-11-25T16:00:00-05:00";
     const portfolio={id:9,holdings_count:5,captured_at:"2026-11-25T18:00:00Z"};
