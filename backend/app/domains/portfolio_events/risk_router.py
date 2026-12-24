@@ -100,3 +100,15 @@ async def get_us_risk(
 ):
     response.headers["Cache-Control"] = "private, no-store"
     return await response_payload(db, user.id, "us", str(snapshot_id), captured_at)
+
+
+@router.get("/portfolio-exit-scans/{market}")
+async def get_current_exit_coverage(
+    market: Literal["india", "us"], response: Response,
+    db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
+):
+    """Latest saved owner-scoped holdings only; independent of a rebalance."""
+    from .exit_read import current_exit_coverage
+
+    response.headers["Cache-Control"] = "private, no-store"
+    return await current_exit_coverage(db, user.id, market)

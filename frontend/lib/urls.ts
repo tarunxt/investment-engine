@@ -376,6 +376,7 @@ export const URLs = {
 
   dashboard: {
     preferences: () => `${resolveApiBaseUrl()}/dashboard/preferences`,
+    exitCoverage: (market: "india" | "us") => `${resolveApiBaseUrl()}/portfolio-exit-scans/${market}`,
     portfolioRisk: (market: "india" | "us", key: string, at: string) => {
       const broker = market === "india" ? "zerodha" : "indmoney-us";
       const query = new URLSearchParams({ captured_at: at });
