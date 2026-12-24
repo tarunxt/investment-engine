@@ -1,4 +1,5 @@
 "use client";
+import { BasketV2Navigation, basketV2Enabled, basketV2CompactColumns, type BasketPresentation, type BasketV2Tab } from "@/components/BasketV2Presentation";
 import { deliveryCostPaise, fundedZerodhaSelection, zerodhaMinimumCashPaise } from "@/lib/zerodhaCashAllocation";
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useWorkflowRunSelection } from "@/lib/useWorkflowRunSelection";
@@ -2876,7 +2877,8 @@ function adaptSwingPlaybooksBasket(run: SwingPlaybooksBasketRun) {
   return {orders, revision};
 }
 
-export function SwingPlaybooksBasketDialog({open, onClose, run}: {open: boolean; onClose: () => void; run: SwingPlaybooksBasketRun}) {
+export function SwingPlaybooksBasketDialog({open, onClose, run, initialPresentation = "v1"}: {open: boolean; onClose: () => void; run: SwingPlaybooksBasketRun; initialPresentation?: BasketPresentation}) {
+  const [presentation, setPresentation] = useState<BasketPresentation>(initialPresentation);
   const {orders, revision} = useMemo(() => adaptSwingPlaybooksBasket(run), [run]);
   const [selected, setSelected] = useState<{runId: string; ids: Set<string>} | null>(null);
   const selectedIds = selected?.runId === run.id ? selected.ids : new Set<string>();
@@ -2885,7 +2887,7 @@ export function SwingPlaybooksBasketDialog({open, onClose, run}: {open: boolean;
   }));
   const close = () => { setSelected(null); onClose(); };
   return <ZerodhaBasketPreviewDialog
-    open={open} onClose={close} loading={false} error={null} orders={orders} selectedIds={selectedIds}
+    open={open} onClose={close} presentation={presentation} onPresentationChange={setPresentation} loading={false} error={null} orders={orders} selectedIds={selectedIds}
     onToggle={id => toggleAll([id])} onToggleAll={toggleAll} onToggleSection={(_, ids) => toggleAll(ids)}
     onOrderKindChange={() => {}} onPercentChange={() => {}} onUnitsChange={() => {}}
     onPlaceOrder={() => {}} placing={false} directMarketAvailable={false} orderSubmissionBlockedReason={run.submissionBlocker || swingBasketBlocker}
@@ -2943,6 +2945,8 @@ type BasketDetailsData = StockDetailsData & {buyHistorySnapshot?: StockDetailsDa
 
 function ScopedZerodhaBasketPreviewDialog({
   open,
+  presentation = "v1",
+  onPresentationChange,
   loading,
   error,
   allocationUniverse = [],
@@ -2999,6 +3003,8 @@ function ScopedZerodhaBasketPreviewDialog({
   columnPreferences,
 }: {
   open: boolean;
+  presentation?: BasketPresentation;
+  onPresentationChange?: (presentation: BasketPresentation) => void;
   captureEvidence?: boolean;
   onEvidenceCaptured?: () => void;
   loading: boolean;
@@ -3058,6 +3064,9 @@ function ScopedZerodhaBasketPreviewDialog({
   columnPreferences?: { hiddenColumns: string[]; order?: string[]; names?: Record<string, string>; toggle: (label: string) => void; reorder?: (order: string[]) => void; rename?: (id: string, name: string) => void };
 }) {
   const reviewDialog = useReviewDialog<HTMLDivElement>(open, onClose);
+  const [basketV2Tab, setBasketV2Tab] = useState<BasketV2Tab>("orders");
+  const [basketV2Compact, setBasketV2Compact] = useState(true);
+  const v2 = basketV2Enabled && presentation === "v2";
   const orderBlockersId = useId();
   const [scoreListing,setScoreListing] = useState<string|null>(null);
   const [profilePending,setProfilePending] = useState(false);
@@ -3852,8 +3861,8 @@ function ScopedZerodhaBasketPreviewDialog({
         }}>{link}{expanded ? " ▾" : " ›"}</button>}
     </td>;
   };
-  const entryDetailsRow = (id: string, review: BasketEntryReview) => entryDetailsId === id
-    ? <tr id={entryDetailDomId(id)} className="bg-indigo-50/70">
+  const entryDetailsRow = (id: string, review: BasketEntryReview, executable?: boolean) => entryDetailsId === id
+    ? <tr id={entryDetailDomId(id)} data-basket-v2-executable={executable ? "true" : undefined} className="bg-indigo-50/70">
       <td colSpan={24} className="px-5 py-4"><BasketEntryDetails review={review} currency={basketCurrency} /></td>
     </tr> : null;
   const recordEntryReview = async (ordersToReview: readonly ZerodhaBasketPreviewOrder[]) => {
@@ -3905,7 +3914,7 @@ function ScopedZerodhaBasketPreviewDialog({
   return (
     <>
     <div inert={churnSettingsOpen || scoreRow || displayCalculations.popupOpen || unitsDetailOrder || columnMenu || renameColumn || marketNoticeOpen || usOrderReview || swingParametersOpen ? true : undefined} className="basket-review-backdrop" onClick={onClose}>
-      <div {...reviewDialog} role="dialog" aria-modal="true" aria-label={basketTitle} className="basket-review-panel" onClick={(event) => event.stopPropagation()}>
+      <div {...reviewDialog} role="dialog" aria-modal="true" aria-label={basketTitle} className={cn("basket-review-panel", v2 && "basket-v2")} data-basket-presentation={v2 ? "v2" : "v1"} data-basket-v2-tab={v2 ? basketV2Tab : undefined} data-basket-v2-compact={v2 && basketV2Compact && !buyHistory.shown && !scorecardsExpanded && !churn.expanded ? "true" : undefined} onClick={(event) => event.stopPropagation()}>
         <BasketResizeHandles panelRef={reviewDialog.ref} owner={widthOwner} />
         <div className="basket-review-layout">
         <div className="flex items-start justify-between gap-4 border-b border-slate-200 p-5">
@@ -3956,6 +3965,9 @@ function ScopedZerodhaBasketPreviewDialog({
             ) : null}
           </div>
           <div className="flex items-center gap-3">
+            {basketV2Enabled && onPresentationChange && <button type="button" className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100" onClick={() => onPresentationChange(v2 ? "v1" : "v2")}>
+              {v2 ? "Switch to original Basket" : "Switch to Basket 2"}
+            </button>}
             <button
               type="button"
               onClick={onClose}
@@ -3977,6 +3989,7 @@ function ScopedZerodhaBasketPreviewDialog({
             {openSavedBasket && <button type="button" className="mt-2 underline" onClick={openSavedBasket}>Open basket with saved scoring settings</button>}
           </div>
         ) : null}
+        {v2 && <BasketV2Navigation tab={basketV2Tab} onTab={setBasketV2Tab} compact={basketV2Compact} onCompact={setBasketV2Compact} />}
         <div role="region" aria-label="Basket orders, scroll to inspect" tabIndex={0} className="basket-review-content">
           {loading ? (isZerodhaPreview ? <ZerodhaBasketLoading /> : (
             <ZerodhaBasketLoading label={loadingLabel}/>
@@ -3989,7 +4002,7 @@ function ScopedZerodhaBasketPreviewDialog({
                 {scoreRevision?.threats && <BasketThreats
                   source={scoreRevision.threats} rows={scoreRevision.finalRows}
                 />}
-                {savedSwingRun && <>
+                {savedSwingRun && <div className="contents" data-basket-v2-section="allocation audit">
                   <details className="mb-4 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-800">
                     <summary className="cursor-pointer font-semibold">AI Evidence Review · saved Swing run</summary>
                     <p className="mt-2">A verified material event or unresolved required evidence can withhold a buy. Evidence contributes 0% to the numeric score.</p>
@@ -4013,7 +4026,8 @@ function ScopedZerodhaBasketPreviewDialog({
                       <dl className="grid grid-cols-2 gap-1">{swingLimitValues.map(([label, value]) => <Fragment key={label}><dt>{label}</dt><dd>{value}</dd></Fragment>)}</dl>
                     </details>
                   </StrategyRiskHorizonDisclosure>
-                </>}
+                </div>}
+                <div className="contents" data-basket-v2-section="allocation">
                 {weightBoard?.investor_presets && (savedRevision?.finalId || savedRevision?.preview || usBasket) && refreshWeights &&
                   <InvestorProfile key={savedRevision?.finalId ?? "basket-profile"} board={weightBoard} finalId={savedRevision?.finalId ?? 0}
                     collapsible autoApply={!usBasket && Boolean(savedRevision?.finalId)} saved={savedRevision?.investorProfile} onPending={setProfilePending}
@@ -4025,6 +4039,7 @@ function ScopedZerodhaBasketPreviewDialog({
                   recommendedTrades={displayCalculations.strategyTrades} selectedTrades={selectedStrategyTrades}
                   totalAssets={portfolioAssets.totalAssets} maximumStocks={displayCalculations.parameters.maximumStocks}
                   ready={displayCalculations.historyReady && !quoteRead.loading && displayCalculations.parameters.valid} />}
+                </div>
                 {error ? (
                   <div className={cn("mb-5 rounded-2xl border p-4 text-sm",
                     usBasket && (/^Viewing the last|waiting for eligible|without an eligible saved basket/.test(error))
@@ -4037,15 +4052,20 @@ function ScopedZerodhaBasketPreviewDialog({
                 ) : null}
 
                 {savedSwingRun ? <section aria-label="Saved portfolio allocation" className="mb-4 overflow-hidden rounded-xl border border-slate-200 text-sm">
-                  <div className="grid grid-cols-1 md:grid-cols-3">
-                    {swingPortfolios.map(([label, change], index) => <div key={label}>
-                      <h4 className={cn("p-2 text-center font-semibold", ["bg-sky-100", "bg-violet-100", "bg-emerald-100"][index])}>{label}</h4>
+                  <div className={v2 ? "basket-v2-cards" : "grid grid-cols-1 md:grid-cols-3"}>
+                    {swingPortfolios.map(([label, change], index) => <Fragment key={label}>
+                      {v2 && index === 1 && <section data-card="target" aria-label="Saved Scorecard Target" className="basket-v2-card">
+                        <h4>Saved Scorecard Target</h4><p>Independent saved aggregate not exposed</p>
+                        <dl><div><dt>Investments</dt><dd>Unavailable</dd></div><div><dt>Cash</dt><dd>Unavailable</dd></div></dl>
+                      </section>}
+                    <div className={v2 ? "basket-v2-card" : undefined} data-card={v2 ? ["current", "recommended", "selected"][index] : undefined}>
+                      <h4 className={v2 ? undefined : cn("p-2 text-center font-semibold", ["bg-sky-100", "bg-violet-100", "bg-emerald-100"][index])}>{v2 ? ["Current Portfolio", "Basket Recommended", "After Selected Orders"][index] : label}</h4>
                       <dl className="divide-y divide-slate-100 p-2"><div className="flex justify-between gap-2"><dt>Investments</dt><dd>{swingCash(portfolioAssets.portfolioValue == null || change == null ? null : portfolioAssets.portfolioValue + change)}</dd></div>
                         <div className="flex justify-between gap-2"><dt>Cash</dt><dd>{swingCash(availableMargin == null || change == null ? null : availableMargin - change)}</dd></div></dl>
-                    </div>)}
+                    </div></Fragment>)}
                   </div>
                   <p className="border-t border-slate-100 px-3 py-2 text-slate-600">Saved portfolio values and proposed trades, before estimated order charges.</p>
-                </section> : displayCalculations.renderDisclosure(netPurchases, selectedFees)}
+                </section> : displayCalculations.renderDisclosure(netPurchases, selectedFees, v2 ? "v2" : "v1")}
 
                 {!isZerodhaPreview ? <p className="mb-5 text-sm font-semibold text-slate-700">IndMoney US basket review · USD</p> : null}
 
@@ -4076,7 +4096,7 @@ function ScopedZerodhaBasketPreviewDialog({
                     <p>Basket groups, draft quantities and amounts are allocation estimates. Recommended cash uses saved holdings values. Projected cash uses the selected quantities and IEX estimate prices. Entry guidance uses the saved chart and the verified quote for the execution venue.</p>}
                 </div>}
 
-                <div className="mb-5 grid gap-3 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3">
+                <div data-basket-v2-section="orders portfolio allocation audit" className="mb-5 grid gap-3 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 basket-v2-funds">
                   <div className="rounded-2xl border border-emerald-100 bg-emerald-50 p-4">
                     <div className="text-xs font-bold uppercase tracking-wide text-emerald-700">{churn.previewActive ? "Preview Buy Basket" : "Buy Basket"}{stockCount(selectedEstimates.filter(o=>o.side==="BUY").length)}</div>
                     <div className="mt-2 text-2xl font-black text-emerald-950">{formatBasketCurrency(selectedBuyAmount, basketCurrency)}</div>
@@ -4124,7 +4144,7 @@ function ScopedZerodhaBasketPreviewDialog({
                   <button type="button" onClick={displayCalculations.retry} className="underline">Retry historical scores</button>
                 </p>}
               </div>
-              <h3 className="sticky left-5 mb-2 text-lg font-bold text-slate-900">Order Basket</h3>
+              <h3 data-basket-v2-section="orders blocked" className="sticky left-5 mb-2 text-lg font-bold text-slate-900">Order Basket</h3>
               {pilot.error && <p role="alert" className="sticky left-5 mb-3 text-sm text-red-700">{pilot.error}</p>}
               {!savedSwingRun && buyCoverage && <p role="status" className={`sticky left-5 mb-2 text-xs ${buyCoverage.reconciled === buyCoverage.total ? "text-emerald-700" : "text-amber-800"}`}>
                 Buy history: {buyCoverage.reconciled}/{buyCoverage.total} holdings reconciled · {buyCoverage.scored}/{buyCoverage.total} with purchase scores.
@@ -4139,7 +4159,7 @@ function ScopedZerodhaBasketPreviewDialog({
                 {churn.previewActive ? (churn.loading ? "Recalculating unsaved policy preview… Orders disabled." : "Unsaved policy preview — not executable") : scoreRevision?.preview ? "Provisional scores — not executable" : loading || displayCalculations.loading || quoteRead.loading || (churnEnabled && churn.loading) ? "Checking saved inputs and safeguards…" : selectableRows.length > 0 ? `${selectableRows.length} selectable rows; final order checks still required` : "No selectable trades — review the evidence and order blockers below."}
                 <p>Completion of Stage 4 is not authorization or readiness to execute an order.</p>
               </div>}
-              {churnEnabled && <section aria-label="Anti-churning impact" className="mb-3 rounded-xl border border-violet-200 bg-violet-50 p-3 text-sm text-violet-950">
+              {churnEnabled && <section data-basket-v2-section="blocked audit" aria-label="Anti-churning impact" className="mb-3 rounded-xl border border-violet-200 bg-violet-50 p-3 text-sm text-violet-950">
                 <strong>Anti-Churning Engine</strong> · {churn.loading ? "Checking verified evidence…" : churn.error ? "Review unavailable — orders blocked" : churn.data ? "Policy " + churn.data.policy : "Saved review unavailable"}
                 <BasketChurnSettings key={String(widthOwner)+":"+basketMarket} portfolio={basketMarket} review={churn.data} savedReview={churn.savedData}
                   previewActive={churn.previewActive} onPreview={setChurnDraft} onOpenChange={setChurnSettingsOpen}
@@ -4160,8 +4180,10 @@ function ScopedZerodhaBasketPreviewDialog({
                 {!churn.previewActive && churn.data?.replay && <AntiChurningReplay replay={churn.data.replay} portfolio={basketMarket} /> }
                 {scoreRevision?.finalId && <AntiChurningRiskControls key={String(widthOwner) + ":" + basketMarket + ":" + scoreRevision.finalId} portfolio={basketMarket} finalId={scoreRevision.finalId} owner={widthOwner} onReview={churn.retry} />}
               </section>}
-              <div className="basket-preview-scroll mb-5 w-max min-w-full rounded-2xl border border-slate-200">
-                  <BasketColumnTable hidden={hiddenColumns} order={columnPreferences?.order} names={displayCalculations.parameters ? { "Historical Weighted Score": `${displayCalculations.parameters.days}-day mean of Workflow final score`, ...columnNames } : columnNames} onOpen={setColumnMenu} onRequestRename={setRenameColumn}
+              {v2 && basketV2Tab === "blocked" && <p className="mb-2 text-xs text-slate-600">Review existing non-selectable and review-only rows. All selected orders remain selected; return to Orders to inspect or change the full selection.
+                {!sectionGroups.some(group => group.review.length || group.orders.some(order => !selectableIds.includes(order.id))) && <span className="block font-semibold">No blocked or review-only rows in this display.</span>}</p>}
+              <div data-basket-v2-section="orders blocked" className="basket-preview-scroll mb-5 w-max min-w-full rounded-2xl border border-slate-200">
+                  <BasketColumnTable presentationColumns={v2 && basketV2Compact && !buyHistory.shown && !scorecardsExpanded && !churn.expanded ? basketV2CompactColumns : undefined} hidden={hiddenColumns} order={columnPreferences?.order} names={displayCalculations.parameters ? { "Historical Weighted Score": `${displayCalculations.parameters.days}-day mean of Workflow final score`, ...columnNames } : columnNames} onOpen={labels => { if (v2) setBasketV2Compact(false); setColumnMenu(labels); }} onRequestRename={setRenameColumn}
                     attached={savedSwingRun ? [basketScorecardColumns(shownScorecards)] : [
                       buyHistoryColumns(buyHistory.shown), basketScorecardColumns(shownScorecards),
                       { before: "Current Weight", labels: ["Entry"] },
@@ -4173,7 +4195,7 @@ function ScopedZerodhaBasketPreviewDialog({
                     <thead className="bg-slate-50">
                       <tr className="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
                         <th className="px-4 py-3 font-semibold" data-column-label="Selection">
-                          <input type="checkbox" disabled={placing || pilot.pending || !bulkSelectableIds.length} checked={allSelected} onChange={() => { selectionEdited.current = pilot.active || (isZerodhaPreview && !savedSwingRun) || allSelected; onToggleAll(bulkSelectableIds); }} aria-label="Select or deselect all basket rows" className="size-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
+                          <input type="checkbox" disabled={placing || pilot.pending || !bulkSelectableIds.length} checked={allSelected} onChange={() => { selectionEdited.current = pilot.active || (isZerodhaPreview && !savedSwingRun) || allSelected; onToggleAll(bulkSelectableIds); }} aria-label="Select or deselect all basket rows" data-basket-v2-bulk="true" className="size-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
                         </th>
                         <th className="px-4 py-3 font-semibold">Stock</th>
                         {!savedSwingRun && buyHistoryHeaders(buyHistory.shown, buyHistory.bodyId, () => buyHistory.setShown(!buyHistory.shown))}
@@ -4200,9 +4222,10 @@ function ScopedZerodhaBasketPreviewDialog({
                         const sectionSelectable = group.orders.map(order => order.id).filter(id => bulkSelectableIds.includes(id));
                         const sectionSelected = sectionSelectable.filter(id => selectedIds.has(id)).length;
                         const sectionAllSelected = sectionSelectable.length > 0 && sectionSelected === sectionSelectable.length;
+                        const groupHasBlocked = group.review.length > 0 || group.orders.some(order => !selectableIds.includes(order.id));
                         return (
                           <Fragment key={group.action}>
-                            <tr className={cn("border-y border-slate-200 text-slate-900", STANDARD_ACTION_ROW_CLASS[parseActionLabel(group.action)!] ?? "bg-slate-100")}>
+                            <tr data-basket-v2-executable={!groupHasBlocked ? "true" : undefined} className={cn("border-y border-slate-200 text-slate-900", STANDARD_ACTION_ROW_CLASS[parseActionLabel(group.action)!] ?? "bg-slate-100")}>
                               <td className="px-4 py-3" colSpan={24}>
                                 <label className="inline-flex items-center gap-3 text-sm font-black">
                                   <input
@@ -4210,7 +4233,7 @@ function ScopedZerodhaBasketPreviewDialog({
                                     checked={sectionAllSelected}
                                     onChange={() => { selectionEdited.current = true; onToggleSection(group.action as ActionCategory, sectionSelectable); }}
                                     disabled={pilot.pending || !sectionSelectable.length}
-                                    aria-label={`Select or deselect ${group.label} ${basketBrokerLabel} basket orders`}
+                                    data-basket-v2-bulk="true" aria-label={`Select or deselect ${group.label} ${basketBrokerLabel} basket orders`}
                                     className="size-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                                   />
                                   <span>{group.label}{isZerodhaPreview && stockCount(group.orders.length+group.review.length)}</span>
@@ -4235,7 +4258,7 @@ function ScopedZerodhaBasketPreviewDialog({
                                 : null;
                               return (
                               <Fragment key={order.id}>
-                              <tr className={cn("transition", isSkipped ? "bg-orange-50/80 ring-1 ring-inset ring-orange-100" : isPlaced ? "bg-emerald-50/80 ring-1 ring-inset ring-emerald-100" : isSubmitted ? "bg-amber-50/70" : "bg-white")}>
+                              <tr data-basket-v2-executable={selectableIds.includes(order.id) ? "true" : undefined} className={cn("transition", isSkipped ? "bg-orange-50/80 ring-1 ring-inset ring-orange-100" : isPlaced ? "bg-emerald-50/80 ring-1 ring-inset ring-emerald-100" : isSubmitted ? "bg-amber-50/70" : "bg-white")}>
                                 <td className="px-4 py-3">
                                   <input
                                     type="checkbox"
@@ -4353,10 +4376,10 @@ function ScopedZerodhaBasketPreviewDialog({
                                   )}
                                 </td>
                               </tr>
-                              {entryReview && entryDetailsRow(order.id, entryReview)}
-                              {buyHistoryTransactionRows(history, basketCurrency, labels)}
+                              {entryReview && entryDetailsRow(order.id, entryReview, selectableIds.includes(order.id))}
+                              {buyHistoryTransactionRows(history, basketCurrency, labels, selectableIds.includes(order.id))}
                               {order.wholeShareReview && (
-                                <tr className="bg-amber-50/40">
+                                <tr data-basket-v2-executable={selectableIds.includes(order.id) ? "true" : undefined} className="bg-amber-50/40">
                                   <td colSpan={24} className="px-4 pb-4 pt-2">
                                     <WholeShareTrimChoice
                                       symbol={order.symbol}
@@ -4451,7 +4474,7 @@ function ScopedZerodhaBasketPreviewDialog({
           )}
         </div>
 
-        <div className="sticky bottom-0 z-10 flex shrink-0 items-end gap-3 border-t border-slate-200 bg-white p-4 sm:p-5">
+        <div className="basket-v2-footer sticky bottom-0 z-10 flex shrink-0 items-end gap-3 border-t border-slate-200 bg-white p-4 sm:p-5">
           {!isZerodhaPreview ? <div className="min-w-0 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
             Review selected US stock quantities and USD amounts before confirming the final basket.
           </div> : null}
@@ -5770,6 +5793,7 @@ export function RebalanceWorkflowSections({
   } | null>(null);
   const promptMarket = promptDialog?.portfolio === "indmoneyUs" ? "us" : "india";
   const [zerodhaBasketOpen, setZerodhaBasketOpen] = useState(false);
+  const [zerodhaBasketPresentation, setZerodhaBasketPresentation] = useState<BasketPresentation>("v1");
   const [zerodhaBasketLoading, setZerodhaBasketLoading] = useState(false);
   const [zerodhaBasketPlacing, setZerodhaBasketPlacing] = useState(false);
   const [zerodhaBasketSubmission, setZerodhaBasketSubmission] = useState<ZerodhaBasketSubmission | null>(null);
@@ -5836,6 +5860,7 @@ export function RebalanceWorkflowSections({
   }, [openAttemptTag, brokerReceipt, completeBasketAttempt, runtimeOwner, zerodhaBasketOrders, zerodhaBasketOpen, zerodhaBasketLoading]);
 
   const [indmoneyBasketOpen, setIndmoneyBasketOpen] = useState(false);
+  const [indmoneyBasketPresentation, setIndmoneyBasketPresentation] = useState<BasketPresentation>("v1");
   const [indmoneyBasketLoading, setIndmoneyBasketLoading] = useState(false);
   const [indmoneyBasketError, setIndmoneyBasketError] = useState<string | null>(null);
   const [indmoneyAllocationUniverse, setIndmoneyAllocationUniverse] = useState<DashboardActionRow[]>([]);
@@ -9732,6 +9757,21 @@ ${zerodhaExecutionMode === "direct_market"
     const preferences = isUs ? usSelection : indiaSelection;
     const checked = (id:string) => id === "parameters" ? preferences.waitForParameters : STAGE_ORDER.includes(id as WorkflowStageKey)
       ? selectedStages[section.portfolio].has(id as WorkflowStageKey) : !excludedExtras[section.portfolio].includes(id);
+    // A presentation choice is not a preparation or trading action. Both entry
+    // buttons invoke the same existing opener with identical native arguments.
+    const launchFinalBasket = (presentation: BasketPresentation) => {
+      if (section.portfolio === "zerodha") {
+        setZerodhaBasketPresentation(presentation);
+        void openZerodhaBasketPreview({
+          selectedCards: indiaBoard?.enabled.filter(card => checked(isCard(card) ? card : "card/" + card)) ?? [],
+          liveSequence: displayedWorkflowSequence ?? undefined,
+          workflowActive: Boolean(showPauseKillControls || savedActive),
+        });
+      } else {
+        setIndmoneyBasketPresentation(presentation);
+        void openIndmoneyBasketPreview(displayedWorkflowSequence ?? undefined);
+      }
+    };
     const selectionDisabled = isBusy || !preferences.ready;
     const toggle = (id:string) => preferences.select([id], !checked(id));
     const tileIds = [...STAGE_ORDER.filter(stage=>stage === "swing" ? swingAssigned !== false : !isCard(stage) || board?.enabled.includes(stage)),"merge",
@@ -10076,17 +10116,8 @@ ${zerodhaExecutionMode === "direct_market"
                     }
                   : undefined
               }
-              onPlaceOrderClick={
-                stage === "actionables"
-                  ? section.portfolio === "zerodha"
-                    ? () => void openZerodhaBasketPreview({
-                      selectedCards: indiaBoard?.enabled.filter(card => checked(isCard(card) ? card : "card/" + card)) ?? [],
-                      liveSequence: displayedWorkflowSequence ?? undefined,
-                      workflowActive: Boolean(showPauseKillControls || savedActive),
-                    })
-                    : () => void openIndmoneyBasketPreview(displayedWorkflowSequence ?? undefined)
-                  : undefined
-              }
+              onPlaceOrderClick={stage === "actionables" ? () => launchFinalBasket("v1") : undefined}
+              onPlaceOrderV2Click={basketV2Enabled && stage === "actionables" ? () => launchFinalBasket("v2") : undefined}
               placeOrderLabel="View Final Basket"
               onCalculationsClick={
                 stage === "actionables"
@@ -10335,6 +10366,8 @@ ${zerodhaExecutionMode === "direct_market"
 
       <ZerodhaBasketPreviewDialog
         open={zerodhaBasketOpen}
+        presentation={zerodhaBasketPresentation}
+        onPresentationChange={setZerodhaBasketPresentation}
         captureEvidence={basketEvidenceMarket === "india"}
         onEvidenceCaptured={finishBasketEvidence}
         loading={zerodhaBasketLoading}
@@ -10418,6 +10451,8 @@ ${zerodhaExecutionMode === "direct_market"
 
       <ZerodhaBasketPreviewDialog
         open={indmoneyBasketOpen}
+        presentation={indmoneyBasketPresentation}
+        onPresentationChange={setIndmoneyBasketPresentation}
         captureEvidence={basketEvidenceMarket === "indmoney_us"}
         onEvidenceCaptured={finishBasketEvidence}
         loading={indmoneyBasketLoading}

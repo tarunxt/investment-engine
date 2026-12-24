@@ -488,7 +488,7 @@ test('same-scope reopen hides prior-generation scores and allocations until defe
  }
 });
 
-test('actual broker preview renders US copy and labels without India routing controls and preserves handlers',()=>{
+test('actual broker preview renders US copy and labels without India routing controls and preserves handlers',async()=>{
  const source=readFileSync(new URL('../app/console/dashboard/_components/RebalanceWorkflowSections.tsx',import.meta.url),'utf8'),ast=ts.createSourceFile('workflow.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
  const node=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='ScopedZerodhaBasketPreviewDialog');assert.ok(node);
  const output=ts.transpileModule(`${node.getText(ast)}\nexport {ScopedZerodhaBasketPreviewDialog};`,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
@@ -500,7 +500,7 @@ test('actual broker preview renders US copy and labels without India routing con
  const reviewDeltas = new Map();
  const usAllocations = new Map();
  let sizingAssets;let providerQuotes=[];let historyState={};const tileComponent=()=>null;
- const bindings={useAntiChurningReview:()=>({loading:false,expanded:false}),churnColumns:()=>({after:"Action New",labels:[]}),churnHeaders:()=>null,churnCells:()=>null,directionalBlockerReason:load('../components/BasketAntiChurning.tsx',{}).directionalBlockerReason,usEquitySession:()=>"open",...scorecardBasket,...cashMath,SortableDataTable:"table",...load("../components/scorecards/SavedBasketScore.tsx",{useState:React.useState}),...math,...load("../lib/actionColorScheme.ts"),...submissionSafety,...reviewDialogHooks,FreezeBasketButton:stub,BasketResizeHandles:stub,BasketMarketClosedNotice:({closed})=>closed?React.createElement("button",{"aria-haspopup":"dialog"},"Markets closed"):null,basketActionGroup:math.basketActionGroup,...draftMath,BasketDraftUnits:load('../components/BasketDraftUnits.tsx',draftMath).BasketDraftUnits,BasketColumnTable:props=>props.children,kiteWeightContext:math.kiteWeightContext,kiteHoldingQuantity:math.kiteHoldingQuantity,stockIdentity:math.stockIdentity,validDisplayPrice:math.validDisplayPrice,useRef:initial=>({current:initial}),useId:()=>"fixture-order-blockers",useBasketDisplayQuotes:(_open,market,instruments)=>({quotes:market==="us"?providerQuotes.filter(row=>instruments.includes(row.instrument)):[],vendorQuotes:market==="us"?providerQuotes:[],upstoxQuotes:providerQuotes,loading:false,retry:()=>{}}),verifiedFetchedDisplayQuote:math.verifiedFetchedDisplayQuote,useState:initial=>[typeof initial==='function'?initial():initial,()=>{}],useEffect:()=>{},useBasketDisplayCalculations:(_open,_market,_stocks,assets)=>{sizingAssets=assets;return({parameters:math.defaultDisplayParameters(),metrics:reviewDeltas.size ? stock=>{
+ const bindings={...load('../components/BasketV2Presentation.tsx'),basketV2Enabled:true,useAntiChurningReview:()=>({loading:false,expanded:false}),churnColumns:()=>({after:"Action New",labels:[]}),churnHeaders:()=>null,churnCells:()=>null,directionalBlockerReason:load('../components/BasketAntiChurning.tsx',{}).directionalBlockerReason,usEquitySession:()=>"open",...scorecardBasket,...cashMath,SortableDataTable:"table",...load("../components/scorecards/SavedBasketScore.tsx",{useState:React.useState}),...math,...load("../lib/actionColorScheme.ts"),...submissionSafety,...reviewDialogHooks,FreezeBasketButton:stub,BasketResizeHandles:stub,BasketMarketClosedNotice:({closed})=>closed?React.createElement("button",{"aria-haspopup":"dialog"},"Markets closed"):null,basketActionGroup:math.basketActionGroup,...draftMath,BasketDraftUnits:load('../components/BasketDraftUnits.tsx',draftMath).BasketDraftUnits,BasketColumnTable:props=>props.children,kiteWeightContext:math.kiteWeightContext,kiteHoldingQuantity:math.kiteHoldingQuantity,stockIdentity:math.stockIdentity,validDisplayPrice:math.validDisplayPrice,useRef:initial=>({current:initial}),useId:()=>"fixture-order-blockers",useBasketDisplayQuotes:(_open,market,instruments)=>({quotes:market==="us"?providerQuotes.filter(row=>instruments.includes(row.instrument)):[],vendorQuotes:market==="us"?providerQuotes:[],upstoxQuotes:providerQuotes,loading:false,retry:()=>{}}),verifiedFetchedDisplayQuote:math.verifiedFetchedDisplayQuote,useState:initial=>[typeof initial==='function'?initial():initial,()=>{}],useEffect:()=>{},useBasketDisplayCalculations:(_open,_market,_stocks,assets)=>{sizingAssets=assets;return({parameters:math.defaultDisplayParameters(),metrics:reviewDeltas.size ? stock=>{
    const us = usAllocations.get(stock.symbol);
    if (us) {
      const comparison = math.weightComparison(us.value, assets, us.target);
@@ -548,6 +548,12 @@ test('actual broker preview renders US copy and labels without India routing con
  assert.doesNotMatch(html, /Saved workflow action|scorecard action of Hold/);
  const button=find(us,n=>n.type===Button);assert.ok(button);assert.equal(typeof button.props.onClick,'function');
  const india=result.exports.ScopedZerodhaBasketPreviewDialog({...props,tradingViewMarket:'india',basketBrokerLabel:'Zerodha',onPlaceOrder});
+ const indiaV2=result.exports.ScopedZerodhaBasketPreviewDialog({...props,presentation:'v2',tradingViewMarket:'india',basketBrokerLabel:'Zerodha',onPlaceOrder});
+ assert.equal(find(indiaV2,n=>n.props?.['data-basket-presentation']==='v2').props['data-basket-presentation'],'v2');
+ const indiaTable=tree=>find(tree,node=>node.props?.['aria-label']==='Order Basket');
+ assert.equal(renderToStaticMarkup(indiaTable(indiaV2)),renderToStaticMarkup(indiaTable(india)));
+ assert.equal(find(indiaV2,n=>n.type===Button).props.disabled,find(india,n=>n.type===Button).props.disabled);
+
  for (const tree of [us, india]) {
    assert.equal(find(tree, node => node.props?.['aria-label'] === 'Buy History').props['aria-expanded'], false);
    assert.doesNotMatch(renderToStaticMarkup(tree), />Buy Qty</);
@@ -607,7 +613,8 @@ test('actual broker preview renders US copy and labels without India routing con
  assert.match(sizedReview, /INR 5616/); // 13 × 432
  assert.equal((sizedReview.match(/>Market</g) ?? []).length, 2);
  const unitHooks=hooks(), interactive={exports:{}};
- const interactiveBindings={...bindings,useState:unitHooks.bindings.useState};
+ const copiedPayloads=[];
+ const interactiveBindings={...bindings,useState:unitHooks.bindings.useState,navigator:{clipboard:{writeText:async text=>copiedPayloads.push(text)}}};
  new Function('exports','module','require',...Object.keys(interactiveBindings),output)(interactive.exports,interactive,require,...Object.values(interactiveBindings));
  const preview=()=>{unitHooks.start();return interactive.exports.ScopedZerodhaBasketPreviewDialog({...props,orders:[],tradingViewMarket:'india',onPlaceOrder,scoreRevision});};
  for (const [step,units] of [['Increase',98],['Decrease',97]]) {
@@ -638,7 +645,7 @@ test('actual broker preview renders US copy and labels without India routing con
  const risk = find(breakdownTree,n=>n.type===bindings.InvestorProfile);
  assert.equal(risk.props.autoApply,false);
  assert.equal(risk.props.collapsible,true);
- assert.match(renderToStaticMarkup(breakdownTree),/Threats evidence<\/details><section>Strategy Risk &amp; Horizon/);
+ assert.match(renderToStaticMarkup(breakdownTree),/Threats evidence<\/details><div class="contents" data-basket-v2-section="allocation"><section>Strategy Risk &amp; Horizon/);
  control(breakdownTree).props.onToggle();
  breakdownTree = breakdown();
  assert.equal(control(breakdownTree).props.expanded,true);
@@ -719,13 +726,13 @@ test('actual broker preview renders US copy and labels without India routing con
  usAllocations.set('ABC',{value:60,held:1,target:0}).set('NEW',{value:0,held:0,target:.3});
  const usListing={listing:'NASDAQ:ABC',symbol:'ABC',exchange:'NASDAQ',status:'Complete',final:72,signed:72,settled:1,action:'Sell All',scores:{}};
  const newListing={...usListing,listing:'NASDAQ:NEW',symbol:'NEW',settled:0,action:'Buy New'};
- const usPricePreview=()=>{
+ const usPricePreview=(presentation="v1")=>{
    unitHooks.start();
    return interactive.exports.ScopedZerodhaBasketPreviewDialog({
-     ...props, orders:[props.orders[0],{...props.orders[0],id:'buy',symbol:'NEW'}],
+     ...props, presentation, orders:[props.orders[0],{...props.orders[0],id:'buy',symbol:'NEW'}],
      tradingViewMarket:'us', basketBrokerLabel:'IndMoney', basketCurrency:'USD', onPlaceOrder,
      primaryButtonLabel:'Review Final Order',
-     scoreRevision:{...scoreRevision,finalRows:new Map([[usListing.listing,usListing],[newListing.listing,newListing]])},
+     scoreRevision:{...scoreRevision,finalId:124,sequence:184,finalRows:new Map([[usListing.listing,usListing],[newListing.listing,newListing]])},
      selectedIds:new Set(['row','buy']),
    });
  };
@@ -736,6 +743,15 @@ test('actual broker preview renders US copy and labels without India routing con
    assert.equal(checkbox.props.checked,true);
  }
  const basketMarkup=renderToStaticMarkup(closedBasket);
+ const redesignedBasket=usPricePreview('v2');
+ assert.equal(find(redesignedBasket,n=>n.props?.['data-basket-presentation']==='v2').props['data-basket-presentation'],'v2');
+ for(const label of ['Select NASDAQ ABC','Select NASDAQ NEW','Select or deselect all basket rows']) {
+   const control = (tree) => find(tree,node=>node.props?.['aria-label']===label);
+   for(const key of ['checked','disabled']) assert.equal(control(redesignedBasket).props[key],control(closedBasket).props[key],label+' '+key);
+ }
+ const nativeTable=tree=>find(tree,node=>node.props?.['aria-label']==='Order Basket');
+ assert.equal(renderToStaticMarkup(nativeTable(redesignedBasket)),renderToStaticMarkup(nativeTable(closedBasket)));
+ assert.equal(executions,0);
  assert.match(basketMarkup,/Uses last known IEX price/);
  assert.match(basketMarkup,/Uses saved portfolio values/);
  assert.match(basketMarkup,/Buy Basket \(1 stock\)<\/div><div[^>]*>USD 30/);
@@ -761,6 +777,18 @@ test('actual broker preview renders US copy and labels without India routing con
  assert.equal(reviewLayer(recovered).props.title,'Review Final Order');
  assert.equal(copyControl(recovered).props.disabled,false);
  assert.match(renderToStaticMarkup(recovered),/>IEX bid\/ask midpoint</);
+ // In-place view switch must retain the existing review modal and exact rows.
+ const redesignedReview=usPricePreview('v2');
+ assert.equal(renderToStaticMarkup(reviewLayer(redesignedReview)),renderToStaticMarkup(reviewLayer(recovered)));
+ assert.equal(copyControl(redesignedReview).props.disabled,false);
+ await copyControl(recovered).props.onClick();
+ await copyControl(redesignedReview).props.onClick();
+ assert.equal(copiedPayloads.length,2);
+ assert.equal(copiedPayloads[0],copiedPayloads[1]);
+ assert.match(copiedPayloads[0],/^Stock\tSide\tUnits\tEstimated USD\tOrder Type\n/);
+ assert.match(copiedPayloads[0],/NASDAQ:ABC\tSELL/);
+ assert.match(copiedPayloads[0],/NASDAQ:NEW\tBUY/);
+ assert.equal(executions,0);
  const fractionalHolding = 0.43219876;
  usListing.settled = fractionalHolding;
  usAllocations.set('ABC',{value:60,held:fractionalHolding,target:0});
@@ -769,6 +797,56 @@ test('actual broker preview renders US copy and labels without India routing con
  assert.match(fractionalReview,/>0\.43219876<\/td><td>USD 42\.26<\/td>/);
  assert.match(fractionalReview,/>Projected cash<\/dt>/);
  assert.match(fractionalReview,/>Minimum cash<\/dt>/);
+ const fractionalV1=usPricePreview('v1'), fractionalV2=usPricePreview('v2');
+ const approvalProps = tree => find(reviewLayer(tree).props.footer,node=>node.type===bindings.FreezeBasketButton && node.props.finalId===124 && Array.isArray(node.props.rows)).props;
+ const v1Approval=approvalProps(fractionalV1),v2Approval=approvalProps(fractionalV2);
+ assert.deepEqual(v2Approval,v1Approval);
+ assert.equal(v1Approval.disabled,false);
+ assert.equal(v1Approval.rows.length,2);
+ assert.equal(v1Approval.rows.find(row=>row.listing==='NASDAQ:ABC').quantity,'0.432198760000');
+ // Mount the native freeze handler using the exact props emitted by both views,
+ // with an isolated hook harness and in-memory approval transport.
+ const approvals=[];
+ const indianControl = tree => find(tree,node=>node.type===bindings.FreezeBasketButton && node.props.market==='india' && Array.isArray(node.props.rows)).props;
+ assert.deepEqual(indianControl(india),indianControl(indiaV2));
+ assert.equal(indianControl(india).disabled,true);
+ // The same approval component handles both markets; use a separate synthetic
+ // INR approval fixture to exercise the market-specific path and saved notice.
+ const inrFixture={market:'india',finalId:356,sequence:356,disabled:false,rows:[{...v1Approval.rows[0],listing:'NSE:FIXTURE',quantity:'3.000000000000',amount:'300.00'}]};
+ for (const nativeProps of [v1Approval,v2Approval,inrFixture,structuredClone(inrFixture)]) {
+   const freezeHooks=hooks();
+   const {FreezeBasketButton}=load('../components/BasketExecutionTracker.tsx',{
+     ...freezeHooks.bindings,URLs:{runs:{create:()=>'/fixture/runs'}},
+     apiService:{post:async(endpoint,body)=>{approvals.push({endpoint,body});return {id:55,approved_at:end};}},
+     crypto:{randomUUID:()=> 'fixture-approval-request'},
+   });
+   const render=()=>{freezeHooks.start();return FreezeBasketButton(nativeProps);};
+   let freeze=find(render(),node=>node.type==='button');
+   assert.equal(freeze.props.disabled,false);
+   freeze.props.onClick();
+   await tick();
+   const frozen=render();
+   freeze=find(frozen,node=>node.type==='button');
+   assert.equal(freeze.props.disabled,true);
+   assert.equal(freeze.props.children,'Approval saved');
+   assert.match(renderToStaticMarkup(frozen),/No order submitted/);
+   freezeHooks.start();
+   const changed=FreezeBasketButton({...nativeProps,rows:nativeProps.rows.map((row,i)=>i===0?{...row,quantity:'2.000000000000'}:row)});
+   assert.match(renderToStaticMarkup(changed),/displayed draft has changed since the saved approval/);
+   assert.equal(find(changed,node=>node.type==='button').props.disabled,false);
+ }
+ assert.equal(approvals.length,4);
+ assert.deepEqual(approvals[0],approvals[1]);
+ assert.deepEqual(approvals[2],approvals[3]);
+ assert.deepEqual(approvals[0].body.rows,v1Approval.rows);
+ assert.deepEqual(approvals[2].body.rows,inrFixture.rows);
+ assert.match(approvals[0].endpoint,/indmoney_us/);
+ assert.match(approvals[2].endpoint,/india/);
+
+ assert.equal(renderToStaticMarkup(reviewLayer(fractionalV1)),renderToStaticMarkup(reviewLayer(fractionalV2)));
+ await copyControl(fractionalV1).props.onClick();await copyControl(fractionalV2).props.onClick();
+ assert.equal(copiedPayloads[2],copiedPayloads[3]);
+ assert.match(copiedPayloads[2],/0\.43219876/);
  reviewDeltas.clear();
  usAllocations.clear();
  historyState={};
@@ -2493,4 +2571,18 @@ test("raw add blocked by Stage 4 never displays a sell-only FIFO protection reas
   const cooldown = {...row,decision:"Watchlist",reason:"Recent sale — re-entry protection",
      entry_blockers:[...row.entry_blockers,{code:"reentry",reason:"Recent sale — re-entry protection"}]};
   assert.equal(directionalBlockerReason(cooldown, "Buy New"), cooldown.reason);
+});
+
+test('parallel presentation preserves frozen allocation values and availability in both currencies',()=>{
+ const {renderToStaticMarkup}=require('react-dom/server');
+ const {renderBasketAllocation}=load('../components/BasketAllocationTable.tsx',math);
+ for(const currency of ['INR','USD'])for(const pending of [false,true])for(const selected of [{investments:650,cash:350},{investments:725.13,cash:272.26}]){
+   const inputs=[{investments:650,cash:350},{investments:710.27,cash:288.14},selected,1000,currency,pending];
+   const legacy=renderToStaticMarkup(renderBasketAllocation(...inputs,'v1'));
+   const cards=renderToStaticMarkup(renderBasketAllocation(...inputs,'v2'));
+   const values=(s)=>[...s.matchAll(/(?:₹|\$)[\d,.]+ \(\d+\.\d+%\)|Calculating…/g)].map(m=>m[0]).sort();
+   assert.deepEqual(values(cards),values(legacy));
+   assert.match(cards,/Saved Scorecard Target/);
+   assert.equal((cards.match(/>Unavailable</g)??[]).length,2);
+ }
 });

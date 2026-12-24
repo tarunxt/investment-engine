@@ -440,7 +440,7 @@ test("workflow card retains pending status and omits the failed-history banner",
     : { state: "completed" }]));
   for (const status of ["pending", "failed"]) {
     const bindings = {
-      indiaBoard:null, boardIssue:"", reloadBoard:()=>{}, apiService:{}, customStatuses:{},excludedExtras:{zerodha:[]},
+      indiaBoard:null, boardIssue:"", reloadBoard:()=>{}, apiService:{}, customStatuses:{},excludedExtras:{zerodha:[]},basketV2Enabled:true,
       indiaScreeners:{library:{assigned:{og:["swing"]}},remove:()=>{}},indiaScorecardRemoval:{remove:()=>{}},
       TileRunSelection:{Provider:({children})=>children},CustomBoardTiles:()=>null,
       cards:["rebalance","technical","threats","pairwise"],
