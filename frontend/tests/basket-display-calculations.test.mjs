@@ -732,7 +732,7 @@ test('actual broker preview renders US copy and labels without India routing con
      ...props, presentation, orders:[props.orders[0],{...props.orders[0],id:'buy',symbol:'NEW'}],
      tradingViewMarket:'us', basketBrokerLabel:'IndMoney', basketCurrency:'USD', onPlaceOrder,
      primaryButtonLabel:'Review Final Order',
-     scoreRevision:{...scoreRevision,finalRows:new Map([[usListing.listing,usListing],[newListing.listing,newListing]])},
+     scoreRevision:{...scoreRevision,finalId:124,sequence:184,finalRows:new Map([[usListing.listing,usListing],[newListing.listing,newListing]])},
      selectedIds:new Set(['row','buy']),
    });
  };
@@ -798,6 +798,51 @@ test('actual broker preview renders US copy and labels without India routing con
  assert.match(fractionalReview,/>Projected cash<\/dt>/);
  assert.match(fractionalReview,/>Minimum cash<\/dt>/);
  const fractionalV1=usPricePreview('v1'), fractionalV2=usPricePreview('v2');
+ const approvalProps = tree => find(reviewLayer(tree).props.footer,node=>node.type===bindings.FreezeBasketButton && node.props.finalId===124 && Array.isArray(node.props.rows)).props;
+ const v1Approval=approvalProps(fractionalV1),v2Approval=approvalProps(fractionalV2);
+ assert.deepEqual(v2Approval,v1Approval);
+ assert.equal(v1Approval.disabled,false);
+ assert.equal(v1Approval.rows.length,2);
+ assert.equal(v1Approval.rows.find(row=>row.listing==='NASDAQ:ABC').quantity,'0.432198760000');
+ // Mount the native freeze handler using the exact props emitted by both views,
+ // with an isolated hook harness and in-memory approval transport.
+ const approvals=[];
+ const indianControl = tree => find(tree,node=>node.type===bindings.FreezeBasketButton && node.props.market==='india' && Array.isArray(node.props.rows)).props;
+ assert.deepEqual(indianControl(india),indianControl(indiaV2));
+ assert.equal(indianControl(india).disabled,true);
+ // The same approval component handles both markets; use a separate synthetic
+ // INR approval fixture to exercise the market-specific path and saved notice.
+ const inrFixture={market:'india',finalId:356,sequence:356,disabled:false,rows:[{...v1Approval.rows[0],listing:'NSE:FIXTURE',quantity:'3.000000000000',amount:'300.00'}]};
+ for (const nativeProps of [v1Approval,v2Approval,inrFixture,structuredClone(inrFixture)]) {
+   const freezeHooks=hooks();
+   const {FreezeBasketButton}=load('../components/BasketExecutionTracker.tsx',{
+     ...freezeHooks.bindings,URLs:{runs:{create:()=>'/fixture/runs'}},
+     apiService:{post:async(endpoint,body)=>{approvals.push({endpoint,body});return {id:55,approved_at:end};}},
+     crypto:{randomUUID:()=> 'fixture-approval-request'},
+   });
+   const render=()=>{freezeHooks.start();return FreezeBasketButton(nativeProps);};
+   let freeze=find(render(),node=>node.type==='button');
+   assert.equal(freeze.props.disabled,false);
+   freeze.props.onClick();
+   await tick();
+   const frozen=render();
+   freeze=find(frozen,node=>node.type==='button');
+   assert.equal(freeze.props.disabled,true);
+   assert.equal(freeze.props.children,'Approval saved');
+   assert.match(renderToStaticMarkup(frozen),/No order submitted/);
+   freezeHooks.start();
+   const changed=FreezeBasketButton({...nativeProps,rows:nativeProps.rows.map((row,i)=>i===0?{...row,quantity:'2.000000000000'}:row)});
+   assert.match(renderToStaticMarkup(changed),/displayed draft has changed since the saved approval/);
+   assert.equal(find(changed,node=>node.type==='button').props.disabled,false);
+ }
+ assert.equal(approvals.length,4);
+ assert.deepEqual(approvals[0],approvals[1]);
+ assert.deepEqual(approvals[2],approvals[3]);
+ assert.deepEqual(approvals[0].body.rows,v1Approval.rows);
+ assert.deepEqual(approvals[2].body.rows,inrFixture.rows);
+ assert.match(approvals[0].endpoint,/indmoney_us/);
+ assert.match(approvals[2].endpoint,/india/);
+
  assert.equal(renderToStaticMarkup(reviewLayer(fractionalV1)),renderToStaticMarkup(reviewLayer(fractionalV2)));
  await copyControl(fractionalV1).props.onClick();await copyControl(fractionalV2).props.onClick();
  assert.equal(copiedPayloads[2],copiedPayloads[3]);
