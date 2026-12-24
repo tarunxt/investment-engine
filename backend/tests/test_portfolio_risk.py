@@ -287,3 +287,28 @@ async def test_current_exit_coverage_latest_owner_capture_and_exact_evidence(mon
             assert not (await current_exit_coverage(db, 3, "india"))["capture_valid"]
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_us_exit_registry_reuses_only_exact_owner_capture_and_held_roles(monkeypatch):
+    from app.domains.portfolio_events import exit_read
+    from app.domains.portfolio_events.risk_evidence import snapshot_holdings_with_gaps
+
+    at = stamp("2026-12-10T22:00:00Z")
+    snapshot = SimpleNamespace(id=42, user_id=1, captured_at=at, holdings=[{"symbol":"ABC","quantity":2}])
+    def document(owner=1, capture=at, origin="both", security="SEC:42:ABC"):
+        identity = 'us:["'+security+'","XNAS","COMMON"]'
+        return SimpleNamespace(summary_json={"manifest":{"owner_id":owner,"market":"us","snapshot_at":capture.isoformat(),
+            "stocks":[{"listing":"NASDAQ:ABC","identity":identity,"origin":origin}]}})
+    monkeypatch.setattr(exit_read, "read_verified_listings", lambda owner: {"listings":[]})
+    db = SimpleNamespace(scalars=AsyncMock(return_value=SimpleNamespace(all=lambda:[document(owner=2),
+        document(capture=at-timedelta(days=1)),document(origin="contender"),document()])))
+    registry = await exit_read.saved_us_registry(db, 1, snapshot, [])
+    assert len(registry) == 1
+    holdings, gaps = snapshot_holdings_with_gaps(snapshot, "us", registry)
+    assert [row.listing for row in holdings] == ["NASDAQ:ABC"] and not gaps
+    db.scalars.return_value = SimpleNamespace(all=lambda:[document(),document(security="SEC:99:ABC")])
+    registry = await exit_read.saved_us_registry(db, 1, snapshot, [])
+    assert len(registry) == 2
+    holdings, gaps = snapshot_holdings_with_gaps(snapshot, "us", registry)
+    assert not holdings and len(gaps) == 1
