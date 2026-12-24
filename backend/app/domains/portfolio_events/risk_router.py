@@ -17,9 +17,17 @@ from .risk_service import latest_risk
 router = APIRouter(tags=["portfolio-risk"])
 
 
+class CoverageGap(BaseModel):
+    listing: str
+    status: Literal["Unverified"]
+    reason: str
+    snapshot_row: int
+
+
 class Coverage(BaseModel):
     checked: int
     holdings: int
+    gaps: list[CoverageGap] | None = None
 
 
 class EventObservation(BaseModel):
@@ -37,6 +45,7 @@ class EventObservation(BaseModel):
 
 class HeldObservation(BaseModel):
     listing: str
+    snapshot_row: int | None = None
     status: Literal["Unverified", "No alert", "Watch", "Review size", "Confirmed support break"]
     reason: str
     support: float | None = None

@@ -18,7 +18,7 @@ from app.domains.scorecards.universe import add_us_holding_directory
 from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
 from app.domains.zerodha.upstox_quote_guard import redis_client
 
-from .risk_evidence import INDIAN_NOTICE_HOSTS, event_from_notice, market_notices, read_held_reviews, snapshot_holdings
+from .risk_evidence import INDIAN_NOTICE_HOSTS, event_from_notice, market_notices, read_held_reviews, snapshot_holdings_with_gaps
 from .risk_models import PortfolioRiskSnapshot
 from .risk_policy import POLICY, candidate_risk_windows, check_due
 
@@ -97,11 +97,13 @@ async def capture_risk(db, snapshot, check, cutoff, holidays):
     if market == "us":
         directory = read_verified_listings(owner)["listings"]
         try:
-            await asyncio.wait_for(add_us_holding_directory(owner, snapshot.holdings, directory, cutoff), 5)
+            await asyncio.wait_for(add_us_holding_directory(owner, [raw for raw in snapshot.holdings if isinstance(raw, dict)], directory, cutoff), 5)
         except (TimeoutError, OSError, RuntimeError, ValueError, httpx.HTTPError):
             log.warning("Owner's portfolio risk listing directory unavailable", exc_info=True)
-    holdings = snapshot_holdings(snapshot, market, directory)
+    holdings, gaps = snapshot_holdings_with_gaps(snapshot, market, directory)
     reviews = await read_held_reviews(db, market, holdings, cutoff, holidays) if settings.portfolio_held_risk_enabled else []
+    if settings.portfolio_held_risk_enabled:
+        reviews.extend(gaps)
     events, coverage, source_records = [], set(), {}
     if check.kind == "preopen" and settings.portfolio_overnight_risk_enabled:
         try:
@@ -147,8 +149,8 @@ async def capture_risk(db, snapshot, check, cutoff, holidays):
         "policy": POLICY, "holdings": [asdict(item) for item in holdings],
         "overnight": events, "held": reviews,
         "coverage": {
-            "overnight": {"checked": len(coverage), "holdings": snapshot.holdings_count},
-            "held": {"checked": sum(row["status"] != "Unverified" for row in reviews), "holdings": snapshot.holdings_count},
+            "overnight": {"checked": len(coverage), "holdings": snapshot.holdings_count, "gaps": gaps},
+            "held": {"checked": sum(row["status"] != "Unverified" for row in reviews), "holdings": snapshot.holdings_count, "gaps": gaps},
         },
     }
     values = {

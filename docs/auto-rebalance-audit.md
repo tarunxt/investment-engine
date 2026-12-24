@@ -765,3 +765,23 @@ and require a reconciled snapshot for any sizing or action signal. Exercise
 both legacy and deterministic final modes, malformed/duplicate quantities,
 unknown warnings, and parsed-snapshot behavior. Run 181 is the regression
 case: 25 positions, zero on all three rules, downstream merge failure.
+
+
+### Independent protective-exit acceptance (2026-12-24)
+
+See [frozen protective-exit acceptance matrix](audits/protective-exit-acceptance.md).
+A green workflow, a matching shortlist, and the old pre-open/closing-bar
+monitor do not establish continuous protection. Reconcile the complete broker
+snapshot roster separately from mapping and acquisition-lot coverage. For
+each selected capture, account for every broker row; malformed, zero or
+unverified quantities, unresolved/duplicate listings and collector capacity
+must have explicit unverified coverage rows, never synthetic identities.
+Re-check held and overnight coverage against the source count, both markets.
+Existing review windows remain unchanged. The pure shadow math tests cover
+Wilder ATR, tick/buffer bounds, monotonic levels, stale or wrong-identity
+trades, equality and gap breaches. These are not evidence of an active
+stop, a continuous live feed, an urgent email, or a completed calibration.
+Keep independent protective-exit rule selection and paid admission inactive
+until the frozen release gates are satisfied. Record separate production
+read-back and build SHA, do not certify the Basket V1/V2 denominator fix
+from the legacy risk monitor's coverage.
