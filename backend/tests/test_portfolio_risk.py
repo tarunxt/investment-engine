@@ -265,13 +265,14 @@ def test_filing_evidence_remains_a_filing_not_an_urgent_exit():
 @pytest.mark.asyncio
 async def test_current_exit_coverage_latest_owner_capture_and_exact_evidence(monkeypatch):
     from app.domains.portfolio_events.exit_read import current_exit_coverage
+    from app.domains.portfolio_events.protective_models import ProtectivePosition, ProtectiveLevelRevision, ProtectiveEvent, ProtectiveEventUpdate, ProtectiveMail
     from app.domains.runs.models import AutoRebalanceWorkflow, AutoRebalanceWorkflowStage
     from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
 
     engine = create_async_engine("sqlite+aiosqlite://")
     try:
         async with engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all, tables=[User.__table__, ZerodhaPortfolioSnapshot.__table__, PortfolioRiskSnapshot.__table__, AutoRebalanceWorkflow.__table__, AutoRebalanceWorkflowStage.__table__])
+            await connection.run_sync(Base.metadata.create_all, tables=[User.__table__, ZerodhaPortfolioSnapshot.__table__, PortfolioRiskSnapshot.__table__, AutoRebalanceWorkflow.__table__, AutoRebalanceWorkflowStage.__table__, ProtectivePosition.__table__, ProtectiveLevelRevision.__table__, ProtectiveEvent.__table__, ProtectiveEventUpdate.__table__, ProtectiveMail.__table__])
         factory = async_sessionmaker(engine, expire_on_commit=False)
         at = stamp("2026-12-10T22:00:00Z")
         def capture(owner, captured, symbol):

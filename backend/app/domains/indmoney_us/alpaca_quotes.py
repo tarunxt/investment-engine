@@ -188,6 +188,8 @@ def normalize_snapshots(payload, mapping, received_at):
         if isinstance(trade, dict) and trade.get("x") == "V":
             row = display_price(instrument, listing, trade.get("p"), trade.get("t"), received_at)
             if row:
+                row.update(price_kind="last_trade", execution_venue=trade.get("x"),
+                           trade_id=trade.get("i"), trade_conditions=trade.get("c"))
                 result.append(row)
 
         quote = snapshot.get("latestQuote")

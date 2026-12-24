@@ -1,10 +1,11 @@
 """Authenticated, stored-only reads for both broker risk monitors."""
 
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Generic, Literal, TypeVar
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, Response
-from pydantic import AwareDatetime, BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Response
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -123,3 +124,39 @@ async def generate_current_exit_shadow(
 
     response.headers["Cache-Control"] = "private, no-store"
     return await build_current_shadow(db, user.id, market)
+
+class ResolveProtectiveEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(min_length=1, max_length=300)
+
+
+@router.post("/portfolio-exit-scans/{market}/events/{event_id}/acknowledge")
+async def acknowledge_protective_event(
+    market: Literal["india", "us"], event_id: UUID, response: Response,
+    db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
+):
+    from .protective_runtime import acknowledge
+    event = await acknowledge(db, owner=user.id, market=market, event_id=str(event_id), now=datetime.now(UTC))
+    if event is None:
+        raise HTTPException(404, "Owned risk event unavailable")
+    data = {"id": event.id, "state": event.state, "acknowledged": True, "resolved": event.resolved_at is not None}
+    await db.commit()
+    response.headers["Cache-Control"] = "private, no-store"
+    return data
+
+
+@router.post("/portfolio-exit-scans/{market}/events/{event_id}/resolve")
+async def resolve_protective_event(
+    market: Literal["india", "us"], event_id: UUID, request: ResolveProtectiveEvent, response: Response,
+    db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
+):
+    from .protective_runtime import resolve
+    if not request.reason.strip():
+        raise HTTPException(422, "Documented user decision required")
+    event = await resolve(db, owner=user.id, market=market, event_id=str(event_id), reason=request.reason, now=datetime.now(UTC))
+    if event is None:
+        raise HTTPException(404, "Owned risk event unavailable")
+    data = {"id": event.id, "state": event.state, "resolved": event.resolved_at is not None}
+    await db.commit()
+    response.headers["Cache-Control"] = "private, no-store"
+    return data

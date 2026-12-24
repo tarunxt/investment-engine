@@ -192,6 +192,12 @@ def recovery_http_allowed(method, path):
         "/portfolio-exit-scans/india/shadow", "/portfolio-exit-scans/us/shadow",
     }:
         return True
+    # Explicitly approved owner-scoped review ledger actions. Neither action
+    # dispatches a provider request, submits an order or changes a stop.
+    if method == "POST" and re.fullmatch(
+        r"/portfolio-exit-scans/(?:india|us)/events/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/(?:acknowledge|resolve)", path,
+    ):
+        return True
     if method in {"GET", "HEAD"} and path in {
         "/auth/google/config", "/dashboard/fx", "/dashboard/portfolio-revisions",
         "/dashboard/distributions/india", "/dashboard/distributions/us",

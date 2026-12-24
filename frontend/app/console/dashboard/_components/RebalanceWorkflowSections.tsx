@@ -1,5 +1,5 @@
 "use client";
-import { ExitRiskCell, exitScansHref, useExitCoverage } from "../../_components/broker/ExitScans";
+import { ExitRiskCell, ExitRiskBanner, useExitCoverage } from "../../_components/broker/ExitScans";
 import { BasketV2Navigation, basketV2Enabled, basketV2CompactColumns, type BasketPresentation, type BasketV2Tab } from "@/components/BasketV2Presentation";
 import { deliveryCostPaise, fundedZerodhaSelection, zerodhaMinimumCashPaise } from "@/lib/zerodhaCashAllocation";
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
@@ -4151,7 +4151,7 @@ function ScopedZerodhaBasketPreviewDialog({
                 </p>}
               </div>
               <h3 data-basket-v2-section="orders blocked" className="sticky left-5 mb-2 text-lg font-bold text-slate-900">Order Basket</h3>
-              <p className="mb-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"><strong>Independent Risk Exit:</strong> Live exit monitoring and urgent events are not activated. Evidence Pending is not a clear signal; existing order safeguards remain unchanged. <a className="underline" href={exitScansHref(exitMarket)}>Exit Scans</a></p>
+              <ExitRiskBanner state={exitCoverage} market={exitMarket} />
               {pilot.error && <p role="alert" className="sticky left-5 mb-3 text-sm text-red-700">{pilot.error}</p>}
               {!savedSwingRun && buyCoverage && <p role="status" className={`sticky left-5 mb-2 text-xs ${buyCoverage.reconciled === buyCoverage.total && !buyCoverage.identityGaps.length ? "text-emerald-700" : "text-amber-800"}`}>
                 Buy history: {buyCoverage.reconciled}/{buyCoverage.total} holdings reconciled · {buyCoverage.scored}/{buyCoverage.total} with purchase scores.

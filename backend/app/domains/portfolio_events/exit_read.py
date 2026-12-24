@@ -9,6 +9,7 @@ from app.domains.scorecards import market_archive, storage
 from app.domains.runs.final_us_positions import utc
 
 from .exit_projection import project_exit_coverage
+from .protective_read import add_technical_runtime
 from .risk_evidence import snapshot_holdings_with_gaps
 from .risk_models import PortfolioRiskSnapshot
 from .risk_service import CAPTURE_MODELS, capture_key, valid_capture
@@ -165,8 +166,9 @@ async def current_exit_coverage(db, owner, market):
     snapshot = await db.scalar(select(model).where(model.user_id == owner)
                                .order_by(model.captured_at.desc(), model.id.desc()).limit(1))
     if snapshot is None:
-        return project_exit_coverage(market=market, capture_key=None, captured_at=None,
+        projection = project_exit_coverage(market=market, capture_key=None, captured_at=None,
                                      holdings=[], gaps=[], expected=0, records=[], capture_valid=False)
+        return await add_technical_runtime(db, owner=owner, market=market, projection=projection)
     key = capture_key(snapshot, market)
     valid = valid_capture(snapshot, market)
     records = (await db.scalars(select(PortfolioRiskSnapshot).where(
@@ -178,4 +180,6 @@ async def current_exit_coverage(db, owner, market):
     projection = project_exit_coverage(market=market, capture_key=key, captured_at=snapshot.captured_at,
                                        holdings=holdings, gaps=gaps, expected=snapshot.holdings_count,
                                        records=records, capture_valid=valid)
-    return await add_current_shadow(db, owner, market, snapshot, projection) if valid else projection
+    if valid:
+        projection = await add_current_shadow(db, owner, market, snapshot, projection)
+    return await add_technical_runtime(db, owner=owner, market=market, projection=projection)
