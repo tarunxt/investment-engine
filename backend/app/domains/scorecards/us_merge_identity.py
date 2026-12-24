@@ -108,7 +108,8 @@ def corrected_manifest(previous, source):
               "run_parameters": {"sources": params["sources"], "eligible": len(new),
                                  "rows": {key: row for key, row in params["rows"].items() if key in new}}}
     for key in ("workflow_screen_batch", "workflow_swing_id", "workflow_screener_runs", "screener_runs",
-                "us_og_rule_capture", "us_rule_market_as_of", "us_rule_decision_at", "portfolio_csv_holdings"):
+                "us_og_rule_capture", "us_rule_market_as_of", "us_rule_decision_at", "portfolio_csv_holdings",
+                "scorecard_candidate_scope"):
         if key in previous:
             result[key] = previous[key]
     return result
