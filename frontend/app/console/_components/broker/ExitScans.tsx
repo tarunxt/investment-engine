@@ -19,12 +19,13 @@ export type ExitCoverageRow = {
   active_level: number | null; verified_ltp: number | null; distance_percent: number | null;
   threat_score: number | null; technical_evidence: Evidence | null; filings: Evidence[];
   identity_reason: string | null;
-  shadow_proposals?: {input_revision: number; proposals: Record<string, ProtectiveShadowProposal>};
+  shadow_proposals?: {input_revision: number; projection_only?: boolean; reason?: string; proposals: Record<string, ProtectiveShadowProposal>};
 };
 type Track = {status: string; blocker: string; assessed: number; legacy_checked_at: string | null; next_scheduled_run?: string | null};
 type ExitCoverage = {
   market: ExitMarket; mode: string; capture_key: string | null; captured_at: string | null;
   capture_valid: boolean; shadow_input_revision?: number; expected_holdings: number; reconciled_holdings: number; unaccounted_holdings: number;
+  shadow_coverage?: {exact_matches: number; evidence_gaps: number; total_rows: number};
   technical: Track; threat: Track; urgent_count: number | null; notifications_status: string; rows: ExitCoverageRow[];
 };
 
@@ -126,6 +127,7 @@ export function ExitScans({market}: {market: ExitMarket}) {
         <StateHeader track={data.technical} total={data.expected_holdings}/>
         {data.shadow_input_revision && <div className="flex flex-wrap items-center gap-2 text-sm"><button type="button" disabled={building} onClick={build} className="rounded border border-slate-400 px-3 py-2 font-medium">{building ? "Reading archive…" : "Build / read shadow from saved input"}</button><span>Input revision #{data.shadow_input_revision} · no provider calls or active stop</span></div>}
         {receiptMessage && <p role="status" className="text-xs">{receiptMessage}</p>}
+        {data.shadow_coverage && <p className="text-xs">Exact shadow linkage: {data.shadow_coverage.exact_matches}/{data.shadow_coverage.total_rows} holdings · {data.shadow_coverage.evidence_gaps} explicit evidence gaps. A linked record is not an active stop.</p>}
         <div className="overflow-x-auto"><table className="w-full min-w-[56rem] text-left text-sm">
           <thead className="bg-slate-50"><tr>{["Holding / listing identity","Active exit level","Verified LTP","Distance to exit","Status","Historical support evidence"].map(label=><th className="p-2" key={label}>{label}</th>)}</tr></thead>
           <tbody>{data.rows.map((row, i) => <tr className="border-t border-slate-200 align-top" key={`${row.listing}:${row.identity ?? i}`}>
@@ -134,7 +136,7 @@ export function ExitScans({market}: {market: ExitMarket}) {
             <td className="p-2 text-amber-800">{row.technical_status}</td>
             <td className="p-2">{row.technical_evidence ? <details><summary>{row.technical_evidence.status} · historical only</summary>
               <p>Previous support {price(row.technical_evidence.support, market)} · completed close {price(row.technical_evidence.close, market)}</p><EvidenceDetails evidence={row.technical_evidence}/></details> : "No matching saved check"}
-              {row.shadow_proposals && <><p className="text-xs">Stage 3 input revision #{row.shadow_proposals.input_revision}</p><ProtectiveShadow compact rows={Object.values(row.shadow_proposals.proposals)}/></>}</td>
+              {row.shadow_proposals && <><p className="text-xs">Stage 3 input revision #{row.shadow_proposals.input_revision}</p>{row.shadow_proposals.projection_only && <p className="text-xs text-amber-800">Unverified projection, not a saved proposal: {row.shadow_proposals.reason}</p>}<ProtectiveShadow compact rows={Object.values(row.shadow_proposals.proposals)}/></>}</td>
           </tr>)}</tbody>
         </table></div>
       </section>
