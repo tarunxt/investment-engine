@@ -125,7 +125,12 @@ try{
  assert.equal(await page.getByLabel('Select NSE ADD',{exact:true}).count(),1);
  if(mode==='budget'||mode==='stale'||mode==='missing'){
  assert.equal(await button.isDisabled(),true);
- if (mode==='missing') await page.getByText('Waiting for verified Upstox prices. Cred-X refreshes them automatically.').waitFor();
+ if (mode==='missing') {
+   // Match the existing reference-price or verified-price warning; neither permits execution.
+   await page.getByRole('status').filter({hasText:/Orders require a current Upstox quote|Verified prices are needed to calculate share quantities|Verified Upstox prices are required for this basket/}).first().waitFor();
+   assert.equal(await button.isDisabled(),true);
+   await page.getByRole('button',{name:'Retry prices',exact:true}).first().waitFor();
+ }
  else {
    await page.evaluate(()=>window.fixtureSubmit());
    assert.match(await page.evaluate(()=>window.fixtureState.error), mode==='budget' ? /exceed available margin/ : /Last Upstox trade/);
