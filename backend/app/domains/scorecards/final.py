@@ -242,6 +242,14 @@ def calculate_final(manifest, attempts, config, *, pairwise_replay=None):
     rows.sort(key=lambda r:(r["status"]!="Complete", r["final"] is None, -(r["final"] or 0), r["listing"]))
     if deterministic_sizes:
         rebalance_sizing.apply_sizing(manifest, rows, tables)
+    from .us_merge_identity import BLOCKER, holding_blocked
+
+    if holding_blocked(manifest):
+        for row in rows:
+            row.update(action=None, suggested_units=None, trade_eligible=False, sizing_reason=BLOCKER,
+                       status="Provisional" if row["final"] is not None else "Unassessed")
+            if row.get("sizing_plan"):
+                row["sizing_plan"].update(reason=BLOCKER, gross_amount=None, fee_buffer=None)
     ranks={}
     for row in rows:
         status=row["status"]

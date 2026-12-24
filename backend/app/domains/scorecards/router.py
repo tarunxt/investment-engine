@@ -1880,12 +1880,17 @@ async def publish_saved_actionables(portfolio: Portfolio, sequence: int,
         receipt = stage(workflow_id=parent.id, stage="actionables")
         db.add(receipt)
     now = datetime.now(timezone.utc)
-    partial = any(row["status"] != "Complete" for row in result["rows"])
+    from .us_merge_identity import holding_blocked
+
+    blocked = holding_blocked(source.manifest)
+    partial = blocked or any(row["status"] != "Complete" for row in result["rows"])
     receipt.status = "partial" if partial else "completed"
     receipt.started_at = receipt.started_at or now
     receipt.completed_at = now
     receipt.summary_json = {
         "run_status": "partial" if partial else "saved calculation",
+        **({"identity_coverage": source.manifest.get("identity_coverage"),
+            "blocker": "Existing US holding identities are not fully reconciled"} if blocked else {}),
         "frozen_final": {"schema": result["schema"], "final_id": result["id"], "workflow_sequence": sequence},
     }
     parent.status = "partial" if partial or any(row.status in {"partial", "failed"} for row in stages.values()) else "completed"
@@ -2013,6 +2018,7 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
         result={"schema":"independent-scorecards-v1","portfolio":portfolio,"sequence":w.sequence,"revision_id":rev.id,
                 "manifest_hash":rev.digest,"attempts":attempts,"source_runs":run_ids,"policy":cfg,
                 "selected_cards":selected_cards,
+                **({"identity_coverage": rev.manifest["identity_coverage"]} if "identity_coverage" in rev.manifest else {}),
                 "rows":rows, **({"threats":threats} if threats else {}),
                 **({"rebalance_sizing_shadow": sizing_shadow} if sizing_shadow else {})}
         if cfg.get("redistribute_unavailable"):

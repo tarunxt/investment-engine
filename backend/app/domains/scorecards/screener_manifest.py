@@ -178,11 +178,15 @@ async def publish_us_with_screeners(db, owner, workflow, body):
         states[CSV_SCREENER] = {"id": csv_import["id"],
                                 "status": "partial" if csv_import["unmatched"] else "completed", "error": None}
     native_og = og_capture and (body.strategy or "og") == "og"
+    # The capture roster is server-frozen verified identity evidence, independent
+    # of whether a rule query qualified any rows. Never substitute candidates.
+    roster = (us_capture[1].get("universe", ()) if native_og and us_capture
+              and not us_capture[1].get("unavailable_venues") else ())
     manifest = await publish_manifest(db, owner, workflow, body, us_screeners=screeners,
-                                      verify_us_holdings=native_og)
+                                      verify_us_holdings=native_og, us_identity_roster=roster)
     if og_capture and body.workflow_swing_id is not None:
-        swing_jobs = sorted({item["job_id"] for item in manifest["evidence"]
-                             if item["run_id"] == body.workflow_swing_id})
+        swing_jobs = sorted({item["job_id"] for item in [*manifest["evidence"], *manifest["unresolved"]]
+                             if item.get("run_id") == body.workflow_swing_id and item.get("job_id")})
         refs[f"swing:{body.workflow_swing_id}"] = {"jobs": swing_jobs}
     if csv_import:
         manifest["unresolved"].extend(csv_evidence.unresolved(reference, csv))

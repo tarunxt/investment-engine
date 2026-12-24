@@ -28,6 +28,7 @@ export function PublishedStockFlow({ client, sequence, finalId, portfolio="india
   const score = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString("en-IN", {maximumFractionDigits: 3});
   return <section className="space-y-3">
     <h3 className="font-semibold">Workflow #{sequence} · Scoring input revision #{final.revision_id} · Final #{final.id}</h3>
+    {final.identity_coverage?.blocker && <p role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">{final.identity_coverage.blocker} ({final.identity_coverage.holdings_resolved}/{final.identity_coverage.holdings_expected})</p>}
     <div className="overflow-x-auto">
       <table className="w-full text-left text-sm">
         <caption className="text-left">{final.rows.length} saved listings</caption>
