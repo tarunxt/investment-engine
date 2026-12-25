@@ -1,0 +1,144 @@
+"""Claim and publish one Cred-X native request without exposing worker credentials."""
+
+import argparse
+from datetime import UTC, datetime
+import json
+import os
+from pathlib import Path
+from secrets import token_urlsafe
+import sys
+from tempfile import NamedTemporaryFile
+from time import sleep
+from urllib.error import HTTPError
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+from uuid import UUID
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+from app.domains.portfolio_events.native_threat_proof import ATTEMPT_HEADER, BRANCH, HEADER, receipt_path, worker_digest
+
+BASE = "https://api.cred-x.in/portfolio-threat-relay"
+SCOPE_FIELDS = ("request_id", "market", "trigger", "sequence", "revision_id", "capture_id", "scheduled_for")
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        return None
+
+
+def save(path, value):
+    with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
+        json.dump(value, stream)
+    os.replace(stream.name, path)
+
+
+def open_state(directory, request_id, attempt, *, create):
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if directory.is_symlink() or directory.stat().st_mode & 0o077 or directory.stat().st_uid != os.getuid():
+        raise ValueError("Use a private working directory owned by this task.")
+    path = directory / f"{request_id}-{attempt}.json"
+    if path.exists():
+        if path.is_symlink() or path.stat().st_mode & 0o077:
+            raise ValueError("The credential state must be private.")
+        return path, json.loads(path.read_text())
+    if not create:
+        raise ValueError("No private state exists. Prepare this exact request first.")
+    state = {"token": token_urlsafe(32)}
+    try:
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
+            json.dump(state, stream)
+    except FileExistsError:
+        return open_state(directory, request_id, attempt, create=False)
+    return path, state
+
+
+def relay_call(request_id, attempt, token, path, *, body=None, retry_proof=False):
+    headers = {"Authorization": f"Bearer {token}", HEADER: str(request_id), ATTEMPT_HEADER: str(attempt)}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    request = Request(BASE + path, json.dumps(body).encode() if body is not None else None, headers)
+    opener = build_opener(NoRedirect())
+    for retry in range(8):
+        try:
+            with opener.open(request, timeout=20) as response:
+                return json.load(response)
+        except HTTPError as exc:
+            retry_codes = {401, 429, 502, 503, 504} if retry_proof else {429, 502, 503, 504}
+            if exc.code not in retry_codes or retry == 7:
+                raise
+        sleep(min(30, 3 * 2**retry))
+
+
+def claim(request_id, attempt, path, state):
+    stored = state.get("claim")
+    if stored and datetime.fromisoformat(stored["lease_until"]) > datetime.now(UTC):
+        return {key: value for key, value in stored.items() if key != "lease"}
+    packets = relay_call(request_id, attempt, state["token"], "/claim", body={"request_id": str(request_id)},
+                         retry_proof=True)["requests"]
+    if len(packets) != 1 or packets[0]["request_id"] != str(request_id):
+        raise ValueError("Cred-X returned a different request.")
+    packet = packets[0]
+    if packet.get("lease"):
+        state["claim"] = packet
+    else:
+        state.pop("claim", None)
+    if stored or "claim" in state:
+        save(path, state)
+    return {key: value for key, value in packet.items() if key != "lease"}
+
+
+def publish(request_id, attempt, state, report):
+    if set(report) - {"rows", "failure"} or not isinstance(report.get("rows"), list):
+        raise ValueError("Supply only rows and an optional execution failure.")
+    scope = state.get("claim")
+    if not scope:
+        raise ValueError("Claim the exact request before publishing.")
+    token = state["token"]
+    route = f"/requests/{request_id}"
+    body = {key: scope[key] for key in ("market", "revision_id", "lease", "roster_digest")}
+    before = relay_call(request_id, attempt, token, route + "/receipt")
+    if not before.get("published_at"):
+        relay_call(request_id, attempt, token, route + "/ready", body=body)
+    sent = relay_call(request_id, attempt, token, route + "/publish",
+                      body={**body, "score_version": scope["score_version"], **report})
+    stored = relay_call(request_id, attempt, token, route + "/receipt")
+    if (
+        any(stored[key] != scope[key] for key in SCOPE_FIELDS)
+        or not sent.get("published_at")
+        or not sent.get("result_digest")
+        or any(stored[key] != sent[key] for key in ("published_at", "result_digest", "status"))
+        or stored.get("external_model_spend_paise") != 0
+    ):
+        raise ValueError("The independently read publication does not match the claimed request.")
+    return stored
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=["prepare", "claim", "publish", "receipt"])
+    parser.add_argument("request_id", type=UUID)
+    parser.add_argument("--attempt", required=True, type=int, choices=(1, 2, 3))
+    parser.add_argument("--work", required=True, type=Path)
+    parser.add_argument("--report", type=Path)
+    args = parser.parse_args()
+    try:
+        path, state = open_state(args.work, args.request_id, args.attempt, create=args.mode == "prepare")
+        if args.mode == "prepare":
+            result = {"branch": BRANCH, "path": receipt_path(args.request_id, args.attempt),
+                      "digest": worker_digest(args.request_id, args.attempt, state["token"])}
+        elif args.mode == "claim":
+            result = claim(args.request_id, args.attempt, path, state)
+        elif args.mode == "publish":
+            if args.report is None:
+                parser.error("publish requires --report")
+            result = publish(args.request_id, args.attempt, state, json.loads(args.report.read_text()))
+        else:
+            result = relay_call(args.request_id, args.attempt, state["token"], f"/requests/{args.request_id}/receipt")
+        print(json.dumps(result, ensure_ascii=False))
+    except HTTPError as exc:
+        parser.exit(1, f"Cred-X relay returned HTTP {exc.code}. Check the saved proof and claim before retrying.\n")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        parser.exit(1, f"Native relay could not complete: {exc}\n")
+
+
+if __name__ == "__main__":
+    main()
