@@ -117,14 +117,14 @@ export function NativeThreatStage({market, sequence}: {market: Market; sequence?
   const status = receipt ? verifiedStatus(receipt) : "waiting";
   const info = stageInfo(status);
   const publicationTime = parseApiTimestamp(receipt?.published_at);
-  const start = receipt?.claimed_at ?? receipt?.requested_at;
+  const queued = status === "queued";
+  const start = queued ? receipt?.requested_at : receipt?.claimed_at;
   const startTime = parseApiTimestamp(start);
-  const live = status === "queued" || status === "running" || status === "awaiting_publication";
-  const requestedAt = receipt?.requested_at;
+  const live = queued || status === "running" || status === "awaiting_publication";
   const quality = receipt?.holdings_quality;
   const total = receipt?.holdings_expected;
   const qualityMatches = quality && total != null && quality.complete + quality.provisional + quality.unassessed === total;
-  const analyzed = qualityMatches ? quality.complete + quality.provisional : null;
+  const analyzed = publicationTime && receipt?.result_digest && qualityMatches ? quality.complete + quality.provisional : null;
   const portfolio = market === "india" ? "zerodha" : "indmoney-us";
   const query = new URLSearchParams();
   if (sequence) query.set("threat_run", String(sequence));
@@ -139,11 +139,11 @@ export function NativeThreatStage({market, sequence}: {market: Market; sequence?
     {receipt?.detail && <p className="break-words text-xs">{receipt.detail}</p>}
     <TileMetrics rows={[
       ["Last Run", publicationTime ? formatCompactStageTime(receipt?.published_at) + " IST" : startTime && live
-        ? `${receipt?.claimed_at ? "Started" : "Queued"} ${formatCompactStageTime(start)} IST` : null],
+        ? `${queued ? "Queued" : "Started"} ${formatCompactStageTime(start)} IST` : null],
       ["LLM Used", receipt?.scheduler_identity],
-      ["Stocks Analyzed", total && analyzed ? `${analyzed}/${total}` : total ? `—/${total}` : null],
+      ["Stocks Analyzed", total ? `${analyzed ?? "—"}/${total}` : null],
       ["Score Quality", qualityMatches ? `${quality.complete} complete · ${quality.provisional} provisional · ${quality.unassessed} unassessed` : null],
-      ["Duration", requestedAt ? <RuleTileDuration startedAt={requestedAt} finishedAt={receipt?.finished_at} live={live}/> : null],
+      ["Duration", startTime ? <RuleTileDuration startedAt={start} finishedAt={receipt?.published_at ?? receipt?.finished_at} live={live}/> : null],
     ]}/>
     <div id={controls} hidden={!expanded}>
       {expanded && <TileMetrics rows={[

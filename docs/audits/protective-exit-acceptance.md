@@ -30,6 +30,10 @@ Claim the exact Gmail request with `POST /portfolio-threat-relay/claim`. Use the
 
 In recovery, both `NATIVE_THREAT_ENABLED` and `NATIVE_THREAT_RECOVERY_ENABLED` default off. The approved recovery consumer can dispatch the exact native task through `credx_recovery_analysis` after owner, credential and verified scheduler checks. The native branch never starts the regular workers or beat. Confirm a failed credential, wrong method, or wrong request path stays closed. Confirm the existing broker-order, provider-cost and technical-stop safeguards separately. Disabling the native recovery flag closes this path while preserving saved receipts.
 
+Start the recovery worker with a fresh Celery registry and verify the loader registers the native dispatcher only when admitted. Confirm the isolated route and inspect the worker journal for unregistered task errors. A timer log or a route entry alone does not verify worker execution.
+
+Use a delayed claim to verify tile timing. Compare queue age while queued with elapsed processing from the actual claim through verified publication. Count zero assessed holdings only from a valid publication. A verified scheduler identity can accompany a published failure even when the task supplied no stock rows.
+
 ### Cloud task authorization
 
 `NATIVE_THREAT_GITHUB_RECEIPTS_ENABLED` selects the repository-attested worker used by the connected ChatGPT Gmail and GitHub workflow. This is separate from the static relay credential. The task starts with the exact private Gmail message, then proves its access through the existing account-authorized GitHub receipt pattern. The branch `native-threat-relay-receipts` contains only a one-way path hash and a SHA-256 digest. The request ID, portfolio data, model output, lease and worker credential stay out of GitHub. A credential is valid only for the exact current wake attempt of one dispatched request owned by the configured account.
