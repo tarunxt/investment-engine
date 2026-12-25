@@ -55,8 +55,8 @@ function currencyText(value: string | null, market: ProtectionMarket, missing = 
 
 function fraction(count: number) { return `${count}/${protectionCards.length}`; }
 
-function ProtectionBreakdown({ projection, market, pin, listing, cutoff, metric, loading, opener, portal, onClose }: {
-  projection: ProtectionProjection; market: ProtectionMarket; pin: ProtectionPin | null; cutoff: string | null;
+function ProtectionBreakdown({ projection, market, pin, listing, evidence, metric, loading, opener, portal, onClose }: {
+  projection: ProtectionProjection; market: ProtectionMarket; pin: ProtectionPin | null; evidence: ProtectionEvidence;
   listing: ProtectionListing; metric: ProtectionMetric; loading: boolean; opener: HTMLElement;
   portal?: HTMLElement | null; onClose: () => void;
 }) {
@@ -81,7 +81,9 @@ function ProtectionBreakdown({ projection, market, pin, listing, cutoff, metric,
       <h3>Saved scorecard evidence</h3>
       <p className="break-words">{broker} · {listing.listing} · Identity {identity ?? "unverified"}</p>
       <p>Run {pin ? `#${pin.sequence} · Input revision #${pin.revisionId} · ${pin.finalId ? `Final #${pin.finalId}` : "Provisional preview"}` : "unavailable"}</p>
-      <p>Saved input cutoff {cutoff ?? "unavailable"}</p>
+      <p>Saved input cutoff {evidence.cutoff ?? "unavailable"}</p>
+      {evidence.recovery && <p>Recovered chart research · Receipt #{evidence.recovery.receiptId} · Observed {evidence.recovery.observedAt}</p>}
+      {evidence.recoveryIssue && <p role="status">{evidence.recoveryIssue}</p>}
       <div className="mt-3 max-w-full overflow-x-auto" tabIndex={0} role="region" aria-label="Scorecard protection evidence, scroll for more">
         <table className="min-w-[38rem]" aria-label="Scorecard protection evidence">
           <thead><tr>{["Scorecard source", "Support price", "Support bar date", "Resistance price", "ATR (14)", "Status / evidence"].map(label =>
@@ -234,7 +236,7 @@ export function useTechnicalProtectionColumns({ enabled, market, pin, surface, e
           {activePrice ? <a href={exitScansHref(market)} className="font-semibold underline">Active level {activePrice}</a> : "Active level unavailable"}
           {active && <span className="block">{active.technical_status}</span>}
           <span className="block text-slate-600">{loading ? "Checking saved shadow evidence…"
-            : counts.some(count => count > 0) ? "Shadow research" : "Shadow reference unavailable"}</span>
+            : counts.some(count => count > 0) ? evidence.recovery ? "Recovered shadow research" : "Shadow research" : "Shadow reference unavailable"}</span>
         </div>,
         sortValue: activePrice && active?.active_level != null ? active.active_level : "",
       },
@@ -242,7 +244,7 @@ export function useTechnicalProtectionColumns({ enabled, market, pin, surface, e
   }
 
   const popup = selection && <ProtectionBreakdown projection={projectTechnicalProtection(evidence, market, selection.row)}
-    cutoff={evidence.cutoff} market={market} pin={pin} listing={selection.row} metric={selection.metric} loading={loading}
+    evidence={evidence} market={market} pin={pin} listing={selection.row} metric={selection.metric} loading={loading}
     opener={selection.opener} portal={portal?.current} onClose={() => setSelected(null)} />;
   return {
     bodyId, columns, cells, popup, popupOpen: !!selection, expanded,

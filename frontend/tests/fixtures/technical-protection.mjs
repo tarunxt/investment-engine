@@ -47,3 +47,18 @@ export function technicalProtectionFixture(market) {
   }));
   return { pin, detail, outputs, listings, market, currency };
 }
+
+export function addRecoveredProtectionFixture(fixture) {
+  const observed = "2026-11-01T15:00:00Z";
+  for (const output of Object.values(fixture.outputs)) {
+    output.protective_history_research = {
+      receipt_id: 730, policy: "protective-history-recovery-v1", review_only: true,
+      input_revision: output.revision_id, input_cutoff: output.as_of, observed_at: observed,
+      rows: output.technical_protection.rows.map(row => ({ ...row,
+        received_at: "2026-11-01T14:00:00Z", observation_cutoff: observed,
+      })),
+    };
+    delete output.technical_protection;
+  }
+  return observed;
+}

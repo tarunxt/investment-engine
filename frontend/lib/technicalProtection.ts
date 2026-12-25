@@ -31,7 +31,19 @@ type Source = {
 export type ProtectionEvidence = {
   cutoff: string | null;
   sources: Source[];
+  recovery?: { receiptId: number; observedAt: string };
+  recoveryIssue?: string;
 };
+type RecoveredOutput = {
+  receipt_id: number;
+  policy: string;
+  review_only: boolean;
+  input_revision: number;
+  input_cutoff: string;
+  observed_at: string;
+  rows: ProtectiveShadowProposal[];
+};
+type SavedOutput = { original: Source; recovered?: RecoveredOutput };
 type MetricValues = Record<ProtectionMetric, string | null>;
 type MetricExclusions = Record<ProtectionMetric, string | null>;
 type Contributor = {
@@ -51,6 +63,7 @@ export type ProtectionProjection = {
 };
 
 const policy = "protective-setup-shadow-v1";
+const recoveryPolicy = "protective-history-recovery-v1";
 const atrMethod = "Wilder ATR14, at least 60 contiguous bars";
 const terminal = new Set(["completed", "partial", "unassessed"]);
 const expectedBasis = { india: "venue-raw", us: "provider-split-adjusted" };
@@ -109,20 +122,51 @@ export function protectionEvidenceUnavailable(pin: ProtectionPin | null, issue: 
   return { cutoff: null, sources: protectionCards.map(([card]) => ({ card, attemptId: pin?.attempts[card] ?? null, issue })) };
 }
 
-function savedSource(card: Card, attemptId: number, pin: ProtectionPin, cutoff: string, output: CardResult): Source {
-  if (output.id !== attemptId || output.card !== card || output.revision_id !== pin.revisionId || !terminal.has(output.status)) {
-    return { card, attemptId, issue: "Scorecard attempt, input revision or saved status conflicts with this run." };
-  }
-  const receipt = output.technical_protection;
-  if (!receipt) return { card, attemptId, issue: "This saved scorecard has no technical protection receipt." };
-  if (timestamp(output.as_of) !== timestamp(cutoff) || receipt.policy !== policy || receipt.review_only !== true || !Array.isArray(receipt.rows)) {
-    return { card, attemptId, issue: "Scorecard protection cutoff or verification policy conflicts with this revision." };
-  }
+function indexProposals(proposals: ProtectiveShadowProposal[]) {
   const rows = new Map<string, ProtectiveShadowProposal | null>();
-  for (const row of receipt.rows) {
+  for (const row of proposals) {
     if (row && typeof row.listing === "string") rows.set(row.listing, rows.has(row.listing) ? null : row);
   }
-  return { card, attemptId, rows };
+  return rows;
+}
+
+function savedSource(card: Card, attemptId: number, pin: ProtectionPin, cutoff: string, output: CardResult): SavedOutput {
+  if (output.id !== attemptId || output.card !== card || output.revision_id !== pin.revisionId || !terminal.has(output.status)) {
+    return { original: { card, attemptId, issue: "Scorecard attempt, input revision or saved status conflicts with this run." } };
+  }
+  if (timestamp(output.as_of) !== timestamp(cutoff)) {
+    return { original: { card, attemptId, issue: "The scorecard cutoff conflicts with this saved revision." } };
+  }
+  const receipt = output.technical_protection;
+  const original: Source = !receipt
+    ? { card, attemptId, issue: "This saved scorecard has no technical protection receipt." }
+    : receipt.policy !== policy || receipt.review_only !== true || !Array.isArray(receipt.rows)
+      ? { card, attemptId, issue: "The scorecard protection verification policy conflicts with this revision." }
+      : { card, attemptId, rows: indexProposals(receipt.rows) };
+  const recovered = (output as CardResult & { protective_history_research?: RecoveredOutput }).protective_history_research;
+  return { original, recovered };
+}
+
+function commonRecovery(outputs: SavedOutput[], pin: ProtectionPin, cutoff: string): ProtectionEvidence {
+  const original = { cutoff, sources: outputs.map(output => output.original) };
+  const first = outputs.find(output => output.recovered)?.recovered;
+  if (!first) return original;
+  const observed = timestamp(first.observed_at);
+  const input = timestamp(cutoff);
+  const attempts = outputs.filter(output => output.original.attemptId !== null);
+  const consistent = observed !== null && input !== null && observed >= input &&
+    Number.isSafeInteger(first.receipt_id) && first.receipt_id > 0 && attempts.every(({ recovered }) =>
+      recovered?.receipt_id === first.receipt_id && recovered.review_only === true &&
+      recovered.policy === recoveryPolicy && recovered.input_revision === pin.revisionId &&
+      timestamp(recovered.input_cutoff) === input && timestamp(recovered.observed_at) === observed &&
+      Array.isArray(recovered.rows));
+  if (!consistent) return { ...original, recoveryIssue: "Recovered chart receipts are incomplete or conflict across the saved attempts. Showing the original scorecard receipts." };
+  return {
+    cutoff, recovery: { receiptId: first.receipt_id, observedAt: first.observed_at },
+    sources: outputs.map(({ original: source, recovered }) => recovered
+      ? { card: source.card, attemptId: source.attemptId, rows: indexProposals(recovered.rows) }
+      : source),
+  };
 }
 
 export function protectionAttempt(detail: SourceDetail, pin: ProtectionPin, card: Card): { id: number | null; issue?: string } {
@@ -153,17 +197,17 @@ export async function readTechnicalProtection(
     return protectionEvidenceUnavailable(pin, "Saved run, market, final or immutable input cutoff could not be verified.");
   }
   const cutoff = manifest.as_of;
-  const sources = await Promise.all(protectionCards.map(async ([card]): Promise<Source> => {
+  const outputs = await Promise.all(protectionCards.map(async ([card]): Promise<SavedOutput> => {
     const { id, issue } = protectionAttempt(detail, pin, card);
-    if (id == null || issue) return { card, attemptId: id, issue };
+    if (id == null || issue) return { original: { card, attemptId: id, issue } };
     try {
       const output = await api.result(id, false, signal);
       return savedSource(card, id, pin, cutoff, output);
     } catch {
-      return { card, attemptId: id, issue: "The saved scorecard protection output could not be read." };
+      return { original: { card, attemptId: id, issue: "The saved scorecard protection output could not be read." } };
     }
   }));
-  return { cutoff, sources };
+  return commonRecovery(outputs, pin, cutoff);
 }
 
 function excluded(source: Source, reason: string, proposal?: ProtectiveShadowProposal, status: Contributor["status"] = "Unverified"): Contributor {
@@ -174,7 +218,7 @@ function excluded(source: Source, reason: string, proposal?: ProtectiveShadowPro
   };
 }
 
-function checkSource(source: Source, market: ProtectionMarket, row: Listing, cutoff: string | null): Contributor {
+function checkSource(source: Source, market: ProtectionMarket, row: Listing, evidence: ProtectionEvidence): Contributor {
   if (source.issue) return excluded(source, source.issue);
   const proposal = source.rows?.get(row.listing);
   if (proposal === null) return excluded(source, "Duplicate protection receipts for this exact listing.");
@@ -192,9 +236,11 @@ function checkSource(source: Source, market: ProtectionMarket, row: Listing, cut
   }
   const decision = timestamp(proposal.decision_at);
   const received = timestamp(proposal.received_at);
-  const input = timestamp(cutoff);
-  if (input == null || timestamp(proposal.input_cutoff) !== input || decision == null || received == null ||
-      decision > received || received > input) {
+  const input = timestamp(evidence.cutoff);
+  const observed = evidence.recovery ? timestamp(evidence.recovery.observedAt) : input;
+  if (input == null || observed == null || timestamp(proposal.input_cutoff) !== input || decision == null || received == null ||
+      decision > input || decision > received || received > observed ||
+      (evidence.recovery && timestamp((proposal as ProtectiveShadowProposal & { observation_cutoff?: string }).observation_cutoff) !== observed)) {
     return excluded(source, "Completed bar or receipt time conflicts with the saved input cutoff.", proposal);
   }
   if (proposal.policy !== policy || proposal.review_only !== true || proposal.basis !== expectedBasis[market] ||
@@ -218,7 +264,7 @@ function checkSource(source: Source, market: ProtectionMarket, row: Listing, cut
 }
 
 export function projectTechnicalProtection(evidence: ProtectionEvidence, market: ProtectionMarket, row: Listing): ProtectionProjection {
-  let sources = evidence.sources.map(source => checkSource(source, market, row, evidence.cutoff));
+  let sources = evidence.sources.map(source => checkSource(source, market, row, evidence));
   const applicable = sources.filter(source => source.status === "Applicable");
   const revisions = new Set(applicable.map(({ proposal }) => JSON.stringify([
     proposal?.bar_revision, proposal?.basis, timestamp(proposal?.decision_at),

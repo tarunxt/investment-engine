@@ -16,9 +16,10 @@ export async function verifyTechnicalProtection(browser) {
       export const AuthContext = createContext({ user: { id: 71 } });
     `);
     await writeFile(path.join(temporary, "api.ts"), `
-      import { technicalProtectionFixture } from "../tests/fixtures/technical-protection.mjs";
+      import { addRecoveredProtectionFixture, technicalProtectionFixture } from "../tests/fixtures/technical-protection.mjs";
       export const market = new URL(location.href).searchParams.get("market") === "india" ? "india" : "us";
       export const fixture = technicalProtectionFixture(market);
+      if (new URL(location.href).searchParams.has("recovered")) addRecoveredProtectionFixture(fixture);
       export const final = { id: fixture.pin.finalId, sequence: fixture.pin.sequence, revision_id: fixture.pin.revisionId,
         attempts: fixture.pin.attempts, policy: { weights: {}, factors: {}, aggregation: "scorecard-mean-v1" },
         rows: fixture.listings.map((row, index) => ({ ...row, name: "Fixture " + index, rank: index + 1,
@@ -197,6 +198,13 @@ export async function verifyTechnicalProtection(browser) {
       await page.keyboard.press("Escape");
       assert.equal(await page.locator("dialog[open]").count(), 1);
       assert.equal(await finalSupport.evaluate(element => element === document.activeElement), true);
+      await page.goto(`${origin}/?market=${market}&recovered=1`);
+      await group.tap();
+      await row(table, "COMPLETE").getByText("Recovered shadow research", { exact: true }).waitFor();
+      await support.tap();
+      await popup.getByText(/Recovered chart research · Receipt #730/).waitFor();
+      assert.match(await popup.textContent(), /Observed 2026-11-01T15:00:00Z/);
+      await popup.getByRole("button", { name: "Done", exact: true }).click();
       assert.deepEqual(errors, []);
       assert.deepEqual(unexpected, []);
       await page.close();

@@ -1,5 +1,5 @@
 import { chartBindings } from "./fixtures/tradingview-bindings.mjs";
-import { technicalProtectionFixture, protectionFixtureCards } from "./fixtures/technical-protection.mjs";
+import { addRecoveredProtectionFixture, technicalProtectionFixture, protectionFixtureCards } from "./fixtures/technical-protection.mjs";
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -128,6 +128,27 @@ test("technical protection includes a unique prior unscored attempt without subs
   assert.match(projection.sources[1].reason, /Multiple prior attempts/);
   assert.match(projection.sources[2].reason, /No qualifying/);
   assert.match(projection.sources[3].reason, /could not be read/);
+});
+
+test("technical protection reads a common immutable recovery receipt for a legacy final while enforcing the original decision cutoff", async () => {
+  const fixture = technicalProtectionFixture("us");
+  const observed = addRecoveredProtectionFixture(fixture);
+  const recovered = await protectionReader(fixture).read();
+  assert.deepEqual(recovered.recovery, { receiptId: 730, observedAt: observed });
+  const complete = projectTechnicalProtection(recovered, "us", fixture.listings[0]);
+  assert.equal(complete.status, "Verified");
+  assert.equal(complete.averages.support.display, "100.0025");
+  fixture.outputs[701].protective_history_research.rows[0].decision_at = "2026-10-29T20:00:00Z";
+  fixture.outputs[702].protective_history_research.rows[0].received_at = "2026-11-01T15:00:01Z";
+  const partial = projectTechnicalProtection(await protectionReader(fixture).read(), "us", fixture.listings[0]);
+  assert.equal(partial.averages.support.count, 2);
+  assert.match(partial.sources[0].reason, /input cutoff/);
+  assert.match(partial.sources[1].reason, /input cutoff/);
+  fixture.outputs[704].protective_history_research.receipt_id = 731;
+  const conflicting = await protectionReader(fixture).read();
+  assert.equal(conflicting.recovery, undefined);
+  assert.match(conflicting.recoveryIssue, /conflict across the saved attempts/);
+  assert.equal(projectTechnicalProtection(conflicting, "us", fixture.listings[0]).averages.support.count, 0);
 });
 
 test('model valuation bridge discloses the snapshot-basis difference without altering targets', () => {
