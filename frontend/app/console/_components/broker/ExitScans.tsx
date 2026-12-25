@@ -1,10 +1,11 @@
 "use client";
 
-import { useContext, useEffect, useState } from "react";
+import { Suspense, useContext, useEffect, useState } from "react";
 import { AuthContext } from "@/hooks/useAuth";
 import { URLs } from "@/lib/urls";
 import { apiService } from "@/services/api";
 import { ProtectiveShadow } from "@/components/scorecards/ProtectiveShadow";
+import { NativeThreatRun, type NativeThreatReceipt } from "@/components/shared/NativeThreatStage";
 import type { ProtectiveShadowProposal } from "@/lib/independentScorecards";
 
 export type ExitMarket = "india" | "us";
@@ -21,24 +22,35 @@ type RiskEvent = {
   history?: {kind: string; at: string; evidence: Record<string, unknown>}[];
   trigger: {price: string; level: string; currency: string; distance_percent: string; feed: string; level_revision: number; source_receipt: string; received_at: string};
 };
+type NativeThreatAlert = {
+  id: string; market: ExitMarket; listing: string; title: string; source_url: string;
+  published_at: string; recorded_at: string; request_id: string;
+};
+type NativeAssessment = {
+  recommendation: string; score: number | null; severity: string | null; confidence: string | null;
+  analysis: string; recorded_at: string; request_id: string;
+  sources: {url: string; published_at: string; checked_at: string; fact: string; archive_match: boolean}[];
+};
 export type ExitCoverageRow = {
   listing: string; identity: string | null; units: number | null; holding_status: string;
   technical_status: string; threat_status: string; risk_exit_status: string;
   active_level: number | null; verified_ltp: number | null; distance_percent: number | null;
   threat_score: number | null; technical_evidence: Evidence | null; filings: Evidence[];
+  threat_assessment?: NativeAssessment; native_threat_alert?: NativeThreatAlert;
   identity_reason: string | null;
   events?: RiskEvent[]; active_level_revision?: number; level_effective_at?: string; initial_level?: number | null; previous_level?: number | null;
   level_evidence?: {support: string; support_date: string; atr14: string; tick: string; baseline_kind: string; selection_reason: string; input_revision: string; shadow_receipt: string};
   quote_at?: string | null; last_checked_at?: string | null; technical_reason?: string | null;
   shadow_proposals?: {input_revision: number; research_receipt_id?: number; projection_only?: boolean; reason?: string; proposals: Record<string, ProtectiveShadowProposal>};
 };
-type Track = {status: string; blocker: string; assessed: number; legacy_checked_at: string | null; next_scheduled_run?: string | null; ledger?: string};
+type Track = {status: string; blocker: string | null; assessed: number; legacy_checked_at: string | null; next_scheduled_run?: string | null; ledger?: string; receipt?: NativeThreatReceipt | null};
 type ExitCoverage = {
   market: ExitMarket; mode: string; capture_key: string | null; captured_at: string | null;
   capture_valid: boolean; shadow_input_revision?: number; expected_holdings: number; reconciled_holdings: number; unaccounted_holdings: number;
   shadow_research?: {receipt_id: number; total_rows: number; expected_holdings: number; reconciled_holdings: number; rounded_holdings: number; arithmetic_holdings: number};
   shadow_coverage?: {exact_matches: number; evidence_gaps: number; total_rows: number};
   technical: Track; threat: Track; urgent_count: number | null; notifications_status: string; rows: ExitCoverageRow[]; events?: RiskEvent[]; active_events?: number; unread_events?: number;
+  native_threat_alerts?: NativeThreatAlert[];
 };
 
 export function useExitCoverage(market: ExitMarket, enabled = true, refresh = 0) {
@@ -91,9 +103,13 @@ function EvidenceDetails({evidence}: {evidence: Evidence}) {
 
 export function ExitRiskBanner({state, market}: {state: ReturnType<typeof useExitCoverage>; market: ExitMarket}) {
   const active = state?.data?.events?.filter(event => !event.resolved_at) ?? [];
-  return <div className={`mb-3 rounded-lg border p-3 text-sm ${active.length ? "border-red-300 bg-red-50 text-red-950" : "border-amber-300 bg-amber-50 text-amber-950"}`}>
-    <strong>Independent Risk Exit:</strong> {active.length ? "Urgent manual review — not an eligible order." : "Evidence Pending is not a clear signal. Full live monitoring is not qualified."} Existing order safeguards remain unchanged. <a className="underline" href={exitScansHref(market)}>Exit Scans</a>
+  const notices = state?.data?.rows.flatMap(row => row.native_threat_alert ? [row.native_threat_alert] : []) ?? [];
+  const urgent = active.length > 0 || notices.length > 0;
+  const receipt = state?.data?.threat.receipt;
+  return <div className={`mb-3 rounded-lg border p-3 text-sm ${urgent ? "border-red-300 bg-red-50 text-red-950" : "border-amber-300 bg-amber-50 text-amber-950"}`}>
+    <strong>Independent Risk Exit</strong> · {urgent ? "Urgent manual review" : `Threat Analysis ${state?.data?.threat.status ?? "unverified"}`} {receipt?.published_at && `· ${time(receipt.published_at)}`} <a className="underline" href={exitScansHref(market)}>Exit Scans</a>
     {active.length > 0 && <ul>{active.map(event => <li key={event.id}><strong>{event.listing}</strong> · {event.state} · observed {event.trigger.currency} {event.trigger.price} / level {event.trigger.level} · {event.id}</li>)}</ul>}
+    {notices.length > 0 && <ul>{notices.map(event => <li key={event.id}><strong>{event.listing}</strong> · {event.title} · {time(event.published_at)}</li>)}</ul>}
   </div>;
 }
 
@@ -104,6 +120,8 @@ export function ExitRiskCell({state, listing, identity, market}: {state: ReturnT
   return <div className="max-w-[15rem] text-xs">
     <a href={exitScansHref(market)} className={`inline-block rounded-md px-2 py-1 font-semibold underline ${urgent ? "bg-red-100 text-red-900" : "bg-amber-100 text-amber-900"}`}>{status}</a>
     <p>Technical: {row?.technical_status ?? "Unverified"} · Threat: {row?.threat_status ?? "Unverified"}</p>
+    {row?.threat_assessment && <p>Threat receipt {time(row.threat_assessment.recorded_at)}</p>}
+    {row?.native_threat_alert && <p>{row.native_threat_alert.title} · {time(row.native_threat_alert.published_at)}</p>}
     {row?.active_level != null && <p>Level: {price(row.active_level, market)} · LTP: {price(row.verified_ltp, market)} · {row.distance_percent == null ? "Distance unavailable" : row.distance_percent.toFixed(2) + "%"}</p>}
     {row?.events?.map(event => <p key={event.id}>Risk event {event.id} · {event.state} · {event.email_status}</p>)}
     {row?.technical_evidence && row.technical_evidence.status !== "No alert" && row.technical_evidence.status !== "Unverified" &&
@@ -116,6 +134,7 @@ function StateHeader({track, total}: {track: Track; total: number}) {
   return <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
     <strong>{track.status} · {track.assessed}/{total} holdings independently assessed</strong>
     <p>{track.blocker}</p>{track.ledger && <p className="text-xs">{track.ledger}</p>}
+    {track.receipt?.published_at && <p className="text-xs">Native publication {time(track.receipt.published_at)} · Receipt {track.receipt.request_id}</p>}
     <p className="text-xs">Last legacy check: {time(track.legacy_checked_at)}</p>
   </div>;
 }
@@ -188,6 +207,7 @@ export function ExitScans({market}: {market: ExitMarket}) {
   return <div id="exit-scans" className="space-y-4 scroll-mt-16">
     <header><h2 className="text-xl font-bold">Exit Scans</h2>
       <p className="text-sm text-slate-700">Independent risk coverage · manual review only. No broker order is authorized here.</p></header>
+    <Suspense fallback={null}><NativeThreatRun market={market} /></Suspense>
     {!state && <p role="status">Loading latest saved holdings and risk evidence…</p>}
     {state?.error && <p role="alert" className="rounded-lg border border-red-300 p-3 text-red-800">Risk coverage could not be loaded. {state.failure} Do not treat this as no risk. <button type="button" className="ml-2 underline font-medium" onClick={()=>setRefresh(value=>value+1)}>Retry coverage</button></p>}
     {data && <>
@@ -228,8 +248,18 @@ export function ExitScans({market}: {market: ExitMarket}) {
           <thead className="bg-slate-50"><tr>{["Holding / listing identity","Threat Score","Recommendation","Verified historical issuer notices"].map(label=><th key={label} className="p-2">{label}</th>)}</tr></thead>
           <tbody>{data.rows.map((row, i) => <tr key={`${row.listing}:${row.identity ?? i}`} className="border-t border-slate-200 align-top">
             <td className="p-2"><strong>{row.listing}</strong><small className="block">{row.identity ?? row.identity_reason}</small></td>
-            <td className="p-2">Unavailable</td><td className="p-2 text-amber-800">{row.threat_status}</td>
-            <td className="p-2">{row.filings.length ? <details><summary>{row.filings.length} historical notices</summary>{row.filings.map((evidence, j) => <EvidenceDetails key={j} evidence={evidence}/>)}</details> : "No matching saved notice; coverage is not verified"}</td>
+            <td className="p-2">{row.threat_score ?? "Unavailable"}</td><td className="p-2 text-amber-800">{row.native_threat_alert ? "Urgent Exit Review" : row.threat_status}</td>
+            <td className="p-2 space-y-2">
+              {row.threat_assessment && <details><summary>Native ChatGPT assessment · {time(row.threat_assessment.recorded_at)}</summary>
+                <p>{row.threat_assessment.analysis}</p>
+                {row.threat_assessment.severity && <p>{row.threat_assessment.severity} severity · {row.threat_assessment.confidence} confidence</p>}
+                {row.threat_assessment.sources.map((source, index) => <p key={`${source.url}:${index}`}>
+                  {source.fact} · {time(source.published_at)} · Checked {time(source.checked_at)} · <a href={source.url} target="_blank" rel="noreferrer" className="underline">{source.archive_match ? "Archived primary evidence" : "Research source"}</a>
+                </p>)}
+              </details>}
+              {row.filings.length > 0 && <details><summary>{row.filings.length} historical notices</summary>{row.filings.map((evidence, j) => <EvidenceDetails key={j} evidence={evidence}/>)}</details>}
+              {!row.threat_assessment && !row.filings.length && "No matching saved evidence"}
+            </td>
           </tr>)}</tbody>
         </table></div>
       </section>
@@ -293,6 +323,13 @@ export function ExitNotifications() {
       <option value="all">All</option><option value="active">Unresolved</option><option value="acknowledged">Acknowledged</option><option value="resolved">Resolved</option>
     </select></label>
     {events.map(event=><RiskEventCard key={event.id} event={event} onChange={()=>setRefresh(value=>value+1)}/>)}
+    {(status === "all" || status === "active") && states.flatMap(([, state]) => state?.data?.native_threat_alerts ?? []).map(event =>
+      <article className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-950" key={event.id}>
+        <h4 className="font-semibold">{event.listing} · Urgent Exit Review · Native Threat Analysis</h4>
+        <p>{event.title} · Published {time(event.published_at)} · Recorded {time(event.recorded_at)}</p>
+        <p className="text-xs">Event {event.id} · Receipt {event.request_id}</p>
+        <a className="underline" href={event.source_url} target="_blank" rel="noreferrer">Primary source</a> · <a className="underline" href={exitScansHref(event.market)}>Exit Scans</a>
+      </article>)}
     {states.map(([market, state]) => <section key={market} className="rounded-lg border border-slate-200 p-3">
       <h3 className="font-semibold">{market === "india" ? "Zerodha India" : "INDmoney US"}</h3>
       <p className="text-sm">{state?.error ? "Coverage read failed. " + (state.failure ?? "") : !state ? "Loading coverage…" : state.data?.captured_at ?

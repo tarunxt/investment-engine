@@ -193,6 +193,13 @@ async def start(db, user, revision_id, body, portfolio="india", card=csv_scoreca
         raise HTTPException(404, f"{board.INTRO[card][0]} is not installed on this board.")
 
     preferences = await settings(db, owner, portfolio, card)
+    if active:
+        from app.domains.portfolio_events.native_threat import enqueue_from_scorecard
+
+        # A normal merge already recorded this request. A workflow starting
+        # from saved merged inputs can use the same durable trigger.
+        if await enqueue_from_scorecard(db, parent, revision):
+            await db.commit()
     result = await save_attempt(db, parent, revision, card, preferences)
     await db.commit()
     return {"id": result["id"], "run_id": None}

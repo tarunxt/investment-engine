@@ -1121,3 +1121,51 @@ async def test_cap_reuses_only_exact_same_owner_session_and_prior_completed_rece
     async with audit_db.sessions() as db:
         await us_rule_recovery.reuse_saved_cap_metadata(db, 7, [stale], close, cutoff)
     assert stale["cap"] == 1_000_000_000 and stale["as_of"] == "2026-12-22"
+
+
+@pytest.mark.anyio
+async def test_directory_outage_is_one_terminal_shared_capture_blocks_merge(audit_db, monkeypatch):
+    from app.domains.scorecards.us_rule_directory import DirectoryUnavailable
+
+    owner, market = SimpleNamespace(id=7), "indmoney_us"
+    requested = ["trend-pullback", "tight-base", "base-reclaim"]
+    message = "US listing universe unavailable; no trusted complete snapshot. SEC: HTTP 403"
+
+    async def unavailable(*_, receipt, **__):
+        receipt.update(status="failed", sources={"SEC": [{"attempt": 1, "status": "HTTP 403"}]})
+        raise DirectoryUnavailable(message)
+
+    loader = AsyncMock(side_effect=unavailable)
+    collect = AsyncMock()
+    monkeypatch.setattr(us_rule_screeners, "read_universe", loader)
+    monkeypatch.setattr(us_rule_screeners, "collect", collect)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(screener_wake=asyncio.Event())))
+    async with audit_db.sessions() as db:
+        run = AutoRebalanceWorkflow(user_id=owner.id, portfolio=market, sequence=188,
+                                    label="US OG", status="running")
+        db.add(run)
+        await db.commit()
+        run_id = run.id
+        await workflow_screeners.start_workflow_runs(188, request, db, owner,
+            workflow_screeners.ScreenSelection(screen_ids=requested, us_rule_capture=True), market)
+    job = await screener_runs.claim(audit_db.sessions)
+    assert job
+    await screener_runs.execute(audit_db.sessions, *job)
+    loader.assert_awaited_once()
+    collect.assert_not_awaited()
+    async with audit_db.sessions() as db:
+        row = await db.get(ActivityLog, job[0])
+        assert row.action == screener_runs.FINISHED
+        data = json.loads(row.details)
+        assert data["status"] == "failed" and data["retry_at"] is None
+        assert data["directory_provenance"]["sources"]["SEC"][0]["status"] == "HTTP 403"
+        outputs = await workflow_screeners.outputs(db, owner.id, run_id)
+        assert set(outputs) == set(requested)
+        assert {output["status"] for output in outputs.values()} == {"failed"}
+        assert {output["error"] for output in outputs.values()} == {message}
+        assert all(output["count"] is None and output["native_capture"] for output in outputs.values())
+        saved = await us_rule_screeners.saved_capture("trend-pullback", row.id, db, owner)
+        assert saved["failure"] is True and saved["id"] == row.id and saved["error"] == message
+        assert "records" not in saved and "rows" not in saved
+        with pytest.raises(HTTPException, match="no trusted complete snapshot"):
+            await screener_manifest.publish_us_with_screeners(db, owner.id, await db.get(AutoRebalanceWorkflow, run_id), None)

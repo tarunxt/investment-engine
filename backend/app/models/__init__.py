@@ -61,6 +61,7 @@ from app.domains.google_sheets.models import (
 )
 from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
 from app.domains.portfolio_events.risk_models import PortfolioRiskSnapshot
+from app.domains.portfolio_events.native_threat_model import NativeThreatRequest  # noqa: F401
 from app.domains.portfolio_trades.models import PortfolioTrade
 from app.domains.jobs.models import Job
 from app.domains.polymarket.models import PolymarketRedeemAttemptRecord
