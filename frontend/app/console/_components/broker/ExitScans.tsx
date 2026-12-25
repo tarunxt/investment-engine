@@ -30,12 +30,13 @@ export type ExitCoverageRow = {
   events?: RiskEvent[]; active_level_revision?: number; level_effective_at?: string; initial_level?: number | null; previous_level?: number | null;
   level_evidence?: {support: string; support_date: string; atr14: string; tick: string; baseline_kind: string; selection_reason: string; input_revision: string; shadow_receipt: string};
   quote_at?: string | null; last_checked_at?: string | null; technical_reason?: string | null;
-  shadow_proposals?: {input_revision: number; projection_only?: boolean; reason?: string; proposals: Record<string, ProtectiveShadowProposal>};
+  shadow_proposals?: {input_revision: number; research_receipt_id?: number; projection_only?: boolean; reason?: string; proposals: Record<string, ProtectiveShadowProposal>};
 };
 type Track = {status: string; blocker: string; assessed: number; legacy_checked_at: string | null; next_scheduled_run?: string | null; ledger?: string};
 type ExitCoverage = {
   market: ExitMarket; mode: string; capture_key: string | null; captured_at: string | null;
   capture_valid: boolean; shadow_input_revision?: number; expected_holdings: number; reconciled_holdings: number; unaccounted_holdings: number;
+  shadow_research?: {receipt_id: number; total_rows: number; expected_holdings: number; reconciled_holdings: number; rounded_holdings: number; arithmetic_holdings: number};
   shadow_coverage?: {exact_matches: number; evidence_gaps: number; total_rows: number};
   technical: Track; threat: Track; urgent_count: number | null; notifications_status: string; rows: ExitCoverageRow[]; events?: RiskEvent[]; active_events?: number; unread_events?: number;
 };
@@ -129,8 +130,8 @@ export function ExitScans({market}: {market: ExitMarket}) {
     setBuilding(true);
     setReceiptMessage(null);
     try {
-      const receipt = await apiService.post<{receipt_id: number; revision_id: number; reused: boolean}>(URLs.dashboard.exitCoverage(market) + "/shadow", {});
-      setReceiptMessage(`Shadow receipt #${receipt.receipt_id} · input revision #${receipt.revision_id}${receipt.reused ? " · reused saved output" : " · saved"}.`);
+      const receipt = await apiService.post<{receipt_id: number; research_receipt_id?: number; revision_id: number; reused: boolean}>(URLs.dashboard.exitCoverage(market) + "/shadow", {});
+      setReceiptMessage(`Shadow receipt #${receipt.receipt_id}${receipt.research_receipt_id ? ` · research #${receipt.research_receipt_id}` : ""} · input revision #${receipt.revision_id}${receipt.reused ? " · reused saved output" : " · saved"}.`);
       setRefresh(value => value + 1);
     } catch (error) {
       setReceiptMessage(error instanceof Error ? error.message : "Shadow archive read failed.");
@@ -149,6 +150,7 @@ export function ExitScans({market}: {market: ExitMarket}) {
         <StateHeader track={data.technical} total={data.expected_holdings}/>
         {data.shadow_input_revision && <div className="flex flex-wrap items-center gap-2 text-sm"><button type="button" disabled={building} onClick={build} className="rounded border border-slate-400 px-3 py-2 font-medium">{building ? "Reading archive…" : "Build / read shadow from saved input"}</button><span>Input revision #{data.shadow_input_revision} · no provider calls or active stop</span></div>}
         {receiptMessage && <p role="status" className="text-xs">{receiptMessage}</p>}
+        {data.shadow_research && <p className="text-xs">Research receipt #{data.shadow_research.receipt_id} · {data.shadow_research.total_rows}/{data.shadow_research.expected_holdings} saved holding rows · {data.shadow_research.arithmetic_holdings} with sensitivity arithmetic · {data.shadow_research.rounded_holdings} with archived tick-rounded scenarios. None is active.</p>}
         {data.shadow_coverage && <p className="text-xs">Exact shadow linkage: {data.shadow_coverage.exact_matches}/{data.shadow_coverage.total_rows} holdings · {data.shadow_coverage.evidence_gaps} explicit evidence gaps. A linked record is not an active stop.</p>}
         <div className="overflow-x-auto"><table className="w-full min-w-[56rem] text-left text-sm">
           <thead className="bg-slate-50"><tr>{["Holding / listing identity","Active exit level","Verified LTP","Distance to exit","Status","Historical support evidence"].map(label=><th className="p-2" key={label}>{label}</th>)}</tr></thead>
@@ -165,7 +167,7 @@ export function ExitScans({market}: {market: ExitMarket}) {
               {row.level_evidence && <details className="text-xs"><summary>Active level revision {row.active_level_revision}</summary>
                 <p>{row.level_evidence.baseline_kind} · support {row.level_evidence.support} on {row.level_evidence.support_date} · ATR {row.level_evidence.atr14} · tick {row.level_evidence.tick}</p>
                 <p>Initial {price(row.initial_level, market)} · previous {price(row.previous_level, market)} · effective {time(row.level_effective_at)} · input #{row.level_evidence.input_revision} · receipt #{row.level_evidence.shadow_receipt}</p><p>{row.level_evidence.selection_reason}</p></details>}
-              {row.shadow_proposals && <><p className="text-xs">Stage 3 input revision #{row.shadow_proposals.input_revision}</p>{row.shadow_proposals.projection_only && <p className="text-xs text-amber-800">Unverified projection, not a saved proposal: {row.shadow_proposals.reason}</p>}<ProtectiveShadow compact rows={Object.values(row.shadow_proposals.proposals)}/></>}</td>
+              {row.shadow_proposals && <><p className="text-xs">Stage 3 input revision #{row.shadow_proposals.input_revision}{row.shadow_proposals.research_receipt_id && <> · research receipt #{row.shadow_proposals.research_receipt_id}</>}</p>{row.shadow_proposals.projection_only && <p className="text-xs text-amber-800">Original input linkage gap: {row.shadow_proposals.reason}</p>}<ProtectiveShadow compact rows={Object.values(row.shadow_proposals.proposals)}/></>}</td>
           </tr>)}</tbody>
         </table></div>
       </section>
