@@ -10,6 +10,7 @@ import re
 from decimal import Decimal, InvalidOperation
 
 from app.shared.exceptions import AppException
+from app.core.protective_mail_approval import mail_test_authorized
 
 ANALYSIS_TASK = "app.domains.jobs.tasks.execute_ai_job"
 ZERODHA_SYNC_TASK = "app.domains.zerodha.tasks.sync_portfolio_snapshot_task"
@@ -192,6 +193,11 @@ def recovery_http_allowed(method, path):
         "/portfolio-exit-scans/india/shadow", "/portfolio-exit-scans/us/shadow",
     }:
         return True
+    # One approved non-incident test receipt. The route enforces exact
+    # configured verified owner, fixed content, one-shot idempotency and expiry.
+    # No protective worker, incident, order, provider or broader SMTP admission.
+    if path == "/portfolio-exit-scans/mail-test/receipt":
+        return method in {"GET", "HEAD"} or method == "POST" and mail_test_authorized()
     # Explicitly approved owner-scoped review ledger actions. Neither action
     # dispatches a provider request, submits an order or changes a stop.
     if method == "POST" and re.fullmatch(

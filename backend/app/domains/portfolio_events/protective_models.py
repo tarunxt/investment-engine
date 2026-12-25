@@ -90,3 +90,20 @@ class ProtectiveMail(Base):
     claim_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_code: Mapped[str | None] = mapped_column(String(80))
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ProtectiveMailTest(Base):
+    """Single expressly authorized, time-bounded test, NOT an incident."""
+    __tablename__ = "protective_mail_test_receipts"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    id: Mapped[str] = mapped_column(String(36), unique=True, nullable=False)
+    message_id: Mapped[str] = mapped_column(String(120), unique=True, nullable=False)
+    state: Mapped[str] = mapped_column(String(24), nullable=False)
+    enqueued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    claim: Mapped[str | None] = mapped_column(String(36))
+    claim_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_code: Mapped[str | None] = mapped_column(String(80))
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    history: Mapped[list] = mapped_column(JSON, nullable=False)

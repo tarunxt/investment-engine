@@ -186,5 +186,5 @@ from app.domains.recommendation_audit.models import (  # noqa: F401
 from app.domains.jobs.admission import JobAdmission  # noqa: F401
 
 from app.domains.portfolio_events.protective_models import (  # noqa: F401
-    ProtectivePosition, ProtectiveLevelRevision, ProtectiveEvent, ProtectiveEventUpdate, ProtectiveMail,
+    ProtectivePosition, ProtectiveLevelRevision, ProtectiveEvent, ProtectiveEventUpdate, ProtectiveMail, ProtectiveMailTest,
 )
