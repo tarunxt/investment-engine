@@ -48,6 +48,7 @@ export type NativeThreatReceipt = {
   request_id?: string;
   sequence: number | null;
   revision_id?: number | null;
+  scheduled_for?: string | null;
   assessed?: number;
   expected?: number;
   holdings_expected?: number | null;
