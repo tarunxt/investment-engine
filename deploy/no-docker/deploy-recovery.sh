@@ -137,7 +137,7 @@ source "$APP_ROOT/deploy/no-docker/load-env-file.sh"
 load_env_file "$BACKEND_ENV_FILE"
 export CREDX_RECOVERY_MODE=1
 .venv/bin/python - <<'PY'
-from app.core.recovery import ANALYSIS_QUEUE,TRANSPORT_PREFIX,ZERODHA_SYNC_TASK,AUDIT_TASK,TECHNICAL_OUTCOMES_TASK,require_equity_analysis,stored_audit_recovery_enabled,recovery_http_allowed
+from app.core.recovery import ANALYSIS_QUEUE,TRANSPORT_PREFIX,ZERODHA_SYNC_TASK,AUDIT_TASK,TECHNICAL_OUTCOMES_TASK,NATIVE_THREAT_TASK,require_equity_analysis,stored_audit_recovery_enabled,native_threat_recovery_allowed,recovery_http_allowed
 from app.infrastructure.messaging.celery_app import celery
 from app.core.config import settings
 assert (not settings.recommendation_audit_enabled and not settings.recommendation_audit_recovery_stored_only_enabled) or stored_audit_recovery_enabled(settings)
@@ -154,6 +154,9 @@ assert not celery.conf.worker_enable_remote_control
 assert ZERODHA_SYNC_TASK in celery.tasks
 assert TECHNICAL_OUTCOMES_TASK in celery.tasks
 if stored_audit_recovery_enabled(settings): assert AUDIT_TASK in celery.tasks
+if native_threat_recovery_allowed(settings):
+    assert NATIVE_THREAT_TASK in celery.tasks, "Native Threat Analysis dispatcher is not registered"
+    assert celery.conf.task_routes.get(NATIVE_THREAT_TASK) == {"queue": ANALYSIS_QUEUE}
 assert not recovery_http_allowed('POST','/zerodha/orders')
 assert all(q.name == ANALYSIS_QUEUE for q in celery.conf.task_queues)
 # Compile and execute the analysis reads without loading a single customer row.
