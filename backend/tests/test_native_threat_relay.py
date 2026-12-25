@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 from app.core.recovery import recovery_http_allowed, recovery_tasks
 from app.domains.auth.models import User
 from app.domains.portfolio_events import exit_read, native_threat as relay, native_threat_router as routes, native_threat_tasks
+from app.domains.portfolio_events import native_threat_read
 from app.domains.portfolio_events.native_threat_evidence import SCORE_VERSION
 from app.domains.portfolio_events.native_threat_model import NativeThreatRequest as Request
 from app.domains.portfolio_events.native_threat_read import add_native_assessment, stage3_status
@@ -39,6 +40,7 @@ async def native(audit_db, monkeypatch):
     monkeypatch.setenv("CREDX_RECOVERY_MODE", "0")
     monkeypatch.setattr(relay, "datetime", Clock)
     monkeypatch.setattr(routes, "datetime", Clock)
+    monkeypatch.setattr(native_threat_read, "datetime", Clock)
     monkeypatch.setattr(relay.settings, "native_threat_enabled", True)
     monkeypatch.setattr(relay.settings, "native_threat_owner_id", 7)
     monkeypatch.setattr(relay.settings, "native_threat_relay_secret", SecretStr(SECRET))
@@ -134,6 +136,20 @@ async def test_accepting_stage2_creates_claim_at_merge_before_any_scorecard(nati
         assert queued["status"] == "queued" and queued["revision_id"] == record["id"] and queued["expected"] == 2
         assert queued["holdings_expected"] == 1 and queued["holdings_quality"] is None
         assert (await stage3_status(db, 8, market, 42))["status"] == "blocked"
+        # Request creation and all read projections share the fixture clock.
+        # Advancing it must still expose actual expiry instead of weakening
+        # the runtime gate to make a time-dependent fixture pass.
+        class ExpiredClock(datetime):
+            @classmethod
+            def now(cls, zone):
+                return (NOW + relay.REQUEST_TIME + timedelta(seconds=1)).astimezone(zone)
+
+        with monkeypatch.context() as advanced:
+            advanced.setattr(native_threat_read, "datetime", ExpiredClock)
+            expired = await stage3_status(db, 7, market, 42)
+            assert expired["status"] == "failed"
+            assert expired["detail"] == "The native task did not publish before the request expired."
+        assert (await stage3_status(db, 7, market, 42))["status"] == "queued"
     request_id = queued["request_id"]
     message = wake_message(request_id, 1, "task@example.test")
     assert message.get_content().splitlines() == ["Cred-X native Threat Analysis wake-up", f"Request-ID: {request_id}"]

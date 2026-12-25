@@ -50,3 +50,9 @@ Regression suite: `backend/tests/test_protective_history.py`, existing protectiv
 math/runtime, portfolio risk and market archive suites. Operator procedure:
 `scripts/recover-protective-history.py --owner-id OWNER --portfolio india|indmoney_us --revision-id REVISION [--repair]`.
 No new paid provider, subscription, alerts or activation path is introduced.
+
+Protective history acceptance follow-up: freeze request creation, routes and
+shared read-projection clocks consistently in offline scheduler fixtures.
+Verify queued-before-deadline and explicit failed-after-expiry in both markets;
+never extend production expiry to accommodate a fixture. The requirement and
+live evidence crosswalk is `docs/audits/protective-history-acceptance.md`.
