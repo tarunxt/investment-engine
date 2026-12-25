@@ -31,6 +31,37 @@ class SessionReceipt:
                 and self.known_at <= now and self.opens <= now < self.closes)
 
 
+
+def session_from_reviewed_schedule(*, market, venue, local_date, state, opens, closes,
+                                   source_receipt, known_at, now):
+    """Normalize one reviewed venue/day receipt; never infer an open session.
+
+    Closed, holiday, special, missing and conflicting sessions are ineligible.
+    A shortened US regular day must explicitly carry its reviewed close.
+    This is a normalization adapter, not a calendar authority or a provider call.
+    """
+    from datetime import date, time
+    from zoneinfo import ZoneInfo
+    venue_rules = {
+        "india": ({"NSE", "BSE"}, "Asia/Kolkata", time(9, 15), {time(15, 30)}),
+        "us": ({"NYSE", "NASDAQ", "NYSEARCA", "NYSEAMERICAN"}, "America/New_York",
+               time(9, 30), {time(16), time(13)}),
+    }
+    if (market not in venue_rules or type(local_date) is not date
+            or state != "Regular" or not isinstance(source_receipt, str) or not source_receipt.strip()
+            or not all(map(aware, (opens, closes, known_at, now)))):
+        return None
+    venues, timezone, open_time, close_times = venue_rules[market]
+    if venue not in venues or known_at > now or opens >= closes or local_date.weekday() >= 5:
+        return None
+    local_open, local_close = (x.astimezone(ZoneInfo(timezone)) for x in (opens, closes))
+    if (local_open.date() != local_date or local_close.date() != local_date
+            or local_open.time() != open_time or local_close.time() not in close_times
+            or now.astimezone(ZoneInfo(timezone)).date() != local_date or now >= closes):
+        return None
+    return SessionReceipt(market, venue, opens, closes, source_receipt, known_at, True)
+
+
 def source_trade(row, *, membership, policy, session: SessionReceipt, now, eligible_iex_conditions=()):
     if not (policy.valid(membership, now) and session.valid(membership, now)
             and isinstance(row, dict) and row.get("instrument") == membership.listing

@@ -45,9 +45,13 @@ def trade(m, p, seconds, price, ident=None):
 
 
 async def create(db, m, p, props, now=AT):
+    from app.domains.portfolio_events.protective_sources import SessionReceipt
+    session = SessionReceipt(m.market,m.listing.split(":")[0],AT-timedelta(hours=1),
+        AT+timedelta(hours=1),"fixture-calendar",AT-timedelta(hours=2),True)
     return await activate(db, membership=m, policy=p, proposals=props, selected_card="csv", input_revision=123,
         shadow_receipt=456, tick=D(".05"), baseline_kind="Reviewed current baseline",
-        selection_reason="Synthetic fixture review only", now=now)
+        selection_reason="Synthetic fixture review only", now=now, session=session,
+        eligible_iex_conditions=("@",) if p.feed=="alpaca-iex-trade" else ())
 
 
 async def setup():
@@ -133,7 +137,7 @@ def test_level_gap_event_replay_ack_recovery_outbox(market, feed):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("change", ["stale","identity","denomination","feed","session","membership","condition"])
+@pytest.mark.parametrize("change", ["stale","identity","denomination","feed","session","membership","condition","capture","entitlement","calendar"])
 def test_ineligible_data_cannot_emit_breach(change):
     async def run():
         engine,factory=await setup()
@@ -149,6 +153,9 @@ def test_ineligible_data_cannot_emit_breach(change):
                 elif change=="session": r=replace(r,session_open=now+timedelta(minutes=1))
                 elif change=="membership": m=replace(m,valid_until=now)
                 elif change=="condition": r=replace(r,condition_eligible=False)
+                elif change=="capture": m=replace(m,capture_key="different")
+                elif change=="entitlement": p=replace(p,entitlement_receipt="different"); r=replace(r,source_receipt="different")
+                elif change=="calendar": r=replace(r,calendar_receipt="different")
                 assert await evaluate_trade(db,membership=m,policy=p,receipt=r,now=now) is None
                 assert await db.scalar(select(func.count()).select_from(ProtectiveEvent))==0
                 await db.commit()
@@ -238,3 +245,107 @@ def test_unadmitted_monitor_never_calls_reader():
         raise AssertionError("No provider dispatch permitted")
     result=asyncio.run(run_cycle(None,[object()],allowed=False,reader=forbidden))
     assert result=={"checked":0,"blocked":1,"provider_batches":0}
+
+
+def test_renew_reviewed_session_no_rebalance_or_level_movement():
+    from app.domains.portfolio_events.protective_runtime import renew_runtime_admission
+    from app.domains.portfolio_events.protective_sources import SessionReceipt
+    async def run():
+        engine,factory=await setup()
+        try:
+            m,p,props=fixture()
+            # Synthetic policy spans multiple sessions.
+            p=replace(p,valid_until=AT+timedelta(days=4))
+            async with factory() as db:
+                first=await create(db,m,p,props)
+                event=await evaluate_trade(db,membership=m,policy=p,receipt=trade(m,p,2,90),now=AT+timedelta(seconds=2))
+                eid,first_id=event.id,first.id
+                await db.commit()
+            async with factory() as db:
+                tomorrow=AT+timedelta(days=3)
+                member=replace(m,capture_key="second-verified-capture",captured_at=tomorrow-timedelta(hours=1),
+                    valid_until=tomorrow+timedelta(hours=2),evidence_receipt="second-membership")
+                session=SessionReceipt(m.market,m.listing.split(":")[0],tomorrow,
+                    tomorrow+timedelta(hours=1),"next-calendar",tomorrow-timedelta(hours=1),True)
+                kwargs=dict(membership=member,policy=p,session=session,now=tomorrow,
+                    continuity_receipt="reviewed-unchanged-lifecycle",denomination_receipt="reviewed-same-basis")
+                for patch in ({"membership":replace(member,denomination="split")},
+                              {"session":replace(session,regular=False)},
+                              {"continuity_receipt":""},
+                              {"policy":replace(p,maximum_age=timedelta(seconds=40))}):
+                    with pytest.raises(ValueError):
+                        await renew_runtime_admission(db,**{**kwargs,**patch})
+                updated=await renew_runtime_admission(db,**kwargs)
+                repeat=await renew_runtime_admission(db,**kwargs)
+                assert updated.id==repeat.id and updated.prior_id==first_id
+                assert updated.revision==2 and D(updated.level)==D("97")
+                r=replace(trade(member,p,2,90),observed_at=tomorrow+timedelta(seconds=2),
+                          received_at=tomorrow+timedelta(seconds=2),session_open=session.opens,
+                          session_close=session.closes,calendar_receipt=session.receipt)
+                result=await evaluate_trade(db,membership=member,policy=p,receipt=r,now=r.received_at)
+                assert result.id==eid
+                assert await db.scalar(select(func.count()).select_from(ProtectiveMail))==1
+                await db.commit()
+        finally: await engine.dispose()
+    asyncio.run(run())
+
+
+def _replay_fixture(market, day, key, *, gap=False):
+    from app.domains.portfolio_events.protective_replay import ReplayCase, ReplayBar
+    t=AT+timedelta(days=day)
+    a=t+timedelta(days=1); b=t+timedelta(days=2)
+    currency="INR" if market=="india" else "USD"
+    return ReplayCase(key,market,"NSE:FIXTURE" if market=="india" else "NASDAQ:FIXTURE",
+        "fixture-identity",currency,"same-basis",t,t,D(100),D(2),D(".05"),D(105),D(10),
+        "fixture-setup","fixture-entry","fixture-calendar","fixture-action-window",(a,b),
+        (ReplayBar(a,a,D(90 if gap else 101),D(108),D(89 if gap else 96),D(103),
+                   "fixture-bar-a","same-basis"),
+         ReplayBar(b,b,D(102),D(110),D(100),D(109),"fixture-bar-b","same-basis")),
+        D(2),D(3),"fixture-matched-charge-model")
+
+
+def test_protective_after_cost_frozen_cohort_gap_and_no_lookahead():
+    from app.domains.portfolio_events.protective_replay import compare_frozen_cohorts
+    for market in ("india","us"):
+        d=_replay_fixture(market,0,"dev")
+        h=_replay_fixture(market,5,"holdout",gap=True)
+        c=Calibration("fixture-k",D("1.5"),1,D(".2"))
+        args=dict(market=market,development=[d],holdout=[h],candidates=[c],known_at=AT+timedelta(days=9))
+        out=compare_frozen_cohorts(**args)
+        assert out["status"]=="Review only" and out["activation_eligible"] is False
+        assert out["frozen_digest"]==compare_frozen_cohorts(**args)["frozen_digest"]
+        row=out["results"][0]["holdout"]["rows"][0]
+        assert D(row["level"])==D("97") and row["kind"]=="Opening gap"
+        assert D(row["lower_observed_mark"])==89 and D(row["upper_observed_mark"])==90
+        assert D(row["lower_delta"]) < D(row["upper_delta"]) < 0
+        for incomplete in (replace(h,charge_model_receipt=None),replace(h,bars=h.bars[:1]),
+                           replace(h,support_received_at=h.decision_at+timedelta(seconds=1)),
+                           replace(h,bars=(replace(h.bars[0],denomination="split"),h.bars[1]))):
+            failed=compare_frozen_cohorts(**{**args,"holdout":[incomplete]})
+            assert failed["status"]=="Evidence Pending"
+            assert failed["results"][0]["holdout"]["assessed"]==0
+            assert failed["results"][0]["holdout"]["equal_case_mean"] is None
+        with pytest.raises(ValueError):
+            compare_frozen_cohorts(**{**args,"holdout":[replace(h,decision_at=d.decision_at)]})
+
+
+def test_reviewed_calendar_halfday_holiday_and_timezone():
+    from datetime import date
+    from zoneinfo import ZoneInfo
+    from app.domains.portfolio_events.protective_sources import session_from_reviewed_schedule
+    for market, venue, zone, start, end, day in (
+        ("india", "NSE", "Asia/Kolkata", (9,15), (15,30), date(2026,12,28)),
+        ("us", "NASDAQ", "America/New_York", (9,30), (13,0), date(2026,12,24)),
+        ("us", "NYSE", "America/New_York", (9,30), (16,0), date(2026,7,6)),
+    ):
+        opens=datetime(day.year,day.month,day.day,*start,tzinfo=ZoneInfo(zone))
+        closes=datetime(day.year,day.month,day.day,*end,tzinfo=ZoneInfo(zone))
+        args=dict(market=market,venue=venue,local_date=day,state="Regular",opens=opens,
+                  closes=closes,source_receipt="synthetic-review",known_at=opens-timedelta(days=1),now=opens)
+        session=session_from_reviewed_schedule(**args)
+        assert session and session.opens==opens and session.closes==closes
+        for patch in ({"state":"Closed"},{"state":"Special"},{"source_receipt":""},
+                      {"venue":"Other"},{"local_date":day+timedelta(days=1)},
+                      {"opens":opens-timedelta(minutes=30)},{"known_at":opens+timedelta(minutes=1)},
+                      {"now":closes}):
+            assert session_from_reviewed_schedule(**{**args,**patch}) is None
