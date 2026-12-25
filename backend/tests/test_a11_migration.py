@@ -28,6 +28,7 @@ BROWSER_SESSION_REFRESH_REVISION = 'browser_session_refresh_001'
 PROTECTIVE_RUNTIME_REVISION = 'protective_runtime_001'
 PROTECTIVE_MAIL_TEST_REVISION = 'protective_mail_test_001'
 PROTECTIVE_MAIL_TEST_TABLE = 'protective_mail_test_receipts'
+NATIVE_THREAT_REVISION = 'native_threat_relay_001'
 PROTECTIVE_TABLES = {'protective_positions', 'protective_level_revisions', 'protective_events', 'protective_event_updates', 'protective_mail_outbox', PROTECTIVE_MAIL_TEST_TABLE}
 PORTFOLIO_SNAPSHOT_TABLES = ('zerodha_portfolio_snapshots', 'indmoney_us_portfolio_snapshots')
 SWING_PLAYBOOKS_TABLES = ('swing_playbooks_runs', 'swing_playbooks_settings')
@@ -53,7 +54,8 @@ def test_a11_migration_adds_one_revision_to_main_head():
     assert graph.get_revision(PORTFOLIO_BACKFILL_REVISION).down_revision == PORTFOLIO_PNL_REVISION
     assert graph.get_revision(PORTFOLIO_RISK_REVISION).down_revision == PORTFOLIO_BACKFILL_REVISION
     assert graph.get_revision(BROWSER_SESSION_REFRESH_REVISION).down_revision == PORTFOLIO_RISK_REVISION
-    assert graph.get_current_head() == PROTECTIVE_MAIL_TEST_REVISION
+    assert graph.get_current_head() == NATIVE_THREAT_REVISION
+    assert graph.get_revision(NATIVE_THREAT_REVISION).down_revision == PROTECTIVE_MAIL_TEST_REVISION
     assert graph.get_revision(PROTECTIVE_MAIL_TEST_REVISION).down_revision == PROTECTIVE_RUNTIME_REVISION
     assert graph.get_revision(PROTECTIVE_RUNTIME_REVISION).down_revision == BROWSER_SESSION_REFRESH_REVISION
     from app.domains.scorecards.recovery_schema import APPROVED_UPGRADES
@@ -206,6 +208,29 @@ def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
             apply_recovery_schema(db, config())
         with isolated.connect() as db:
             assert db.scalar(text('SELECT version_num FROM alembic_version')) == PROTECTIVE_MAIL_TEST_REVISION
+            assert_roadmap_schema(db, baseline_tables)
+        # Normal promotion adds the private ledger. Recovery deliberately
+        # stops at the existing mail-test revision.
+        from app.models import NativeThreatRequest
+
+        ledger = NativeThreatRequest.__table__
+        command.upgrade(config(), NATIVE_THREAT_REVISION)
+        with isolated.begin() as db:
+            native = inspect(db)
+            assert [(column['name'], column['nullable']) for column in native.get_columns(ledger.name)] == [
+                (column.name, column.nullable) for column in ledger.columns
+            ]
+            unique, = native.get_unique_constraints(ledger.name)
+            assert unique['column_names'] == ['user_id', 'market', 'request_key']
+            owner, = native.get_foreign_keys(ledger.name)
+            assert owner['constrained_columns'] == ['user_id'] and owner['referred_table'] == 'users'
+            assert owner['options'].get('ondelete') == 'CASCADE'
+            apply_recovery_schema(db, config())
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == NATIVE_THREAT_REVISION
+            assert db.scalar(text('SELECT topic FROM outbox WHERE id=:id'), {'id': historical_id}) == 'historical.synthetic'
+        command.downgrade(config(), PROTECTIVE_MAIL_TEST_REVISION)
+        with isolated.connect() as db:
+            assert ledger.name not in inspect(db).get_table_names()
             assert_roadmap_schema(db, baseline_tables)
         # Explicit approved additive path from the prior production head and
         # rollback only the isolated test table; original incident/outbox unchanged.

@@ -271,13 +271,16 @@ async def build_current_shadow(db, owner, market):
 
 
 async def current_exit_coverage(db, owner, market):
+    from .native_threat_read import add_native_assessment
+
     model = CAPTURE_MODELS[market]
     snapshot = await db.scalar(select(model).where(model.user_id == owner)
                                .order_by(model.captured_at.desc(), model.id.desc()).limit(1))
     if snapshot is None:
         projection = project_exit_coverage(market=market, capture_key=None, captured_at=None,
                                      holdings=[], gaps=[], expected=0, records=[], capture_valid=False)
-        return await add_technical_runtime(db, owner=owner, market=market, projection=projection)
+        projection = await add_technical_runtime(db, owner=owner, market=market, projection=projection)
+        return await add_native_assessment(db, owner, market, None, projection)
     key = capture_key(snapshot, market)
     valid = valid_capture(snapshot, market)
     holdings, gaps, records = await saved_roster(db, owner, market, snapshot) if valid else ([], [], [])
@@ -286,4 +289,5 @@ async def current_exit_coverage(db, owner, market):
                                        records=records, capture_valid=valid)
     if valid:
         projection = await add_current_shadow(db, owner, market, snapshot, projection)
-    return await add_technical_runtime(db, owner=owner, market=market, projection=projection)
+    projection = await add_technical_runtime(db, owner=owner, market=market, projection=projection)
+    return await add_native_assessment(db, owner, market, snapshot, projection)

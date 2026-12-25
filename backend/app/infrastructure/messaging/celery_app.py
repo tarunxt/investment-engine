@@ -37,6 +37,7 @@ celery.conf.imports = (
     "app.domains.scorecards.tasks",
     "app.domains.portfolio_events.risk_tasks",
     "app.domains.portfolio_events.protective_tasks",
+    "app.domains.portfolio_events.native_threat_tasks",
     "app.domains.portfolio_trades.tasks",
 )
 
@@ -377,6 +378,11 @@ if settings.protective_mail_enabled and not recovery_mode():
     celery.conf.beat_schedule["protective-initial-mail-outbox"] = {
         "task": "app.domains.portfolio_events.protective_tasks.mail",
         "schedule": 15.0, "options": {"queue": "email", "expires": 12},
+    }
+if settings.native_threat_enabled and not recovery_mode():
+    celery.conf.beat_schedule["native-chatgpt-threat-request-relay"] = {
+        "task": "app.domains.portfolio_events.native_threat_tasks.dispatch",
+        "schedule": 20.0, "options": {"queue": "email", "expires": 18},
     }
 
 # Apply last so no default route/scheduler overwrites recovery isolation.

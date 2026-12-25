@@ -510,7 +510,8 @@ async def prepare_saved_swing(sequence: int, db: AsyncSession = Depends(get_asyn
 
 
 @router.post("/{portfolio}/revisions")
-async def publish(portfolio:Portfolio, body:Publication, db:AsyncSession=Depends(get_async_db), user:User=Depends(get_current_user)):
+async def publish(portfolio:Portfolio, body:Publication, db:AsyncSession=Depends(get_async_db),
+                  user:User=Depends(get_current_user), background: BackgroundTasks = None):
     w=await workflow(db,user.id,portfolio,body.sequence)
     previous=await storage.by_key(db, "revision", body.request_key, workflow_id=w.id)
     if previous:
@@ -558,7 +559,16 @@ async def publish(portfolio:Portfolio, body:Publication, db:AsyncSession=Depends
         await initialize(db, user.id, w, m)
     record=await storage.append(db, w.id, "revision", body.request_key, {"digest": digest(m), "manifest": m})
     out={"id":record.id,"manifest":m,"digest":record.digest}
+    threat_request = None
+    if body.workflow_screen_batch or body.include_run_parameters:
+        from app.domains.portfolio_events.native_threat import enqueue_stage
+
+        threat_request = await enqueue_stage(db, w, record)
     await db.commit()
+    if threat_request and background is not None:
+        from app.domains.portfolio_events.native_threat_tasks import nudge
+
+        background.add_task(nudge)
     if (portfolio == "india" or shared_us("rebalance")) and m["stocks"]:
         from .tasks import warm_rebalance_sources
         from app.core.recovery import recovery_mode
