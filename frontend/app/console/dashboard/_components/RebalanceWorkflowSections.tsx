@@ -13,6 +13,8 @@ import { InvestorProfile, StrategyRiskHorizonDisclosure } from "@/components/sco
 import { StrategyRiskHorizon } from "@/components/scorecards/StrategyRiskHorizon";
 import { SavedBasketScore } from "@/components/scorecards/SavedBasketScore";
 import { BasketScorecardToggle, basketScorecardCells, basketScorecardColumns, basketScorecardHeaders } from "@/components/scorecards/BasketScorecardColumns";
+import { technicalProtectionColumnIds, useTechnicalProtectionColumns } from "@/components/scorecards/TechnicalProtectionColumns";
+import type { ProtectionPin } from "@/lib/technicalProtection";
 import { basketSourceRunIds, bindIndependentBasket, includeFinalListings, indiaBasketSourceNotice, routeIndiaFinal, usableIndiaBasketScore, type BasketScorecard } from "@/lib/scorecardBasket";
 import { additionalBoardCards, boardApi, boardChanged, boardEvent, boardWeights, cardLabel, isCsvScorecard, notifyWeightRefresh, type Board, type BoardRunChoices } from "@/lib/scorecardBoard";
 import { useScorecardBoard } from "@/components/scorecards/useScorecardBoard";
@@ -952,6 +954,7 @@ type BasketScoreRevision = {
   scorecards?: BasketScorecard[];
   threats?: CardFinal["threats"];
   finalRows?: Map<string, FinalRow>;
+  protectionPin?: ProtectionPin;
   inputRevision?: number;
   formula: ScoreMatrixFormulaConfig | null;
   differences: string[];
@@ -3515,6 +3518,10 @@ function ScopedZerodhaBasketPreviewDialog({
     detailsData.portfolioSnapshot, mappedBuyHoldings, buyCandidates, Array.from(scoreRevision?.finalRows?.values() ?? [])) : mappedBuyHoldings;
   const buyHistory = useBasketBuyHistory(open && !savedSwingRun && widthOwner != null, tradingViewMarket,
     Array.from(buyHoldings.values(), holding => holding.listing), buyHistorySnapshot?.captured_at);
+  const protection = useTechnicalProtectionColumns({
+    enabled: open && !savedSwingRun, market: exitMarket, pin: scoreRevision?.protectionPin ?? null,
+    surface: "basket", exitState: exitCoverage, tableBodyId: buyHistory.bodyId,
+  });
   const buyCoverage = !buyHistory.loading && !buyHistory.error && (buyHoldings.size || (tradingViewMarket === "us" && buyHistorySnapshot))
     ? basketBrokerBuyCoverage(buyHoldings, buyHistory.rows, buyHistorySnapshot, tradingViewMarket) : null;
   const stockHistory = (symbol: string, exchange: string) => {
@@ -3919,7 +3926,7 @@ function ScopedZerodhaBasketPreviewDialog({
 
   return (
     <>
-    <div inert={churnSettingsOpen || scoreRow || displayCalculations.popupOpen || unitsDetailOrder || columnMenu || renameColumn || marketNoticeOpen || usOrderReview || swingParametersOpen ? true : undefined} className="basket-review-backdrop" onClick={onClose}>
+    <div inert={churnSettingsOpen || scoreRow || displayCalculations.popupOpen || protection.popupOpen || unitsDetailOrder || columnMenu || renameColumn || marketNoticeOpen || usOrderReview || swingParametersOpen ? true : undefined} className="basket-review-backdrop" onClick={onClose}>
       <div {...reviewDialog} role="dialog" aria-modal="true" aria-label={basketTitle} className={cn("basket-review-panel", v2 && "basket-v2")} data-basket-presentation={v2 ? "v2" : "v1"} data-basket-v2-tab={v2 ? basketV2Tab : undefined} data-basket-v2-compact={v2 && basketV2Compact && !buyHistory.shown && !scorecardsExpanded && !churn.expanded ? "true" : undefined} onClick={(event) => event.stopPropagation()}>
         <BasketResizeHandles panelRef={reviewDialog.ref} owner={widthOwner} />
         <div className="basket-review-layout">
@@ -4190,14 +4197,15 @@ function ScopedZerodhaBasketPreviewDialog({
               {v2 && basketV2Tab === "blocked" && <p className="mb-2 text-xs text-slate-600">Review existing non-selectable and review-only rows. All selected orders remain selected; return to Orders to inspect or change the full selection.
                 {!sectionGroups.some(group => group.review.length || group.orders.some(order => !selectableIds.includes(order.id))) && <span className="block font-semibold">No blocked or review-only rows in this display.</span>}</p>}
               <div data-basket-v2-section="orders blocked" className="basket-preview-scroll mb-5 w-max min-w-full rounded-2xl border border-slate-200">
-                  <BasketColumnTable presentationColumns={v2 && basketV2Compact && !buyHistory.shown && !scorecardsExpanded && !churn.expanded ? basketV2CompactColumns : undefined} hidden={hiddenColumns} order={columnPreferences?.order} names={displayCalculations.parameters ? { "Historical Weighted Score": `${displayCalculations.parameters.days}-day mean of Workflow final score`, ...columnNames } : columnNames} onOpen={labels => { if (v2) setBasketV2Compact(false); setColumnMenu(labels); }} onRequestRename={setRenameColumn}
+                  <BasketColumnTable presentationColumns={v2 && basketV2Compact && !buyHistory.shown && !scorecardsExpanded && !churn.expanded ? [...basketV2CompactColumns, ...technicalProtectionColumnIds] : undefined} hidden={hiddenColumns} order={columnPreferences?.order} names={displayCalculations.parameters ? { "Historical Weighted Score": `${displayCalculations.parameters.days}-day mean of Workflow final score`, ...columnNames } : columnNames} onOpen={labels => { if (v2) setBasketV2Compact(false); setColumnMenu(labels); }} onRequestRename={setRenameColumn}
                     attached={savedSwingRun ? [{before: "Screener", labels: ["Risk Exit Status"], independent: true}, basketScorecardColumns(shownScorecards)] : [
-                      {before: "Screener", labels: ["Risk Exit Status"], independent: true},
+                      {before: "Screener", labels: ["Risk Exit Status", ...protection.columns.map(column => column.id)], independent: true},
                       buyHistoryColumns(buyHistory.shown), basketScorecardColumns(shownScorecards),
                       { before: "Current Weight", labels: ["Entry"] },
                       ...(churnEnabled ? [churnColumns(churn.expanded)] : []),
                     ]}>
                   <SortableDataTable aria-label="Order Basket" className="min-w-[92rem] w-full border-separate border-spacing-0 text-sm"
+                    groupedSortColumns={technicalProtectionColumnIds}
                     headerLeadingControls={scoreRevision?.scorecards?.length ? {Score: <BasketScorecardToggle
                       expanded={scorecardsExpanded} bodyId={buyHistory.bodyId} onToggle={() => setScorecardsExpanded(expanded => !expanded)} />} : undefined}>
                     <thead className="bg-slate-50">
@@ -4207,6 +4215,7 @@ function ScopedZerodhaBasketPreviewDialog({
                         </th>
                         <th className="px-4 py-3 font-semibold">Stock</th>
                         <th className="px-4 py-3 font-semibold">Risk Exit Status</th>
+                        {protection.headers}
                         {!savedSwingRun && buyHistoryHeaders(buyHistory.shown, buyHistory.bodyId, () => buyHistory.setShown(!buyHistory.shown))}
                         <th className="px-4 py-3 font-semibold">Screener</th>
                         <th className="px-4 py-3 font-semibold">Score</th>
@@ -4308,6 +4317,7 @@ function ScopedZerodhaBasketPreviewDialog({
                                   {usPriceNote && <small className="block font-normal text-amber-800">{usPriceNote}</small>}
                                 </td>
                                 <td className="px-4 py-3"><ExitRiskCell state={exitCoverage} market={exitMarket} listing={stockIdentity(order.symbol, order.exchange)} identity={usBasket ? savedRow?.identity : savedRow?.isin} /></td>
+                                {protection.tableCells(savedRow ?? { listing: stockIdentity(order.symbol, order.exchange) })}
                                 {!swingRow && historyCells(history)}
                                 {screenerCell(labels, stockIdentity(order.symbol, order.exchange))}
                                 <td className="whitespace-nowrap px-4 py-3 font-semibold text-slate-800" data-sort-value={(savedRow ? savedRow.final : getZerodhaBasketScore(order)) ?? undefined}>
@@ -4437,6 +4447,7 @@ function ScopedZerodhaBasketPreviewDialog({
                                   </div>
                                 </div></td>
                                 <td className="px-4 py-3"><ExitRiskCell state={exitCoverage} market={exitMarket} listing={row.listing} identity={usBasket ? row.identity : row.isin} /></td>
+                                {protection.tableCells(row)}
                                 {!swingRow && historyCells(history)}
                                 {screenerCell(labels, row.listing)}
                                 <td className="whitespace-nowrap px-4 py-3" data-sort-value={row.final ?? undefined}>{renderSavedScore(row)}</td>
@@ -4582,6 +4593,7 @@ function ScopedZerodhaBasketPreviewDialog({
       } : undefined}
       basketState={{finalId:scoreRevision?.finalId,ready:displayCalculations.historyReady,error:displayCalculations.historyIssue}} retryBasket={displayCalculations.retry}/>}
     {displayCalculations.renderPopup(netPurchases, selectedFees)}
+    {protection.popup}
     {unitsDetailOrder ? <BasketUnitsPopup row={unitsDetailOrder} broker={basketBrokerLabel} onClose={() => setUnitsDetailId(null)} /> : null}
     {renameColumn ? <BasketColumnRename key={renameColumn} id={renameColumn} name={columnNames[renameColumn] ?? renameColumn} onSave={name => columnPreferences?.rename?.(renameColumn, name)} onClose={() => setRenameColumn(null)} /> : null}
     {columnMenu ? <BasketColumnPicker covered={Boolean(renameColumn)} labels={columnMenu} hidden={hiddenColumns} order={columnPreferences?.order} names={columnNames} onReorder={columnPreferences?.reorder} onRequestRename={setRenameColumn} onToggle={label => columnPreferences ? columnPreferences.toggle(label) : setHiddenColumns(current => current.includes(label) ? current.filter(value => value !== label) : [...current, label])} onClose={() => setColumnMenu(null)} /> : null}

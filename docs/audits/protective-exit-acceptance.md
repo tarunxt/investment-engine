@@ -37,6 +37,8 @@ Each row OPEN pending evidence. Fields to append: PR/commit, served SHA, test ID
 | T18 | Early close, special session, DST |
 | T19 | Halt/no valid trade/liquidity gap explicitly limited |
 | T20 | Duplicate/corrected tick audit |
+| T21 | Final Actionables and Basket V1/V2 reconcile every saved listing to each eligible CSV, Trend & Pullback, Tight Base and Base & Reclaim attempt on the exact run/revision. Check support, resistance and Wilder daily ATR(14) separately at 4/4, differing partial counts and 0/4. Verify the actual operands, preserved support dates, source links and explicit stale, identity, basis, duplicate and archive conflict reasons. |
+| T22 | India and US Stage 4 and both basket previews expose the same descriptive references, distinct from current active levels. Verify compact defaults, persisted expansion, numeric sorting, keyboard, touch, responsive layouts, Risk Exit visibility, and unchanged preview selections and safeguards. Record served SHA and every unresolved source gap. |
 | H01 | Critical verified news despite intact support |
 | H02 | Five sources same event deduped |
 | H03 | Unverified headline not critical |

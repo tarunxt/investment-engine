@@ -132,6 +132,7 @@ export function bindIndependentBasket(rows:DashboardActionRow[], final:BasketFin
   });
   return {rows:bound,revision:{investorProfile:final.policy?.investor_profile,finalId:final.id ?? undefined,preview:final.id == null,sequence:final.sequence,inputRevision:final.revision_id,version:final.schema,formula,weights:final.policy?.weights,capturedAt:final.updated_at ?? null,replayed:false,threats:final.threats,
     differences:[],divisors:[],originals:new Map<string,number>(),saved, finalRows:evidence,
+    protectionPin:{sequence:final.sequence,revisionId:final.revision_id,finalId:final.id ?? undefined,attempts:final.attempts},
     scorecards:basketScorecards(final, inputRows)}};
 }
 

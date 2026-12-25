@@ -99,7 +99,7 @@ export type ScorecardAttempt = {
 export type CardRef = {terminal?:boolean;id:number;card:string;run_id:number|null};
 type RunParameterReceipt = { filename: string; records?: number; data_as_of?: string; uploaded_at?: string };
 export type IdentityCoverage = {status:"complete"|"partial"|"blocked";holdings_expected:number;holdings_resolved:number;holdings_unresolved:number;unresolved_candidate_listings:number;blocker?:string};
-export type SourceDetail = {id:number;manifest:{identity_coverage?:IdentityCoverage;strategy?:RebalancePolicy["strategy"];us_og_rule_capture?:boolean;screener_inputs?:Record<string,Record<string,number[]>>;screener_runs?:Record<string,{csv?:ImportedCsvRun}>;portfolio_csv_holdings?:{snapshot_id:number;eligible:number;reference?:string;csv?:ImportedCsvRun;rows?:Record<string,ImportedCsvRow>};run_parameters?:{eligible:number;csv?:RunParameterReceipt};sequence:number;as_of:string;snapshot_id:number;snapshot_at:string;swing_job_ids:number[];verified_listings?:VerifiedListing[];stocks:StockInput[];unresolved:Record<string,unknown>[]};attempts:CardRef[]; finals:{id:number}[]};
+export type SourceDetail = {id:number;manifest:{market?:"india"|"us";identity_coverage?:IdentityCoverage;strategy?:RebalancePolicy["strategy"];us_og_rule_capture?:boolean;screener_inputs?:Record<string,Record<string,number[]>>;screener_runs?:Record<string,{csv?:ImportedCsvRun}>;portfolio_csv_holdings?:{snapshot_id:number;eligible:number;reference?:string;csv?:ImportedCsvRun;rows?:Record<string,ImportedCsvRow>};run_parameters?:{eligible:number;csv?:RunParameterReceipt};sequence:number;as_of:string;snapshot_id:number;snapshot_at:string;swing_job_ids:number[];verified_listings?:VerifiedListing[];stocks:StockInput[];unresolved:Record<string,unknown>[]};attempts:CardRef[]; finals:{id:number}[]};
 export type CardRow = RebalanceRuleProjection & {listing:string;score:number|null;coverage:string;terms?:Record<string,number|null>;
   rubric_shadow?:RebalanceShadowRow; [field:string]:unknown};
 export type TechnicalLegacyShadow = {status:string;version:string;limit:number;compared_baskets:number;grade_comparisons?:number;coverage_only_comparisons?:number;baskets:Array<{
@@ -111,6 +111,8 @@ export type TechnicalLegacyShadow = {status:string;version:string;limit:number;c
 export type SwingListingReview = {complete:number; provisional:number; unassessed:number; excluded:{listing:string;reason:string}[]};
 export type ProtectiveShadowProposal = {
   policy: string; card: string; listing: string; identity: string | null; market?: "india" | "us";
+  currency?: "INR" | "USD"; basis?: string | null; timeframe?: string; bar_count?: number; atr_method?: string; review_only?: boolean;
+  action_sources?: string[]; history_sources?: string[]; last_completed_close?: number;
   status: string; applicability: string; setup?: string; holding_status?: string; structural_status?: string; support: number | null; support_date: string | null;
   resistance: number | null; atr14: string | null; proposed_stop: null; buffer: null; reason: string;
   source_url?: string; decision_at?: string; received_at?: string; bar_revision?: string | null;
@@ -216,11 +218,11 @@ export function scorecardApi(client: Pick<typeof apiService,"get"|"post">, marke
     },
     prompt:(revision:number,card:CardKey)=>client.get<{prompt:string}>(base+"/revisions/"+revision+"/"+card+"/prompt"),
     list:()=>client.get<SourceRevision[]>(base+"/revisions",SCORECARD_READ_OPTIONS),
-    read:(id:number,card?:string,latestParameters=false)=>{
+    read:(id:number,card?:string,latestParameters=false,signal?:AbortSignal)=>{
       const query = new URLSearchParams();
       if (card) query.set("card", card);
       if (latestParameters) query.set("latest_parameters", "true");
-      return client.get<SourceDetail>(base+"/revisions/"+id+(query.size?"?"+query:""),SCORECARD_READ_OPTIONS);
+      return client.get<SourceDetail>(base+"/revisions/"+id+(query.size?"?"+query:""),{...SCORECARD_READ_OPTIONS,signal});
     },
     refreshScreeners:(id:number)=>client.post<{id:number}>(base+"/revisions/"+id+"/refresh-screeners",{}),
     publish:(data:{request_key:string;sequence:number;snapshot_id?:number;captured_at?:string;swing_job_ids:number[];workflow_swing_id?:number;workflow_screen_batch?:boolean;include_run_parameters?:boolean;verified_listings?:VerifiedListing[];strategy?:RebalancePolicy["strategy"]})=>client.post<{id:number}>(base+"/revisions",{...data,use_screeners:true},{timeoutMs:65_000}),
@@ -234,7 +236,7 @@ export function scorecardApi(client: Pick<typeof apiService,"get"|"post">, marke
       if (factor) query.set("factor", factor);
       return client.get<CsvCalculation>(base+"/attempts/"+id+"/csv-calculation?"+query, {timeoutMs:22_000, signal});
     },
-    result:(id:number,reviewSwing=false)=>client.get<CardResult>(base+"/attempts/"+id+(reviewSwing?"?review_swing=true":""),{timeoutMs:22_000}),
+    result:(id:number,reviewSwing=false,signal?:AbortSignal)=>client.get<CardResult>(base+"/attempts/"+id+(reviewSwing?"?review_swing=true":""),{timeoutMs:22_000,signal}),
     rebalanceShadow:(id:number)=>client.get<CardResult>(base+"/attempts/"+id+"/rebalance-shadow?view=compact",SCORECARD_READ_OPTIONS),
     final:(id:number)=>client.get<CardFinal>(base+"/finals/"+id,SCORECARD_READ_OPTIONS),
     finalTightBaseChart:(id:number)=>client.get<FinalTightBaseChart|null>(base+"/finals/"+id+"/tight-base-chart",SCORECARD_READ_OPTIONS),

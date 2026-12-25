@@ -7,6 +7,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
 import {chromium} from 'playwright';
+import {verifyTechnicalProtection} from './basket-technical-protection-offline.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const dir=await mkdtemp(path.join(root,'.basket-v2-offline-'));
 let browser,server;
@@ -145,4 +146,5 @@ try {
    await page.close();
  }
  console.log(JSON.stringify(evidence,null,2));
+ await verifyTechnicalProtection(browser);
 } finally {await browser?.close();if(server)await new Promise(r=>server.close(r));await rm(dir,{recursive:true,force:true});}
