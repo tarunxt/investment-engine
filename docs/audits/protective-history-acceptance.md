@@ -49,6 +49,13 @@ Pre-fix result: 102 passed, 2 failed. Corrected targeted protection/native
 integration result: 104 passed and 5 subtests passed. Require exact-head remote
 checks and the established release path before closing the fixture change.
 
+Integration checkpoint: parallel PR 1959 independently added the shared fixture
+clock while preserving verified primary citations. Its changes are retained;
+this follow-up adds the explicit before/after-expiry assertions and acceptance
+record. The combined source based on `637ae3617d1f62ba13c83c5d07091d99195722ad`
+passes 108 tests and 5 subtests. Do not replace the citation regressions or count
+the same clock correction as a separate production fix.
+
 ## Remaining independent gates
 
 Current US run 188 is interrupted and has no accepted Stage 3 input. Do not
