@@ -34,6 +34,8 @@ Start the recovery worker with a fresh Celery registry and verify the loader reg
 
 Use a delayed claim to verify tile timing. Compare queue age while queued with elapsed processing from the actual claim through verified publication. Count zero assessed holdings only from a valid publication. A verified scheduler identity can accompany a published failure even when the task supplied no stock rows.
 
+In both authenticated Exit Scans views, confirm the publication time, the actual holdings slot when applicable, and the next three-hour scan agree with the owned backend receipt and schedule. Verify absent schedule data leaves the next scan time unavailable. Preserve the distinction between historical notices and the sources attached to the native assessment.
+
 ### Cloud task authorization
 
 `NATIVE_THREAT_GITHUB_RECEIPTS_ENABLED` selects the repository-attested worker used by the connected ChatGPT Gmail and GitHub workflow. This is separate from the static relay credential. The task starts with the exact private Gmail message, then proves its access through the existing account-authorized GitHub receipt pattern. The branch `native-threat-relay-receipts` contains only a one-way path hash and a SHA-256 digest. The request ID, portfolio data, model output, lease and worker credential stay out of GitHub. A credential is valid only for the exact current wake attempt of one dispatched request owned by the configured account.
