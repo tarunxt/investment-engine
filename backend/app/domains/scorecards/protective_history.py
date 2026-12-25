@@ -37,8 +37,11 @@ async def read_history(db, market, identities, cutoff, known_at, *, schedules=No
         splits = india_tight_base_identity.split_transitions(exact, schedule) if market == "india" else {}
         archive = (await india_tight_base_identity.read_bars(db, exact, schedule, observed, splits)
                    if market == "india" else await market_archive.read_bars(db, market, exact, schedule, archive_known))
-        captures = (await market_archive.read_us_coherent_captures(db, exact, schedule, archive_known)
-                    if market == "us" else {})
+        if market == "us":
+            from .protective_history_us import read_captures
+            captures = await read_captures(db, exact, schedule, archive_known)
+        else:
+            captures = {}
         windows = {}
         for listing in exact:
             choices = (captures.get(listing) or [{}]) if market == "us" else [archive.get(listing, {})]

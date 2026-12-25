@@ -130,6 +130,19 @@ async def test_us_new_short_refresh_does_not_fracture_complete_adjusted_capture(
 
 
 @pytest.mark.asyncio
+async def test_us_broad_stale_captures_cannot_crowd_out_valid_recent_suffix(db):
+    for offset in (5,4,3,2,1):
+        await seed(db,"NASDAQ:TEST",US_ID,values=bars("NASDAQ:TEST",US_ID,
+            days=list(SCHEDULE)[:-1],received=CUTOFF-timedelta(hours=offset)))
+    latest=CUTOFF-timedelta(minutes=5)
+    await seed(db,"NASDAQ:TEST",US_ID,values=bars("NASDAQ:TEST",US_ID,
+        days=list(SCHEDULE)[-65:],received=latest))
+    observations,_=await read(db,"NASDAQ:TEST",US_ID)
+    assert len(observations["NASDAQ:TEST"]["bars"]) == 65
+    assert observations["NASDAQ:TEST"]["received_at"] == latest.isoformat()
+
+
+@pytest.mark.asyncio
 async def test_us_conflicting_duplicate_same_capture_is_rejected(db):
     await seed(db, "NASDAQ:TEST", US_ID)
     day = list(SCHEDULE)[-25]
