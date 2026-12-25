@@ -9,6 +9,9 @@ import {build} from 'esbuild';
 import {chromium} from 'playwright';
 import {verifyTechnicalProtection} from './basket-technical-protection-offline.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
+const mobileLayout=process.argv.includes('--mobile-layout');
+const widths=mobileLayout?[320,360,375,390,393,414,430,667,767,768,820,844,932,1280,1440,1920]:[1440,820,390];
+const heightFor=width=>mobileLayout?({667:375,844:390,932:430}[width]??844):900;
 const dir=await mkdtemp(path.join(root,'.basket-v2-offline-'));
 let browser,server;
 try {
@@ -49,9 +52,10 @@ try {
  const headerEnd=stylesheet.indexOf('/* Shared by the India and US workflow basket reviews. */');
  assert.ok(headerStart>=0&&headerEnd>headerStart,'Load the actual shared sticky-header CSS');
  const headerCss=stylesheet.slice(headerStart,headerEnd);
+ const phoneCss=mobileLayout?await readFile(path.join(root,'app/mobile-console.css'),'utf8'):'';
  const css=stylesheet.split('/* Parallel Basket presentation.')[1];
  assert.ok(css);
- server=createServer((req,res)=>{if(req.url==='/bundle.js'){res.setHeader('Content-Type','application/javascript');return res.end(js);}res.setHeader('Content-Type','text/html');res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>:root{color-scheme:light dark;--card:light-dark(white,#18202b);--card-foreground:light-dark(#172132,#eee);--muted-foreground:light-dark(#45546a,#bfcbd9);--border:light-dark(#ddd,#485263);--background:light-dark(#fff,#151a21)}*{box-sizing:border-box}body{font:14px sans-serif;margin:12px}button,input{font:inherit}td,th{padding:6px} [hidden]{display:none!important} .dark{color-scheme:dark;--dark-surface-subtle:#242b38} .basket-preview-scroll{height:200px;overflow:auto;border:1px solid #ddd} ${headerCss} /* Parallel Basket presentation.${css}</style><div id="root"></div><script src="/bundle.js"></script>`);});
+ server=createServer((req,res)=>{if(req.url==='/bundle.js'){res.setHeader('Content-Type','application/javascript');return res.end(js);}res.setHeader('Content-Type','text/html');res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>:root{color-scheme:light dark;--card:light-dark(white,#18202b);--card-foreground:light-dark(#172132,#eee);--muted-foreground:light-dark(#45546a,#bfcbd9);--border:light-dark(#ddd,#485263);--background:light-dark(#fff,#151a21)}*{box-sizing:border-box}body{font:14px sans-serif;margin:12px}button,input{font:inherit}td,th{padding:6px} [hidden]{display:none!important} .dark{color-scheme:dark;--dark-surface-subtle:#242b38} .basket-preview-scroll{height:200px;overflow:auto;border:1px solid #ddd} ${headerCss} /* Parallel Basket presentation.${css} ${phoneCss}</style><div id="root"></div><script src="/bundle.js"></script>`);});
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const origin='http://127.0.0.1:'+server.address().port;
  browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE}:{})});
  // A scrolling body may geometrically pass beneath a sticky header, but no
@@ -117,16 +121,17 @@ try {
      // Cover both V2 projections at desktop and narrow widths, in both themes.
      for(const theme of ['light','dark']){
        await page.emulateMedia({colorScheme:theme});
-       for(const width of [1440,820,390]){await page.setViewportSize({width,height:900});await assertStickyHeaders(page,theme);}
+       for(const width of widths){await page.setViewportSize({width,height:heightFor(width)});await assertStickyHeaders(page,theme);}
      }
      await page.getByRole('button',{name:'Compact',exact:true}).click({timeout:5000});
      for(const theme of ['light','dark']) {
        await page.emulateMedia({colorScheme:theme});
-       for(const width of [1440,820,390]) {
-        await page.setViewportSize({width,height:900});
+       for(const width of widths) {
+        await page.setViewportSize({width,height:heightFor(width)});
         await assertStickyHeaders(page,theme);
         const cards=await page.locator('.basket-v2-cards').evaluate(el=>({count:getComputedStyle(el).gridTemplateColumns.split(' ').length,scroll:el.scrollWidth,width:el.clientWidth}));
         assert.equal(cards.count,width>1050?4:width>560?2:1);assert.ok(cards.scroll<=cards.width+1);
+        if(mobileLayout) assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1),'no page overflow');
         if(selected&&process.env.BASKET_SCREENSHOT_DIR) {
           await mkdir(process.env.BASKET_SCREENSHOT_DIR,{recursive:true});
           await page.screenshot({path:path.join(process.env.BASKET_SCREENSHOT_DIR,currency+'-'+theme+'-'+width+'.png'),fullPage:true});
@@ -142,7 +147,7 @@ try {
    await page.getByRole('button',{name:'Switch view'}).click({timeout:5000});
    assert.deepEqual(await page.locator('[data-card="recommended"] dd').allTextContents(),['Calculating…','Calculating…']);
    assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
-   evidence.push({currency,zeroAndNonzeroSelection:true,threeNativeAggregatesExact:true,unavailableTarget:true,pending:true,columnProjection:true,mandatoryRiskColumn:true,blockedDisplayFilter:true,stickyHeaderOpaqueAndPinned:true,widths:[1440,820,390],themes:['light','dark'],externalRequests:0,fixturePreviewCalls:0});
+   evidence.push({currency,zeroAndNonzeroSelection:true,threeNativeAggregatesExact:true,unavailableTarget:true,pending:true,columnProjection:true,mandatoryRiskColumn:true,blockedDisplayFilter:true,stickyHeaderOpaqueAndPinned:true,widths,themes:['light','dark'],externalRequests:0,fixturePreviewCalls:0});
    await page.close();
  }
  console.log(JSON.stringify(evidence,null,2));
