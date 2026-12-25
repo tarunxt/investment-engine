@@ -125,6 +125,8 @@ async def publish_us_with_screeners(db, owner, workflow, body):
         record_id, data = us_capture
         if data["status"] in ("queued", "running"):
             raise HTTPException(409, "Stage 2 is waiting for verified US closing prices.")
+        if data.get("unavailable_venues") or data.get("directory_provenance", {}).get("status") == "failed":
+            raise HTTPException(409, data.get("error") or "US listing universe has unverified exchange coverage.")
         captures = (data.get("report") or {}).get("scans", {})
         for source in batch:
             if source not in CSV_SCAN_NAMES or source == CSV_SCREENER and not og_capture:
@@ -138,6 +140,8 @@ async def publish_us_with_screeners(db, owner, workflow, body):
             refs[ref] = {"jobs": [], "source": captured["csv"]["source"], "csv": captured["csv"], "native_capture": True,
                          "query": captured["query"], "coverage": captured["missing_counts"],
                          "universe_size": captured["universe_size"], "total": captured["total"]}
+            if directory := data.get("directory_provenance"):
+                refs[ref]["directory_provenance"] = directory
             if recovery := data.get("recovery"):
                 refs[ref]["price_coverage"] = {key: recovery[key] for key in ("attempt", "pending", "latest_close_missing")}
             if policy := captured.get("tight_base_policy"):

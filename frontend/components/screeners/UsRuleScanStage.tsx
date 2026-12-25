@@ -5,7 +5,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { WorkflowStageTabs, StageEvidence, StageRun } from "@/components/shared/WorkflowStageNavigation";
 import { StageCsvExport } from "@/components/shared/StageCsvExport";
 import { readStageSection } from "@/lib/workflowStageNavigation";
-import { csvScreenerId, playbookScans, screenerApi, screenerHref, usRuleCaptureHref, usRuleCaptureRefreshPath, type CandidateSelection, type PriceHistoryCheck, type ScreenerInScan, type UsRuleCaptureRefresh } from "@/lib/screenerLibrary";
+import { csvScreenerId, playbookScans, screenerApi, screenerHref, usRuleCaptureHref, usRuleCaptureRefreshPath, type CandidateSelection, type DirectoryProvenance, type PriceHistoryCheck, type ScreenerInScan, type UsRuleCaptureRefresh } from "@/lib/screenerLibrary";
 import { PortfolioCsvTable } from "./PortfolioCsvTable";
 import { ChartFitPanel, chartFitScan } from "./ChartFitPanel";
 import { CaptureSourceDisclosure } from "./CaptureSourceDisclosure";
@@ -29,11 +29,33 @@ type Capture = PortfolioCsvDataset & {
   history_ineligible_listings?: number | null;
   listing_coverage?: ListingCoverage[] | null;
   price_history_checks?: PriceHistoryCheck[];
+  directory_provenance?: DirectoryProvenance;
   selection?: CandidateSelection;
   started_at?: string;
   finished_at: string;
   history: { id: number; market_as_of: string; count: number; status: string }[];
 };
+
+type FailedCapture = {
+  id: number; failure: true; error?: string; market_as_of?: string; started_at?: string; finished_at?: string;
+  directory_provenance?: DirectoryProvenance | null;
+};
+
+function DirectoryEvidence({ directory }: { directory: DirectoryProvenance }) {
+  return <StageEvidence title="Listing directory" rows={[
+    ["Recovery status", directory.status === "last-known-good" ? "Verified last-known-good" : directory.status],
+    ["Directory observed", directory.observed_at ? csvDate(directory.observed_at, "America/New_York") : undefined],
+    ["Verified roster", directory.roster_size],
+    ["Snapshot SHA-256", directory.sha256],
+    ...Object.entries(directory.coverage ?? {}).map(([venue, counts]) =>
+      [venue, `${counts.nasdaq_rows} Nasdaq rows · ${counts.sec_identities} SEC identities · ${counts.eligible_exact_matches} eligible exact matches`] as [string, string]),
+    ...Object.entries(directory.sources ?? {}).map(([source, attempts]) =>
+      [source, attempts.map(attempt => `#${attempt.attempt} ${attempt.status}${attempt.duration_ms == null ? "" : ` (${attempt.duration_ms} ms)`}`).join(" · ")] as [string, string]),
+    ["Validation error", directory.validation_error],
+    ["Cache diagnostic", directory.cache_error],
+    ["Live retrieval", directory.live_skip],
+  ]}/>;
+}
 
 type ListingCoverage = {
   listing: string;
@@ -129,7 +151,10 @@ function ListingCoverageTable({ items }: { items: ListingCoverage[] }) {
 export function UsRuleScanStage({ client, scan, record, view, assignment }: {
   client: CsvClient; scan: ScreenerInScan; record?: number; view?: string; assignment: ReactNode;
 }) {
-  const [capture, setCapture] = useState<Capture | null>();
+  const [result, setCapture] = useState<Capture | FailedCapture | null>();
+  const failure = result && "failure" in result ? result : undefined;
+  const capture = result && "failure" in result ? undefined : result;
+  const directory = failure?.directory_provenance ?? capture?.directory_provenance;
   const [error, setError] = useState("");
   const [queryOpen, setQueryOpen] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -159,7 +184,7 @@ export function UsRuleScanStage({ client, scan, record, view, assignment }: {
   }, [client, tab, refreshing]);
   useEffect(() => {
     let active = true;
-    client.get<Capture | null>(screenerApi("us") + "/capture/" + scan + (record ? "?record=" + record : ""))
+    client.get<Capture | FailedCapture | null>(screenerApi("us") + "/capture/" + scan + (record ? "?record=" + record : ""))
       .then(result => { if (active) { setCapture(result); setError(""); } })
       .catch(reason => { if (active) setError(String(reason)); });
     return () => { active = false; };
@@ -185,8 +210,12 @@ export function UsRuleScanStage({ client, scan, record, view, assignment }: {
     </section>
     <WorkflowStageTabs navigation={navigation} current={tab}/>
     {error && <p role="alert" className="text-sm text-rose-800">{error} <button className="underline" onClick={() => setRetry(value => value + 1)}>Retry</button></p>}
-    {capture === undefined && !error && <p role="status">Loading screener results…</p>}
-    {capture === null && <p>No saved US capture for this scan. Select the scan on the OG Strategy board and run it.</p>}
+    {result === undefined && !error && <p role="status">Loading screener results…</p>}
+    {result === null && <p>No saved US capture for this scan. Select the scan on the OG Strategy board and run it.</p>}
+    {failure && <p role="alert" className="text-sm text-rose-800">
+      Capture #{failure.id} failed · {failure.error || "Source unavailable"}. No verified scan result.
+    </p>}
+    {directory && <DirectoryEvidence directory={directory}/>}
     {capture?.error && <p className="text-sm text-amber-900">{capture.error}</p>}
     {!!selection?.shortfall && <p role="status" className="text-sm text-amber-900">
       {capture?.records} of {selection.target} candidates qualified. This scan is short by {selection.shortfall}.
