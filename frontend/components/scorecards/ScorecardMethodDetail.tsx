@@ -135,6 +135,12 @@ export function ScorecardMethodDetail({ method, definition, market, account, cli
             {saved.error && <p role="alert">{saved.error}</p>}
             {listingReview}
             {saved.technical_protection && <ProtectiveShadow rows={saved.technical_protection.rows}/>}
+            {saved.protective_history_research && <section aria-label="Recovered protection research" className="space-y-2">
+              <p className="text-sm font-semibold">Recovered protection research · receipt #{saved.protective_history_research.receipt_id}</p>
+              <p className="text-xs text-slate-600">Input revision #{saved.protective_history_research.input_revision} · original cutoff {formatScorecardTime(saved.protective_history_research.input_cutoff)} · researched {formatScorecardTime(saved.protective_history_research.observed_at)}. Original scores and technical protection above are preserved.</p>
+              <p className="text-xs text-slate-600">{saved.protective_history_research.coverage.held} holdings · {saved.protective_history_research.coverage.contenders} contenders. {Object.entries(saved.protective_history_research.coverage.statuses).map(([status,count])=>`${count} ${status}`).join(" · ")}</p>
+              <ProtectiveShadow rows={saved.protective_history_research.rows}/>
+            </section>}
             {method.id !== "bottom" && <StageCsvExport name={method.id + "-" + saved.id}
               rows={saved.rows.map(row => ({ Listing: row.listing, "Score /100": row.score, Coverage: row.coverage,
                 ...row.output as Record<string, unknown> | undefined }))}/>}

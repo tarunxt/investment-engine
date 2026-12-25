@@ -22,6 +22,8 @@ export function ProtectiveShadow({rows, compact = false}: {rows: ProtectiveShado
             <p className="text-amber-800">{row.research.blocker}</p>
           </div>}
           <p>Input cutoff {row.input_cutoff ?? "Unavailable"} · Completed bar {row.decision_at ?? "Unavailable"} · Received {row.received_at ?? "Unavailable"}</p>
+          {row.observation_cutoff && <p>Research observation boundary {row.observation_cutoff}</p>}
+          {row.history_diagnostic && <p>Archive {row.history_diagnostic.raw_count ?? 0} bars · contiguous {row.history_diagnostic.contiguous_count ?? 0} · accepted {row.history_diagnostic.accepted_count ?? 0}. {row.history_diagnostic.reason} {row.history_diagnostic.missing_sessions?.length ? `Missing sessions: ${row.history_diagnostic.missing_sessions.join(", ")}` : ""}</p>}
           <p className="break-all">Archive revision {row.bar_revision ?? "Unavailable"}</p>
           {row.source_url?.startsWith("https://") && <a href={row.source_url} target="_blank" rel="noreferrer" className="underline">Source</a>}
         </details></td>

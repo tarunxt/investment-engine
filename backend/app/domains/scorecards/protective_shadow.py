@@ -6,25 +6,24 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.domains.portfolio_events.protective_setups import CARDS, VERSION, candidates, missing
 from . import market_archive
-from .og_advice_sources import archived_windows, manifest_identity
+from .og_advice_sources import manifest_identity
+from .protective_history import read_history
 
 log = logging.getLogger(__name__)
 
 
-async def freeze_shadow(db, manifest):
+async def freeze_shadow(db, manifest, *, known_at=None, us_witnesses=()):
     market = manifest["market"]
     cutoff = market_archive.timestamp(manifest.get("as_of"))
     stocks = manifest.get("stocks", [])
     identities = {stock["listing"]: manifest_identity(stock, market) for stock in stocks}
-    evidence, blocker = {}, None
+    evidence, diagnostics, blocker = {}, {}, None
     if cutoff:
         try:
             async with db.begin_nested():
                 async with asyncio.timeout(5):
-                    evidence = await archived_windows(
-                        db, market, identities, cutoff, cutoff, gaps={}, required_sessions=60,
-                        decision_window=True,
-                    )
+                    evidence, diagnostics = await read_history(db, market, identities, cutoff, known_at or cutoff,
+                                                               us_witnesses=us_witnesses)
         except (SQLAlchemyError, TimeoutError, OSError, ValueError, TypeError, KeyError):
             log.warning("Shadow protection archive read unavailable for run %s",
                         manifest.get("sequence"), exc_info=True)
@@ -41,6 +40,9 @@ async def freeze_shadow(db, manifest):
         else:
             try:
                 proposals = candidates(market, listing, identity, observation, cutoff=cutoff)
+                if not observation and diagnostics.get(listing, {}).get("reason"):
+                    for proposal in proposals.values():
+                        proposal["reason"] = diagnostics[listing]["reason"]
             except (ValueError, TypeError, KeyError, ArithmeticError):
                 log.warning("Shadow protection calculation unavailable for %s", listing, exc_info=True)
                 proposals = {card: missing(card, listing, identity, "Structural evidence failed validation") for card in CARDS}
@@ -49,6 +51,8 @@ async def freeze_shadow(db, manifest):
             proposal["market"] = market
             proposal["currency"] = "INR" if market == "india" else "USD"
             proposal["input_cutoff"] = cutoff.isoformat() if cutoff else None
+            proposal["history_diagnostic"] = diagnostics.get(listing)
+            proposal["observation_cutoff"] = market_archive.timestamp(known_at or cutoff).isoformat() if cutoff else None
             proposal["bar_revision"] = market_archive.version(observation["bars"]) if observation and observation.get("bars") else None
         rows.append({**stock, "protective_setup_proposals": {
             "policy": VERSION, "review_only": True, "status": "Evidence Pending",
