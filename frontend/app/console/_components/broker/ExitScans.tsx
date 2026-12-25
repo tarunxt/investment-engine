@@ -1,11 +1,11 @@
 "use client";
 
-import { useContext, useEffect, useState } from "react";
+import { Suspense, useContext, useEffect, useState } from "react";
 import { AuthContext } from "@/hooks/useAuth";
 import { URLs } from "@/lib/urls";
 import { apiService } from "@/services/api";
 import { ProtectiveShadow } from "@/components/scorecards/ProtectiveShadow";
-import type { NativeThreatReceipt } from "@/components/shared/NativeThreatStage";
+import { NativeThreatRun, type NativeThreatReceipt } from "@/components/shared/NativeThreatStage";
 import type { ProtectiveShadowProposal } from "@/lib/independentScorecards";
 
 export type ExitMarket = "india" | "us";
@@ -207,6 +207,7 @@ export function ExitScans({market}: {market: ExitMarket}) {
   return <div id="exit-scans" className="space-y-4 scroll-mt-16">
     <header><h2 className="text-xl font-bold">Exit Scans</h2>
       <p className="text-sm text-slate-700">Independent risk coverage · manual review only. No broker order is authorized here.</p></header>
+    <Suspense fallback={null}><NativeThreatRun market={market} /></Suspense>
     {!state && <p role="status">Loading latest saved holdings and risk evidence…</p>}
     {state?.error && <p role="alert" className="rounded-lg border border-red-300 p-3 text-red-800">Risk coverage could not be loaded. {state.failure} Do not treat this as no risk. <button type="button" className="ml-2 underline font-medium" onClick={()=>setRefresh(value=>value+1)}>Retry coverage</button></p>}
     {data && <>

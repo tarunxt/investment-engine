@@ -13,12 +13,12 @@ from . import native_threat as relay
 from .native_threat_model import NativeThreatRequest as Request
 
 log = logging.getLogger(__name__)
-LABELS = {"queued": "Request queued", "running": "Running (ChatGPT)", "completed": "Completed",
+LABELS = {"queued": "Queued", "running": "Running", "awaiting_publication": "Awaiting Publication", "completed": "Completed",
           "partial": "Partial", "unverified": "Unverified", "failed": "Failed",
           "superseded": "Superseded", "blocked": "Blocked"}
 
 
-async def stage3_status(db, owner, market, sequence):
+async def stage3_status(db, owner, market, sequence, *, include_rows=False, request_id=None):
     if problem := relay.admission(owner):
         return {"status": "blocked", "detail": problem, "sequence": sequence}
     portfolio = "india" if market == "india" else "indmoney_us"
@@ -28,19 +28,24 @@ async def stage3_status(db, owner, market, sequence):
         return {"status": "waiting", "detail": "Awaiting verified Stage 2.", "sequence": sequence}
     try:
         async with db.begin_nested():
-            request = await db.scalar(select(Request).where(Request.user_id == owner, Request.market == market,
-                Request.workflow_id == parent.id).order_by(Request.revision_id.desc()).limit(1))
+            query = select(Request).where(Request.user_id == owner, Request.market == market, Request.workflow_id == parent.id)
+            if request_id:
+                query = query.where(Request.id == str(request_id))
+            request = await db.scalar(query.order_by(Request.revision_id.desc()).limit(1))
             if request:
                 now = datetime.now(UTC)
+                receipt = relay.receipt(request, now)
                 if parent.status == "cancelled" and not request.published_at:
-                    return {**relay.receipt(request, now), "status": "superseded", "detail": "The workflow was cancelled."}
-                return relay.receipt(request, now)
+                    return {**receipt, "status": "superseded", "detail": "The workflow was cancelled."}
+                if include_rows and request.published_at:
+                    receipt["rows"] = (request.result or {}).get("rows", [])
+                return receipt
             has_revision = await db.scalar(select(storage.Stage.id).where(storage.Stage.workflow_id == parent.id,
                 storage.of_kind("revision")).limit(1))
     except SQLAlchemyError:
         log.exception("Native Threat Analysis status unavailable for workflow %s", parent.id)
         return {"status": "failed", "detail": "The native request ledger is unavailable.", "sequence": sequence}
-    if has_revision:
+    if has_revision or request_id:
         return {"status": "unverified", "detail": "No native request receipt exists for this saved workflow.", "sequence": sequence}
     return {"status": "waiting", "detail": "Awaiting verified Stage 2.", "sequence": sequence}
 
@@ -81,10 +86,11 @@ async def add_native_assessment(db, owner, market, snapshot, projection):
                             "next_scheduled_run": next_check.isoformat(), "receipt": current_receipt}
     rows = (previous.result or {}).get("rows", []) if previous else []
     assessments = {(row["listing"], row["identity"]): row for row in rows if row.get("held") and row.get("identity")}
+    current_holdings = {(row["listing"], row["identity"]) for row in projection["rows"] if row["identity"]}
     alerts = {}
     for request in recent:
         for row in (request.result or {}).get("rows", []):
-            if event := row.get("alert"):
+            if (row["listing"], row["identity"]) in current_holdings and (event := row.get("alert")):
                 alerts.setdefault(event["id"], {**event, "market": market, "listing": row["listing"],
                     "identity": row["identity"], "recorded_at": request.published_at, "request_id": request.id})
     projection["native_threat_alerts"] = list(alerts.values())

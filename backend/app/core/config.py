@@ -70,6 +70,7 @@ class Settings(BaseSettings):
     native_threat_enabled: bool = False
     native_threat_owner_id: int | None = None
     native_threat_relay_secret: SecretStr | None = Field(default=None, repr=False, exclude=True)
+    native_threat_scheduler_identity: str | None = None
 
     # API Keys
     openai_api_key: Optional[str] = None

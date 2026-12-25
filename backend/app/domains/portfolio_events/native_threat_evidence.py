@@ -49,11 +49,14 @@ class Assessment(RelayModel):
     sources: list[Source] = Field(max_length=5)
 
 
-class Publication(RelayModel):
+class PublicationScope(RelayModel):
     lease: UUID
     market: Literal["india", "us"]
     revision_id: int | None = Field(ge=1)
     roster_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class Publication(PublicationScope):
     score_version: Literal["native-threat-event-v1"]
     rows: list[Assessment] = Field(max_length=1500)
     failure: Literal["plan_limit", "research_unavailable", "executor_unavailable"] | None = None
@@ -102,7 +105,13 @@ def evaluate_row(expected, submitted, *, market, cutoff, now, archived):
     critical = next((record for record in archived.values() if CRITICAL_NOTICE.search(record.get("reason", ""))
                      and not NON_FINAL_NOTICE.search(record["reason"])), None)
     if critical:
-        return critical_result(expected, market, sources, critical)
+        result = critical_result(expected, market, sources, critical)
+        if (submitted and submitted.recommendation in {"Monitor", "Urgent Exit Review"} and submitted.confidence
+                and submitted.likelihood and submitted.impact and critical["source_url"] in trusted):
+            result.update(score=4 * submitted.likelihood * submitted.impact, likelihood=submitted.likelihood,
+                          impact=submitted.impact, confidence=submitted.confidence, horizon=submitted.horizon,
+                          changes=submitted.changes)
+        return result
     if not submitted:
         return unverified(expected, "The native task returned no evidence for this listing.")
     if submitted.recommendation == "Unverified":
@@ -147,6 +156,18 @@ def evaluate(roster, publication, *, cutoff, now, archived):
     rows = [evaluate_row(row, submissions.get(row["row_id"]), market=publication.market,
                          cutoff=cutoff, now=now, archived=archived.get((row["listing"], row["identity"]), {}))
             for row in roster]
-    verified = sum(row["recommendation"] != "Unverified" for row in rows)
-    status = "failed" if publication.failure else "unverified" if not verified else "completed" if verified == len(rows) else "partial"
-    return status, {"rows": rows, "assessed": verified, "expected": len(rows), "score_version": SCORE_VERSION}
+    quality = coverage_counts(rows)
+    assessed = quality["complete"] + quality["provisional"]
+    if publication.failure:
+        status = "failed"
+    elif not assessed:
+        status = "unverified"
+    else:
+        status = "completed" if quality["complete"] == len(rows) else "partial"
+    return status, {"rows": rows, "assessed": assessed, "expected": len(rows), "score_version": SCORE_VERSION}
+
+
+def coverage_counts(rows):
+    complete = sum(row.get("score") is not None for row in rows)
+    unassessed = sum(row["recommendation"] == "Unverified" for row in rows)
+    return {"complete": complete, "provisional": len(rows) - complete - unassessed, "unassessed": unassessed}

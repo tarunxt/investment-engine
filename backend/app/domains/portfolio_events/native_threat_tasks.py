@@ -38,10 +38,10 @@ async def dispatch_once(owner, *, sessions=AsyncSessionLocal):
             return
         inbox = recipient(user)
         request = await db.scalar(select(Request).where(
-            Request.user_id == owner, Request.trigger == "stage2", Request.expires_at > now,
+            Request.user_id == owner, Request.expires_at > now,
             Request.wake_after <= now, Request.wake_attempts < relay.MAX_ATTEMPTS,
             or_(Request.wake_status.is_(None), Request.wake_status.in_(("Pending", "Accepted"))),
-            or_(Request.status == "queued", (Request.status == "running") & (Request.lease_until <= now)),
+            or_(Request.status == "queued", Request.status.in_(("running", "publishing")) & (Request.lease_until <= now)),
         ).order_by(Request.wake_after, Request.id).limit(1).with_for_update(skip_locked=True))
         if request and not await relay.request_is_current(db, request):
             request.status, request.detail = "superseded", "The saved roster or accepted Stage 2 revision changed."
@@ -70,12 +70,12 @@ async def cycle(*, prepare_periodic):
     if not owner or relay.admission(owner):
         return
     try:
-        await dispatch_once(owner)
         if prepare_periodic:
             async with AsyncSessionLocal() as db:
                 if await relay.relay_owner(db, owner):
                     await relay.enqueue_periodic(db, owner, datetime.now(UTC))
                     await db.commit()
+        await dispatch_once(owner)
     finally:
         await async_engine.dispose()
 

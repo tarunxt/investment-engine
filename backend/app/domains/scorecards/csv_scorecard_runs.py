@@ -194,13 +194,11 @@ async def start(db, user, revision_id, body, portfolio="india", card=csv_scoreca
 
     preferences = await settings(db, owner, portfolio, card)
     if active:
-        from app.domains.portfolio_events.native_threat import enqueue_stage
+        from app.domains.portfolio_events.native_threat import enqueue_from_scorecard
 
         # A normal merge already recorded this request. A workflow starting
         # from saved merged inputs can use the same durable trigger.
-        base_id = revision.data.get("parameters_base_revision_id")
-        base = await storage.lookup(db, owner, portfolio, "revision", base_id, sequence=body.sequence) if base_id else storage.Document(revision.row)
-        if base and await enqueue_stage(db, parent, base):
+        if await enqueue_from_scorecard(db, parent, revision):
             await db.commit()
     result = await save_attempt(db, parent, revision, card, preferences)
     await db.commit()

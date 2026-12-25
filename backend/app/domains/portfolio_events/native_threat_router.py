@@ -16,7 +16,7 @@ from app.domains.scorecards.universe import digest
 from app.infrastructure.database.session import get_async_db
 
 from . import native_threat as relay
-from .native_threat_evidence import Publication, RelayModel, evaluate
+from .native_threat_evidence import Publication, PublicationScope, RelayModel, evaluate
 from .native_threat_model import NativeThreatRequest as Request
 
 router = APIRouter(prefix="/portfolio-threat-relay", tags=["native-threat-relay"])
@@ -24,14 +24,14 @@ bearer = HTTPBearer(auto_error=False)
 
 
 class Claim(RelayModel):
-    trigger: Literal["stage2", "periodic"]
+    trigger: Literal["stage2", "periodic"] | None = None
     request_id: UUID | None = None
     scheduled_for: AwareDatetime | None = None
 
     @model_validator(mode="after")
     def scope_matches_trigger(self):
-        if (self.trigger == "stage2") != bool(self.request_id) or (self.request_id and self.scheduled_for):
-            raise ValueError("Stage 2 requires its wake-up request ID. Periodic requests use a server slot.")
+        if (self.request_id and self.scheduled_for) or (not self.request_id and self.trigger != "periodic"):
+            raise ValueError("Use the exact Gmail wake-up request ID or an independent periodic slot.")
         return self
 
 
@@ -59,9 +59,9 @@ async def owned_request(db, owner, request_id, *, lock=False):
 async def claim(body: Claim, response: Response, owner=Depends(admitted_owner), db=Depends(get_async_db)):
     response.headers["Cache-Control"] = "private, no-store"
     now = datetime.now(UTC)
-    if body.trigger == "stage2":
+    if body.request_id:
         request = await owned_request(db, owner, body.request_id, lock=True)
-        if request.trigger != "stage2":
+        if body.trigger and request.trigger != body.trigger:
             raise HTTPException(409, "The wake-up request belongs to a different trigger.")
         requests = [request]
     else:
@@ -76,7 +76,7 @@ async def claim(body: Claim, response: Response, owner=Depends(admitted_owner), 
     packets = []
     for request in requests:
         status = relay.receipt(request, now)["status"]
-        if status in relay.TERMINAL or status == "running":
+        if status in relay.TERMINAL or status in {"running", "awaiting_publication"}:
             packets.append(relay.receipt(request, now))
             continue
         if not await relay.request_is_current(db, request):
@@ -95,6 +95,29 @@ async def claim(body: Claim, response: Response, owner=Depends(admitted_owner), 
     return {"requests": packets}
 
 
+async def require_publication_scope(db, request, body, now):
+    if (request.status not in {"running", "publishing"} or request.lease != str(body.lease) or not request.lease_until
+            or utc_stamp(request.lease_until) <= now or utc_stamp(request.expires_at) <= now):
+        raise HTTPException(409, "The publication claim expired or was replaced.")
+    if (request.market, request.revision_id, request.roster_digest) != (body.market, body.revision_id, body.roster_digest):
+        raise HTTPException(409, "Publication scope disagrees with the frozen request.")
+    if not await relay.request_is_current(db, request):
+        request.status, request.detail = "superseded", "The saved roster or accepted Stage 2 revision changed."
+        await db.commit()
+        raise HTTPException(409, request.detail)
+
+
+@router.post("/requests/{request_id}/ready")
+async def ready(request_id: UUID, body: PublicationScope, response: Response, owner=Depends(admitted_owner), db=Depends(get_async_db)):
+    response.headers["Cache-Control"] = "private, no-store"
+    now = datetime.now(UTC)
+    request = await owned_request(db, owner, request_id, lock=True)
+    await require_publication_scope(db, request, body, now)
+    request.status = "publishing"
+    await db.commit()
+    return relay.receipt(request, now)
+
+
 @router.post("/requests/{request_id}/publish")
 async def publish(request_id: UUID, body: Publication, response: Response, owner=Depends(admitted_owner), db=Depends(get_async_db)):
     response.headers["Cache-Control"] = "private, no-store"
@@ -105,20 +128,14 @@ async def publish(request_id: UUID, body: Publication, response: Response, owner
         if request.result_digest == result_digest:
             return relay.receipt(request, now)
         raise HTTPException(409, "Publication already exists for this request.")
-    if (request.status != "running" or request.lease != str(body.lease) or not request.lease_until
-            or utc_stamp(request.lease_until) <= now or utc_stamp(request.expires_at) <= now):
-        raise HTTPException(409, "The publication claim expired or was replaced.")
-    if (request.market, request.revision_id, request.roster_digest) != (body.market, body.revision_id, body.roster_digest):
-        raise HTTPException(409, "Publication scope disagrees with the frozen request.")
-    if not await relay.request_is_current(db, request):
-        request.status, request.detail = "superseded", "The saved roster or accepted Stage 2 revision changed."
-        await db.commit()
-        raise HTTPException(409, request.detail)
+    await require_publication_scope(db, request, body, now)
     try:
         status, result = evaluate(request.roster, body, cutoff=utc_stamp(request.requested_at), now=now,
                                   archived=await relay.archived_evidence(db, request))
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    if body.rows and settings.native_threat_scheduler_identity:
+        result["scheduler_identity"] = settings.native_threat_scheduler_identity
     request.status, request.result, request.result_digest = status, result, result_digest
     request.detail = relay.FAILURES.get(body.failure)
     request.published_at = now

@@ -1,37 +1,69 @@
 "use client";
 
-import Link from "next/link";
-import { useContext, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { useContext, useEffect, useId, useState } from "react";
 import { AuthContext } from "@/hooks/useAuth";
+import { formatApiTimestamp, formatCompactStageTime, parseApiTimestamp } from "@/lib/datetime";
 import { URLs } from "@/lib/urls";
 import { apiService } from "@/services/api";
+import { RuleTileDuration, TileMetrics } from "./RuleTileMetrics";
+import { getStageLedgerTone, stageTileBorder, type StageInfo } from "./WorkflowStageTile";
+import { WorkflowTileHeader } from "./WorkflowTileMenu";
 
 const labels = {
-  waiting: "Awaiting Stage 2", blocked: "Blocked", queued: "Request queued", running: "Running (ChatGPT)",
-  completed: "Completed", partial: "Partial", failed: "Failed", unverified: "Unverified", superseded: "Superseded",
+  waiting: "Awaiting Stage 2",
+  blocked: "Blocked",
+  queued: "Queued",
+  running: "Running",
+  awaiting_publication: "Awaiting Publication",
+  completed: "Completed",
+  partial: "Partial",
+  failed: "Failed",
+  unverified: "Unassessed",
+  superseded: "Superseded",
+};
+type Status = keyof typeof labels;
+type Market = "india" | "us";
+type HoldingsQuality = { complete: number; provisional: number; unassessed: number };
+type Assessment = {
+  row_id: string;
+  listing: string;
+  identity: string | null;
+  held: boolean;
+  score: number | null;
+  severity: string | null;
+  confidence: string | null;
+  recommendation: string;
+  analysis: string;
+  horizon?: string;
+  changes?: string | null;
+  sources: {
+    url: string; published_at: string; checked_at: string; fact: string; archive_match: boolean;
+  }[];
 };
 
 export type NativeThreatReceipt = {
-  status: keyof typeof labels;
+  status: Status;
   detail?: string | null;
   request_id?: string;
   sequence: number | null;
   revision_id?: number | null;
   assessed?: number;
   expected?: number;
+  holdings_expected?: number | null;
+  holdings_quality?: HoldingsQuality | null;
+  scheduler_identity?: string | null;
   requested_at?: string | null;
+  claimed_at?: string | null;
   published_at?: string | null;
+  finished_at?: string | null;
+  result_digest?: string | null;
+  rows?: Assessment[];
 };
 
-export function threatTime(value: string) {
-  return new Intl.DateTimeFormat("en-IN", {
-    dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata",
-  }).format(new Date(value)) + " IST";
-}
-
-export function NativeThreatStage({market, sequence}: {market: "india" | "us"; sequence?: number | null}) {
+function useReceipt(market: Market, sequence?: number | null, details = false, requestId?: string | null) {
   const owner = useContext(AuthContext)?.user?.id;
-  const scope = `${owner}:${market}:${sequence}`;
+  const scope = `${owner}:${market}:${sequence}:${details}:${requestId}`;
   const [state, setState] = useState<{scope: string; receipt: NativeThreatReceipt} | null>(null);
 
   useEffect(() => {
@@ -41,33 +73,125 @@ export function NativeThreatStage({market, sequence}: {market: "india" | "us"; s
     async function read() {
       let receipt: NativeThreatReceipt;
       try {
-        receipt = await apiService.get<NativeThreatReceipt>(`${URLs.dashboard.exitCoverage(market)}?threat_run=${sequence}`,
+        const query = new URLSearchParams({threat_run: String(sequence)});
+        if (details) query.set("threat_details", "true");
+        if (requestId) query.set("threat_request", requestId);
+        receipt = await apiService.get<NativeThreatReceipt>(`${URLs.dashboard.exitCoverage(market)}?${query}`,
           {signal: controller.signal});
+        if (receipt.sequence !== sequence || !Object.hasOwn(labels, receipt.status)) throw new Error("Unexpected receipt");
       } catch {
         receipt = {status: "unverified", detail: "Unable to read the private publication receipt.", sequence: sequence ?? null};
       }
       if (controller.signal.aborted) return;
       setState({scope, receipt});
-      timer = setTimeout(read, ["waiting", "queued", "running"].includes(receipt.status) ? 15_000 : 60_000);
+      timer = setTimeout(read, ["waiting", "queued", "running", "awaiting_publication"].includes(receipt.status) ? 15_000 : 60_000);
     }
     void read();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [market, owner, scope, sequence]);
+  }, [details, market, owner, requestId, scope, sequence]);
 
-  const receipt = state?.scope === scope ? state.receipt : undefined;
-  const label = receipt ? labels[receipt.status] : sequence ? "Checking request status" : "Awaiting Stage 2";
-  const tone = receipt?.status === "completed" ? "border-emerald-300 bg-emerald-50 text-emerald-950"
-    : receipt?.status === "running" || receipt?.status === "queued" ? "border-indigo-300 bg-indigo-50 text-indigo-950"
-    : "border-amber-300 bg-amber-50 text-amber-950";
-  return <section aria-label="Threat Analysis" className={`mt-4 rounded-lg border-t-2 p-3 text-sm ${tone}`}>
-    <h4 className="font-semibold">Threat Analysis / Exit Analysis</h4>
-    <p role="status">{label}{receipt?.detail && ` · ${receipt.detail}`}</p>
-    <p className="text-xs">
-      {sequence ? `Run ${sequence}` : "Native ChatGPT"}
-      {receipt?.revision_id ? ` · Input #${receipt.revision_id}` : ""}
-      {receipt?.published_at && ` · ${receipt.assessed}/${receipt.expected} verified · ${threatTime(receipt.published_at)}`}
-      {receipt?.status === "running" && " · Awaiting verified publication"}
-    </p>
-    <Link className="underline" href={market === "india" ? "/console/zerodha#exit-scans" : "/console/indmoney-us#exit-scans"}>View Exit Scans</Link>
+  return state?.scope === scope ? state.receipt : undefined;
+}
+
+function verifiedStatus(receipt: NativeThreatReceipt): Status {
+  if (receipt.status !== "completed") return receipt.status;
+  const expected = receipt.holdings_expected;
+  const quality = receipt.holdings_quality;
+  return parseApiTimestamp(receipt.published_at) && receipt.result_digest && expected && quality?.complete === expected &&
+    quality.provisional === 0 && quality.unassessed === 0 ? "completed" : "unverified";
+}
+
+function stageInfo(status: Status): StageInfo {
+  if (status === "awaiting_publication") return {state: "running", runStatus: labels[status]};
+  if (["blocked", "unverified", "superseded", "partial"].includes(status)) {
+    return {state: "completed", runStatus: "partial"};
+  }
+  if (status === "waiting") return {state: "idle"};
+  return {state: status as "queued" | "running" | "completed" | "failed"};
+}
+
+export function NativeThreatStage({market, sequence}: {market: Market; sequence?: number | null}) {
+  const receipt = useReceipt(market, sequence);
+  const controls = useId();
+  const [expanded, setExpanded] = useState(false);
+  const status = receipt ? verifiedStatus(receipt) : "waiting";
+  const info = stageInfo(status);
+  const publicationTime = parseApiTimestamp(receipt?.published_at);
+  const start = receipt?.claimed_at ?? receipt?.requested_at;
+  const startTime = parseApiTimestamp(start);
+  const live = status === "queued" || status === "running" || status === "awaiting_publication";
+  const requestedAt = receipt?.requested_at;
+  const quality = receipt?.holdings_quality;
+  const total = receipt?.holdings_expected;
+  const qualityMatches = quality && total != null && quality.complete + quality.provisional + quality.unassessed === total;
+  const analyzed = qualityMatches ? quality.complete + quality.provisional : null;
+  const portfolio = market === "india" ? "zerodha" : "indmoney-us";
+  const query = new URLSearchParams();
+  if (sequence) query.set("threat_run", String(sequence));
+  if (receipt?.request_id) query.set("threat_request", receipt.request_id);
+  const href = `/console/${portfolio}${query.size ? `?${query}` : ""}#exit-scans`;
+  const display = !receipt && sequence ? "Checking status" : labels[status];
+
+  return <article aria-label="Threat Analysis" className={`mb-3 space-y-2 rounded-lg p-3 text-sm ${stageTileBorder(info, "border border-slate-200")} ${getStageLedgerTone(info)}`}>
+    <WorkflowTileHeader title="Threat Analysis / Exit Analysis" openStage={{href}}
+      disclosure={{expanded, controls, onToggle: () => setExpanded(value => !value)}} />
+    <p role="status" className="text-xs font-medium">{display}</p>
+    {receipt?.detail && <p className="break-words text-xs">{receipt.detail}</p>}
+    <TileMetrics rows={[
+      ["Last Run", publicationTime ? formatCompactStageTime(receipt?.published_at) + " IST" : startTime && live
+        ? `${receipt?.claimed_at ? "Started" : "Queued"} ${formatCompactStageTime(start)} IST` : null],
+      ["LLM Used", receipt?.scheduler_identity],
+      ["Stocks Analyzed", total && analyzed ? `${analyzed}/${total}` : total ? `—/${total}` : null],
+      ["Score Quality", qualityMatches ? `${quality.complete} complete · ${quality.provisional} provisional · ${quality.unassessed} unassessed` : null],
+      ["Duration", requestedAt ? <RuleTileDuration startedAt={requestedAt} finishedAt={receipt?.finished_at} live={live}/> : null],
+    ]}/>
+    <div id={controls} hidden={!expanded}>
+      {expanded && <TileMetrics rows={[
+        ["Workflow run", sequence ? `#${sequence}` : null],
+        ["Stage 2 revision", receipt?.revision_id ? `#${receipt.revision_id}` : null],
+        ["Request", receipt?.request_id],
+      ]}/>}
+    </div>
+  </article>;
+}
+
+export function NativeThreatRun({market}: {market: Market}) {
+  const params = useSearchParams();
+  const requested = params.get("threat_run");
+  const requestId = params.get("threat_request");
+  const sequence = requested && /^[1-9]\d*$/.test(requested) && Number.isSafeInteger(Number(requested)) ? Number(requested) : null;
+  const receipt = useReceipt(market, sequence, true, requestId);
+  if (sequence == null) return null;
+  const rows = receipt?.rows;
+
+  return <section aria-label={`Threat Analysis run ${sequence}`} className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+    <h3 className="text-lg font-semibold">Threat Analysis · Run #{sequence}</h3>
+    <p className="text-sm" role="status">{receipt ? labels[verifiedStatus(receipt)] : "Reading saved receipt…"}
+      {receipt?.revision_id && ` · Stage 2 revision #${receipt.revision_id}`}
+      {receipt?.published_at && ` · Published ${formatApiTimestamp(receipt.published_at)}`}</p>
+    {receipt?.detail && <p className="text-sm">{receipt.detail}</p>}
+    {!!rows?.length && <div className="overflow-x-auto"><table className="w-full min-w-[44rem] text-left text-sm">
+      <thead className="bg-slate-50"><tr>{["Listing", "Threat score", "Exit review", "Evidence"].map(label =>
+        <th className="p-2" scope="col" key={label}>{label}</th>)}</tr></thead>
+      <tbody>{rows.map(row => <tr className="border-t border-slate-200 align-top" key={row.row_id}>
+        <th scope="row" className="p-2 text-left">{row.listing}
+          <span className="block text-xs font-normal">{row.held ? "Holding" : "Contender"} · {row.identity ?? "Identity unverified"}</span>
+        </th>
+        <td className="whitespace-nowrap p-2">{row.score == null ? "Unavailable" : `${row.score}/100`}
+          {row.confidence && <p className="text-xs">{row.confidence} confidence</p>}
+        </td>
+        <td className="p-2">{row.recommendation}{row.horizon && <p className="text-xs">{row.horizon}</p>}</td>
+        <td className="p-2"><p>{row.analysis}</p>{row.changes && <p className="text-xs">{row.changes}</p>}
+          {!!row.sources.length && <details>
+            <summary className="cursor-pointer underline">{row.sources.length} {row.sources.length === 1 ? "source" : "sources"}</summary>
+            <ul className="space-y-2 py-2 text-xs">{row.sources.map((source, index) =>
+              <li key={`${source.url}:${index}`}>{source.fact}
+                <p>Published {formatApiTimestamp(source.published_at)} · Checked {formatApiTimestamp(source.checked_at)}</p>
+                <a href={source.url} target="_blank" rel="noreferrer" className="underline">{source.archive_match ? "Verified primary source" : "Research source"}</a>
+              </li>)}</ul>
+          </details>}
+        </td>
+      </tr>)}</tbody>
+    </table></div>}
   </section>;
 }

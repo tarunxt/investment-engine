@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 
 from app.core.recovery import recovery_http_allowed, recovery_tasks
 from app.domains.auth.models import User
-from app.domains.portfolio_events import exit_read, native_threat as relay, native_threat_router as routes
+from app.domains.portfolio_events import exit_read, native_threat as relay, native_threat_router as routes, native_threat_tasks
 from app.domains.portfolio_events.native_threat_evidence import SCORE_VERSION
 from app.domains.portfolio_events.native_threat_model import NativeThreatRequest as Request
 from app.domains.portfolio_events.native_threat_read import add_native_assessment, stage3_status
@@ -101,6 +101,7 @@ def test_single_ist_schedule_and_recovery_boundary(monkeypatch):
     monkeypatch.setenv("CREDX_RECOVERY_MODE", "1")
     assert "containment" in relay.admission(7)
     assert not recovery_http_allowed("POST", "/portfolio-threat-relay/claim")
+    assert not recovery_http_allowed("POST", "/portfolio-threat-relay/requests/example/ready")
     assert TASK not in recovery_tasks()
     assert recovery_http_allowed("GET", "/portfolio-exit-scans/us")
 
@@ -131,6 +132,7 @@ async def test_accepting_stage2_creates_claim_at_merge_before_any_scorecard(nati
         assert not await db.scalar(select(storage.Stage.id).where(storage.of_kind("attempt")))
         queued = await stage3_status(db, 7, market, 42)
         assert queued["status"] == "queued" and queued["revision_id"] == record["id"] and queued["expected"] == 2
+        assert queued["holdings_expected"] == 1 and queued["holdings_quality"] is None
         assert (await stage3_status(db, 8, market, 42))["status"] == "blocked"
     request_id = queued["request_id"]
     message = wake_message(request_id, 1, "task@example.test")
@@ -145,18 +147,30 @@ async def test_accepting_stage2_creates_claim_at_merge_before_any_scorecard(nati
     assert "lease" not in (await client.post("/portfolio-threat-relay/claim", json=request)).json()["requests"][0]
     publish = f"/portfolio-threat-relay/requests/{request_id}/publish"
     unsigned = publication(packet, [submitted(packet)])
+    scope = {key: unsigned[key] for key in ("lease", "market", "revision_id", "roster_digest")}
+    prepared = await client.post(publish.removesuffix("publish") + "ready", json=scope)
+    assert prepared.status_code == 200 and prepared.json()["status"] == "awaiting_publication"
+    assert prepared.json()["published_at"] is None and prepared.json()["holdings_quality"] is None
+    assert "lease" not in (await client.post("/portfolio-threat-relay/claim", json=request)).json()["requests"][0]
     assert (await client.post(publish, json={**unsigned, "roster_digest": "0" * 64})).status_code == 409
     assert (await client.post(publish, json={**unsigned, "rows": [submitted(packet)] * 2})).status_code == 422
     accepted = await client.post(publish, json=unsigned)
     assert accepted.status_code == 200, accepted.text
     receipt = accepted.json()
     assert receipt["status"] == "unverified" and receipt["assessed"] == 0 and receipt["published_at"]
+    assert receipt["holdings_expected"] == 1
+    assert receipt["holdings_quality"] == {"complete": 0, "provisional": 0, "unassessed": 1}
+    assert receipt["scheduler_identity"] is None
     independent = await client.get(publish.removesuffix("publish") + "receipt")
     assert receipt == independent.json() == (await client.post(publish, json=unsigned)).json()
     async with sessions() as db:
         saved = await db.get(Request, request_id)
         assert len(saved.result["rows"]) == 2
         assert all(row["score"] is None and not row.get("alert") for row in saved.result["rows"])
+        summary = await stage3_status(db, 7, market, 42)
+        details = await stage3_status(db, 7, market, 42, include_rows=True)
+        assert "rows" not in summary and details["rows"] == saved.result["rows"]
+        assert "rows" not in await stage3_status(db, 8, market, 42, include_rows=True)
 
 
 @pytest.mark.anyio
@@ -207,6 +221,7 @@ async def test_partial_coverage_and_private_alert_uses_exact_archived_primary_no
     response = await client.post(url, json=publication(packet))
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "partial" and response.json()["assessed"] == 1
+    assert response.json()["holdings_quality"] == {"complete": 0, "provisional": 1, "unassessed": 1}
     monkeypatch.setattr("app.domains.portfolio_events.native_threat_read.datetime", Clock)
     async with sessions() as db:
         saved = await db.get(Request, packet["request_id"])
@@ -216,3 +231,75 @@ async def test_partial_coverage_and_private_alert_uses_exact_archived_primary_no
         view = await add_native_assessment(db, 7, "india", india, projection)
         assert view["rows"][0]["risk_exit_status"] == "Urgent Exit Review"
         assert view["native_threat_alerts"][0]["id"] == view["rows"][0]["native_threat_alert"]["id"]
+
+
+@pytest.mark.anyio
+async def test_periodic_mail_uses_one_authorized_relay_and_publication_accounts_for_each_market(native, monkeypatch):
+    sessions, _, client = native
+    delivered = []
+    monkeypatch.setattr(native_threat_tasks, "datetime", Clock)
+    monkeypatch.setattr(relay.settings, "native_threat_scheduler_identity", "Verified scheduled task fixture")
+
+    def send(message, **_settings):
+        delivered.append(message.get_content().splitlines()[1].removeprefix("Request-ID: "))
+        return SimpleNamespace(state="Accepted")
+
+    monkeypatch.setattr(native_threat_tasks, "send_private_smtp", send)
+    async with sessions() as db:
+        await relay.enqueue_periodic(db, 7, NOW)
+        await relay.enqueue_periodic(db, 7, NOW)
+        await db.commit()
+
+    for _ in range(3):
+        await native_threat_tasks.dispatch_once(7, sessions=sessions)
+    assert len(set(delivered)) == len(delivered) == 2
+
+    async def archived(_db, request):
+        listing, identity = [(row["listing"], row["identity"]) for row in request.roster][0]
+        host = "www.nseindia.com" if request.market == "india" else "www.sec.gov"
+        url = f"https://{host}/fictional-fixture/notice"
+        due = (NOW - timedelta(hours=1)).isoformat()
+        return {(listing, identity): {url: {"reason": "Illustrative forecast reduction for an offline fixture.",
+                                               "source_url": url, "published_at": due, "received_at": due}}}
+
+    monkeypatch.setattr(relay, "archived_evidence", archived)
+    markets = set()
+    for request_id in delivered:
+        pickup = await client.post("/portfolio-threat-relay/claim", json={"request_id": request_id})
+        assert pickup.status_code == 200
+        packet = pickup.json()["requests"][0]
+        markets.add(packet["market"])
+        notice = packet["rows"][0]["saved_primary_evidence"][0]
+        row = submitted(packet, recommendation="Monitor", source={
+            "fact": notice["reason"], "url": notice["source_url"], "published_at": notice["published_at"],
+            "checked_at": NOW.isoformat(),
+        })
+        publish = f"/portfolio-threat-relay/requests/{request_id}/publish"
+        result = await client.post(publish, json=publication(packet, [row]))
+        assert result.status_code == 200
+        assert result.json()["status"] == "completed"
+        assert result.json()["holdings_quality"] == {"complete": 1, "provisional": 0, "unassessed": 0}
+        assert result.json()["scheduler_identity"] == relay.settings.native_threat_scheduler_identity
+        assert result.json() == (await client.get(publish.removesuffix("publish") + "receipt")).json()
+    assert markets == {"india", "us"}
+
+
+@pytest.mark.anyio
+async def test_missing_and_reported_failure_have_distinct_receipts(native, monkeypatch):
+    _, _, client = native
+    response = await client.post("/portfolio-threat-relay/claim", json={"trigger": "periodic"})
+    india, us = response.json()["requests"]
+    india_route = f"/portfolio-threat-relay/requests/{india['request_id']}"
+    failed = await client.post(india_route + "/publish", json={**publication(india), "failure": "plan_limit"})
+    assert failed.json()["status"] == "failed" and failed.json()["published_at"] and "usage limits" in failed.json()["detail"]
+
+    class LateClock(datetime):
+        @classmethod
+        def now(cls, zone):
+            return (NOW + timedelta(hours=2)).astimezone(zone)
+
+    monkeypatch.setattr(routes, "datetime", LateClock)
+    us_route = f"/portfolio-threat-relay/requests/{us['request_id']}"
+    missing = (await client.get(us_route + "/receipt")).json()
+    assert missing["status"] == "failed" and missing["published_at"] is None and missing["holdings_quality"] is None
+    assert (await client.post(us_route + "/publish", json=publication(us))).status_code == 409

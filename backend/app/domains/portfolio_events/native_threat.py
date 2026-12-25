@@ -17,7 +17,7 @@ from app.domains.mails.scorecard_wakeup import recipient
 from app.domains.scorecards import market_archive as archive, storage
 from app.domains.scorecards.universe import digest
 
-from .native_threat_evidence import LOOKBACK, PRIMARY, SCORE_VERSION, host_group
+from .native_threat_evidence import LOOKBACK, PRIMARY, SCORE_VERSION, coverage_counts, host_group
 from .native_threat_model import NativeThreatRequest as Request
 from .risk_models import PortfolioRiskSnapshot
 from .risk_service import CAPTURE_MODELS, capture_key, valid_capture
@@ -94,14 +94,22 @@ def capture_fingerprint(capture, market):
 
 
 async def enqueue(db, *, owner, market, trigger, key, now, rows, capture, workflow=None, revision=None, slot=None):
+    holdings_expected = capture.holdings_count if capture else None
+    frozen_holdings = sum(row["held"] for row in rows)
+    if holdings_expected is not None and frozen_holdings < holdings_expected <= MAX_ROSTER:
+        rows = [*rows, *({"listing": f"Unreconciled saved holding {number}", "identity": None, "held": True,
+                        "gap": "A broker holding did not reconcile to the frozen listing roster."}
+                       for number in range(frozen_holdings + 1, holdings_expected + 1))]
     rows = [{"row_id": str(index), **row} for index, row in enumerate(rows, 1)]
     captured_at = archive.utc_stamp(capture.captured_at) if capture else None
     problem = None
     if not capture or not valid_capture(capture, market):
         problem = "A reconciled saved holdings capture is unavailable."
+    elif frozen_holdings > holdings_expected:
+        problem = "The frozen holding count exceeds the broker capture."
     elif not now - CAPTURE_FRESHNESS <= captured_at <= now:
         problem = "Saved holdings timestamp requires renewal."
-    elif len(rows) > MAX_ROSTER:
+    elif len(rows) > MAX_ROSTER or holdings_expected > MAX_ROSTER:
         problem = "The frozen roster exceeds the relay capacity."
     elif not rows or not any(row["identity"] for row in rows):
         problem = "The saved roster has no qualified listing identities for research."
@@ -119,8 +127,9 @@ async def enqueue(db, *, owner, market, trigger, key, now, rows, capture, workfl
         revision_id=revision.id if revision else None, requested_at=now, expires_at=(slot or now) + REQUEST_TIME,
         capture_id=capture.id if capture else None, captured_at=captured_at,
         capture_digest=capture_fingerprint(capture, market) if capture and not problem else None,
+        holdings_expected=holdings_expected,
         roster=rows, roster_digest=digest(rows), status="unverified" if problem else "queued", detail=problem,
-        wake_after=now if trigger == "stage2" and not problem else None, result=result,
+        wake_after=now if not problem else None, result=result,
     ).on_conflict_do_nothing(index_elements=["user_id", "market", "request_key"]).returning(Request.id)
     return await db.scalar(statement)
 
@@ -130,12 +139,12 @@ async def enqueue_stage(db, workflow, revision):
     owner = workflow.user_id
     if admission(owner) or workflow.portfolio not in MARKETS or workflow.status == "cancelled":
         return None
-    manifest = revision.manifest
-    market = MARKETS[workflow.portfolio]
-    if (manifest.get("owner_id") != owner or manifest.get("market") != market
-            or manifest.get("sequence") != workflow.sequence or not manifest.get("snapshot_id")):
-        return None
     try:
+        manifest = revision.manifest
+        market = MARKETS[workflow.portfolio]
+        if (manifest.get("owner_id") != owner or manifest.get("market") != market
+                or manifest.get("sequence") != workflow.sequence or not manifest.get("snapshot_id")):
+            return None
         async with db.begin_nested():
             capture = await load_capture(db, owner, market, manifest["snapshot_id"])
             if capture and archive.utc_stamp(capture.captured_at) != archive.timestamp(manifest.get("snapshot_at")):
@@ -145,6 +154,22 @@ async def enqueue_stage(db, workflow, revision):
                                  capture=capture, workflow=workflow, revision=revision)
     except (SQLAlchemyError, KeyError, TypeError, ValueError):
         log.exception("Could not record native Threat Analysis request for workflow %s", workflow.id)
+        return None
+
+
+async def enqueue_from_scorecard(db, workflow, revision):
+    if admission(workflow.user_id):
+        return None
+    base_id = revision.data.get("parameters_base_revision_id")
+    if not base_id:
+        return await enqueue_stage(db, workflow, storage.Document(revision.row))
+    try:
+        async with db.begin_nested():
+            base = await storage.lookup(db, workflow.user_id, workflow.portfolio, "revision", base_id,
+                                        sequence=workflow.sequence)
+        return await enqueue_stage(db, workflow, base) if base else None
+    except SQLAlchemyError:
+        log.exception("Could not read the Stage 2 baseline for native Threat Analysis in workflow %s", workflow.id)
         return None
 
 
@@ -183,12 +208,14 @@ async def request_is_current(db, request):
         return False
     if request.trigger == "periodic":
         return True
-    workflow = await db.get(storage.Workflow, request.workflow_id)
+    workflow = await db.get(storage.Workflow, request.workflow_id, with_for_update=True)
     if not workflow or workflow.user_id != request.user_id or workflow.status == "cancelled":
         return False
-    newer = await db.scalar(select(Request.id).where(Request.user_id == request.user_id,
-        Request.workflow_id == request.workflow_id, Request.revision_id > request.revision_id).limit(1))
-    return newer is None
+    from app.domains.scorecards.screener_parameters_routes import baselines
+
+    current = await db.scalar(select(storage.Stage.id).where(storage.Stage.workflow_id == workflow.id, *baselines())
+                              .order_by(storage.Stage.id.desc()).limit(1))
+    return current == request.revision_id
 
 
 async def archived_evidence(db, request):
@@ -220,13 +247,23 @@ async def archived_evidence(db, request):
 def receipt(request, now):
     result = request.result or {}
     status, detail = request.status, request.detail
-    if status not in TERMINAL and archive.utc_stamp(request.expires_at) <= now:
+    expires = archive.utc_stamp(request.expires_at)
+    finished = archive.utc_stamp(request.published_at) if request.published_at else None
+    if status not in TERMINAL and expires <= now:
         status, detail = "failed", "The native task did not publish before the request expired."
-    elif status == "running" and request.lease_until and archive.utc_stamp(request.lease_until) <= now:
+        finished = expires
+    elif status in {"running", "publishing"} and request.lease_until and archive.utc_stamp(request.lease_until) <= now:
         status, detail = ("failed", "The native task exhausted its claim attempts.") if request.attempts >= MAX_ATTEMPTS else (
             "queued", "The previous ChatGPT claim expired. Waiting for a retry.")
+        if status == "failed":
+            finished = archive.utc_stamp(request.lease_until)
     elif status == "queued" and request.wake_status in {"Failed", "Blocked", "Ambiguous"}:
-        detail = "Stage 2 wake-up delivery could not be confirmed."
+        detail = "Gmail wake-up delivery could not be confirmed."
+    if status == "publishing":
+        status = "awaiting_publication"
+    held_rows = [row for row in result.get("rows", []) if row["held"]]
+    holdings_expected = request.holdings_expected
+    holdings_quality = coverage_counts(held_rows) if holdings_expected and len(held_rows) == holdings_expected else None
     return {"request_id": request.id, "trigger": request.trigger, "market": request.market,
             "scheduled_for": request.request_key.removeprefix("periodic:") if request.trigger == "periodic" else None,
             "sequence": request.sequence, "revision_id": request.revision_id, "capture_id": request.capture_id,
@@ -234,6 +271,8 @@ def receipt(request, now):
             "requested_at": archive.utc_stamp(request.requested_at),
             "claimed_at": archive.utc_stamp(request.claimed_at) if request.claimed_at else None,
             "published_at": archive.utc_stamp(request.published_at) if request.published_at else None,
+            "finished_at": finished, "holdings_expected": holdings_expected, "holdings_quality": holdings_quality,
+            "scheduler_identity": result.get("scheduler_identity"),
             "score_version": SCORE_VERSION, "status": status, "detail": detail, "attempts": request.attempts,
             "wake_status": request.wake_status, "assessed": result.get("assessed", 0), "expected": len(request.roster),
             "result_digest": request.result_digest, "external_model_spend_paise": 0}

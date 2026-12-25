@@ -23,6 +23,7 @@ def upgrade():
         sa.Column("capture_id", sa.Integer()),
         sa.Column("captured_at", sa.DateTime(timezone=True)),
         sa.Column("capture_digest", sa.String(64)),
+        sa.Column("holdings_expected", sa.Integer()),
         sa.Column("roster", sa.JSON(), nullable=False),
         sa.Column("roster_digest", sa.String(64), nullable=False),
         sa.Column("requested_at", sa.DateTime(timezone=True), nullable=False),

@@ -28,6 +28,7 @@ class NativeThreatRequest(Base):
     capture_id: Mapped[int | None]
     captured_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     capture_digest: Mapped[str | None] = mapped_column(String(64))
+    holdings_expected: Mapped[int | None]
     roster: Mapped[list] = mapped_column(JSON)
     roster_digest: Mapped[str] = mapped_column(String(64))
     requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
