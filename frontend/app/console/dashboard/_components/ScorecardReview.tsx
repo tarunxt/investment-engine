@@ -14,6 +14,7 @@ import { apiService } from "@/services/api";
 import { boardApi, boardEvent, cardLabel, type Board } from "@/lib/scorecardBoard";
 import { scorecardApi, scorecardMean, tightBaseScorecard, cards, isCard, type TightBaseChartCounts, type BasketFinal, type CardKey, type CardPolicy, type CardResult, type CardFinal, type SourceDetail, type SourceRevision, type VerifiedListing } from "@/lib/independentScorecards";
 import { CsvScorecardInputs } from "@/components/scorecards/CsvScorecardInputs";
+import { useTechnicalProtectionColumns } from "@/components/scorecards/TechnicalProtectionColumns";
 import { getCompatibleTargets, usesSingleScorecardJob, resolveStageModelKeys, type StageModelPreferences } from "@/lib/workflowStageModels";
 import { getAnalysisRunIdentity } from "@/lib/rebalanceRunIdentity";
 import type { ProviderModelTarget, RunListItem } from "@/types/api";
@@ -47,6 +48,14 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
   const [stage,setStage]=useState(initial),[revs,setRevs]=useState<SourceRevision[]>([]),[id,setId]=useState(revisionId??0);
   const [detail,setDetail]=useState<SourceDetail|null>(null),[version,setVersion]=useState(0),[attempt,setAttempt]=useState(0);
   const [result,setResult]=useState<CardResult|null>(null),[final,setFinal]=useState<CardFinal|null>(null),[finalId,setFinalId]=useState(0);
+  const protectionPin = useMemo(() => final ? {
+    sequence: final.sequence, revisionId: final.revision_id, finalId: final.id, attempts: final.attempts,
+  } : null, [final]);
+  const protectionRows = useMemo(() => new Map(final?.rows.map(row => [row.listing, row])), [final]);
+  const protection = useTechnicalProtectionColumns({
+    enabled: stage === "actionables" && !!final, market: broker === "india" ? "india" : "us",
+    pin: protectionPin, surface: "final", portal: dialog,
+  });
   const [recoveredPreview,setRecoveredPreview]=useState<{from:number;basket:Extract<BasketFinal,{preview:true}>|null}|null>(null);
   const [followLatest,setFollowLatest]=useState(workflowSequence !== undefined);
   const [chartRead, setChartRead] = useState<{
@@ -253,7 +262,8 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
       "Technical score /100":r.score,...coverage,"Mean signed terms":r.signed_terms};
     return {...identity,"Rebalance score /100":r.score,...r.terms,"Consensus action":r.action,"Available weight":r.available_weight,"Models":r.model_count,...coverage};
   });
-  return <dialog ref={dialog} onCancel={onClose} className="fixed inset-0 m-auto max-h-[94vh] w-[min(96vw,1320px)] max-w-none overflow-auto rounded-2xl border bg-white p-5 text-slate-900 shadow-xl backdrop:bg-slate-900/40" aria-label="Scorecards">
+  return <dialog ref={dialog} onCancel={event => { if (protection.popupOpen) event.preventDefault(); else onClose(); }} className="fixed inset-0 m-auto max-h-[94vh] w-[min(96vw,1320px)] max-w-none overflow-auto rounded-2xl border bg-white p-5 text-slate-900 shadow-xl backdrop:bg-slate-900/40" aria-label="Scorecards">
+    <div inert={protection.popupOpen || undefined}>
     <div className="flex items-center justify-between"><h2 className="text-xl font-semibold">{titles[stage]}</h2><button className={button} onClick={onClose}>Close</button></div>
     {!launchMode && <nav className="my-3 flex flex-wrap gap-2">{(["source",...cards,"actionables"] as const).map(c=><button className={button} aria-pressed={c===stage} key={c} onClick={()=>{setStage(c);setError("");}}>{titles[c]}</button>)}</nav>}
     <label>Scoring input revision <select className={input} value={id} disabled={Boolean(launchMode && revisionId)} onChange={e=>launchMode?setId(Number(e.target.value)):sourceChanged(Number(e.target.value))}><option value={0}>Select a publication</option>{revs.map(r=><option key={r.id} value={r.id}>#{r.id} · Run {r.sequence} · {r.created_at}</option>)}</select></label> {!launchMode&&id>0&&revisionId!==id&&<button className={button} onClick={()=>onRevision(id)}>Use this revision for the workflow</button>}
@@ -385,7 +395,9 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
         <p>Assessment {final.threats.assessment_output_id == null ? "unavailable" : `#${final.threats.assessment_output_id}${final.threats.assessment_revision_id == null ? "" : ` · Stage 2 #${final.threats.assessment_revision_id}`}${final.threats.assessment_as_of ? ` · cutoff ${formatApiTimestamp(final.threats.assessment_as_of)}` : ""}`}</p>
         <p>Scoring {final.threats.scoring_output_id == null ? "unavailable" : `from output #${final.threats.scoring_output_id} · ${final.threats.scoring_freshness}${final.threats.scoring_as_of ? ` · cutoff ${formatApiTimestamp(final.threats.scoring_as_of)}` : ""}`}. Assigned weight {fmt(final.threats.assigned_weight)}% · available weight {fmt(final.threats.available_weight)}%.</p>
       </div>}
-      <Grid rows={final.rows.map(r=>({"Rank":r.rank,"Listing":r.listing,"Name":broker === "indmoney_us" ? usCompanyNameForDisplay(r.name) : r.name,"Origin":r.origin,"Current units":r.units,...Object.fromEntries(Object.entries(r.scores).map(([c,v])=>[c === "technical" && twentySessionFinal ? "Technical (20-session) /100" : nameOf(c),v])),...(r.threats?{"Threats assessment":r.threats.assessment_status,"Verified risk categories":r.threats.verified_categories,"Verified severe event":r.threats.severe?"Yes":"—","Threats freshness":r.threats.scoring_freshness,"Threats effective weight %":r.threats.effective_weight}:{}),
+      <Grid added={{ after: "Listing", bodyId: protection.bodyId, columns: protection.columns, cells: row =>
+        protection.cells(protectionRows.get(String(row.Listing)) ?? { listing: String(row.Listing) }) }}
+        rows={final.rows.map(r=>({"Rank":r.rank,"Listing":r.listing,"Name":broker === "indmoney_us" ? usCompanyNameForDisplay(r.name) : r.name,"Origin":r.origin,"Current units":r.units,...Object.fromEntries(Object.entries(r.scores).map(([c,v])=>[c === "technical" && twentySessionFinal ? "Technical (20-session) /100" : nameOf(c),v])),...(r.threats?{"Threats assessment":r.threats.assessment_status,"Verified risk categories":r.threats.verified_categories,"Verified severe event":r.threats.severe?"Yes":"—","Threats freshness":r.threats.scoring_freshness,"Threats effective weight %":r.threats.effective_weight}:{}),
         "Weighted contributions":Object.fromEntries(Object.entries(r.contributions).map(([c,v])=>[nameOf(c),v])),
         ...(meanForFinal ? {"Scorecards used":Object.values(r.scores).filter(score => score != null).length} : {"Available weight %":r.available_weight}),
         "Final /100":r.final,"Coverage":r.status,"Action":r.action,"Suggested units":r.suggested_units,"Sizing / eligibility":r.sizing_reason,
@@ -406,6 +418,8 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
       </details>}
       <div className="flex gap-2">{cards.filter(c=>final.attempts[c]).map(c=><button className={button} key={c} onClick={()=>{selectedOutput.current=final.attempts[c]!;setStage(c);}}>{titles[c]} #{final.attempts[c]}</button>)}</div></>}
     </section>}
+    </div>
+    {protection.popup}
   </dialog>;
 }
 
