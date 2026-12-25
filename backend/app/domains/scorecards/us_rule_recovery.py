@@ -17,6 +17,7 @@ from .og_chart_advice import TIGHT_BASE, TIGHT_BASE_CHANNEL_POLICY
 from .og_setup_gate import FIELDS as SETUP_FIELDS, POLICY as SETUP_POLICY
 from .us_bottom_edition import next_window
 from .us_market import sessions as completed_sessions
+from .us_rule_directory import DirectoryUnavailable, MAX_AGE_DAYS, digest
 
 ARCHIVE_RESOURCE = "us-og-closing-bars"
 PUBLICATION_DELAY = timedelta(minutes=17)
@@ -80,10 +81,30 @@ async def serve(sessions, wake):
         await asyncio.sleep(60)
 
 
+def usable_prepared_roster(prepared, cutoff, close):
+    if not prepared or not prepared.get("universe") or prepared.get("unavailable_venues"):
+        return False
+    receipt = prepared.get("directory_provenance", {})
+    try:
+        observed = datetime.fromisoformat(receipt["observed_at"])
+        observed_day = observed.astimezone(rules.NEW_YORK).date()
+        decision_day = cutoff.astimezone(rules.NEW_YORK).date()
+        return (receipt.get("policy") == "nasdaq-sec-complete-v1"
+                and receipt["status"] in {"live", "cached-current", "last-known-good"}
+                and observed <= cutoff and datetime.fromisoformat(close).date() <= observed_day
+                and 0 <= (decision_day - observed_day).days <= MAX_AGE_DAYS
+                and receipt["roster_size"] == len(prepared["universe"])
+                and receipt["roster_sha256"] == digest(prepared["universe"]))
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
 async def freeze(sessions, record_id, owner, data, close):
     from .screener_runs import RUNNING
 
     if "universe" in data:
+        if data.get("unavailable_venues"):
+            raise DirectoryUnavailable("US listing universe has unverified exchange coverage.")
         return True
     prepared = None
     if not data.get("closing_archive"):
@@ -97,15 +118,17 @@ async def freeze(sessions, record_id, owner, data, close):
     # provider-limit and approved budget evidence. Freeze the chosen policy once.
     expansion = (not data.get("closing_archive")
                  and os.environ.get("CREDX_US_RULE_EXPANSION_VALIDATED") == "1")
+    cutoff = datetime.fromisoformat(data["decision_at"])
+    receipt = data.setdefault("directory_provenance", {})
     if expansion:
-        listings, venues = await rules.read_universe(datetime.fromisoformat(data["decision_at"]),
-                                                     limit=rules.UNIVERSE_STEPS[-1])
+        listings, venues = await rules.read_universe(cutoff, limit=rules.UNIVERSE_STEPS[-1], receipt=receipt)
         data["expansion_reserve"] = listings[rules.UNIVERSE_LIMIT:]
         listings = listings[:rules.UNIVERSE_LIMIT]
-    elif prepared and prepared.get("universe") and not prepared.get("unavailable_venues"):
+    elif usable_prepared_roster(prepared, cutoff, close):
         listings, venues = prepared["universe"], []
+        receipt.update(prepared["directory_provenance"], reused_closing_archive=True)
     else:
-        listings, venues = await rules.read_universe(datetime.fromisoformat(data["decision_at"]))
+        listings, venues = await rules.read_universe(cutoff, receipt=receipt)
     if not data.get("closing_archive"):
         cutoff = datetime.fromisoformat(data["decision_at"])
         # Reuse only same-session, earlier completed capture evidence for the
@@ -113,6 +136,8 @@ async def freeze(sessions, record_id, owner, data, close):
         # per-venue directory returns an older cached response after an outage.
         async with sessions() as db:
             await reuse_saved_cap_metadata(db, owner, [*listings, *data.get("expansion_reserve", ())], close, cutoff)
+    if venues:
+        raise DirectoryUnavailable("US listing universe has unverified exchange coverage.")
     data.update(universe=listings, unavailable_venues=sorted(venues), market_as_of=close)
     async with sessions.begin() as db:
         row = await db.get(ActivityLog, record_id, with_for_update=True)
@@ -334,7 +359,7 @@ async def execute_job(sessions, record_id, owner, data):
     close = market_close(cutoff)
     report, pending = data.get("report", {}), data.get("pending_listings") or []
     previous_pending = len(pending) if data.get("pending_listings") is not None else None
-    stats, error = {}, None
+    stats, error, directory_failed = {}, None, False
     try:
         async with asyncio.timeout(190):
             if not close:
@@ -343,6 +368,10 @@ async def execute_job(sessions, record_id, owner, data):
                 return
             process = warm if data.get("closing_archive") else capture
             report, pending, stats = await process(owner, data, cutoff, datetime.now(timezone.utc))
+    except DirectoryUnavailable as exc:
+        directory_failed = True
+        error = str(exc)
+        log.warning("US rule directory acquisition %s terminal: %s", record_id, error)
     except (ValueError, TimeoutError) as exc:
         error = str(exc) or "The US price-history request timed out."
         log.warning("US rule price recovery %s attempt %s: %s", record_id, attempt, error)
@@ -354,7 +383,7 @@ async def execute_job(sessions, record_id, owner, data):
     finished = datetime.now(timezone.utc)
     due = None
     if pending or error:
-        if attempt <= len(RETRY_DELAYS):
+        if not directory_failed and attempt <= len(RETRY_DELAYS):
             delay = retry_delay(attempt, previous_pending, pending, stats, error)
             due = finished + timedelta(seconds=delay)
         elif close and data.get("closing_archive"):
@@ -364,14 +393,15 @@ async def execute_job(sessions, record_id, owner, data):
     due = due.isoformat() if due else None
     retry = due is not None
     scans = report.get("scans", {})
-    failed = all(item["status"] == "failed" for item in scans.values()) if scans else bool(error)
+    failed = directory_failed or (all(item["status"] == "failed" for item in scans.values()) if scans else bool(error))
     count = len(data.get("universe", ()))
     diagnostics = dict(attempt=attempt, market_as_of=close, universe=count, pending=len(pending),
                         resolved=None if error or not scans else count - len(pending),
                        latest_close_missing=len({item["listing"] for item in scans.values()
                                                  for item in item["listing_coverage"]
                                                  if "current price" in item["missing_fields"]}),
-                       next_retry_at=due, provider_stats=stats, error=error)
+                       next_retry_at=due, provider_stats=stats, error=error,
+                        **({"directory_provenance": data["directory_provenance"]} if data.get("directory_provenance") else {}))
     previous_checks = data.get("price_history_checks", [])[-7:]
     terminal = "failed" if failed else "partial" if data.get("closing_archive") and pending else "completed"
     data.update(status="queued" if retry else terminal, market_as_of=close,

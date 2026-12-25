@@ -816,3 +816,19 @@ Shadow setup output: verify each frozen parameter revision contains a separate f
 
 ### Independent protective review runtime — additive ledger (technical follow-on)
 See [protective runtime acceptance](audits/protective-exit-runtime.md) and [frozen protective matrix](audits/protective-exit-acceptance.md). Persisted review events and mail acceptance are separate from live risk coverage. Never treat an empty ledger, IEX-only above-level observation, nonqualified membership, or stopped producer as green. Validate both markets, owner scope, level history, first gap/equality, duplicate and conflicting trades, resolve/recovery rearm, SMTP pre-send retries versus ambiguous acceptance, event ID across both baskets and inbox, and the exact served SHA. No uncalibrated active stop, new paid calls, schedule activation or broker order is authorized.
+
+### US OG shared listing directory resilience (2026-12-25)
+
+For each saved US native rule capture, verify `directory_provenance`: policy,
+requested/observed times, per-source attempt outcomes, digest, all three venue
+coverage counts and exact roster size. Require a single complete validated
+Nasdaq/SEC snapshot for the shared rules. With source failure, accept only a
+checksum-validated coherent snapshot from the latest completed US session or
+later and within four calendar days; do not change its source dates. No
+trusted roster means a terminal shared error and downstream hold, not zero
+qualified stocks. Validate live/cached/fallback/stale/corrupt/mixed-venue and
+concurrent acquisition, preserve original failed evidence and check the
+successor's complete listing reconciliation, scorecards and previews. See
+[OG screening acceptance](audits/og-screening-coverage-acceptance.md) and
+`test_us_rule_directory.py` in recurring PR checks. India sources and rules
+remain unchanged.
