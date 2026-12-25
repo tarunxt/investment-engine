@@ -32,3 +32,21 @@ Deployment of replay/renewal helpers is **not** live monitor activation. The
 functions are trusted domain operations, not public endpoints permitting users
 to attest prices, calendar, calibration or membership. Track any future
 activation separately with the real evidence and precise measured latency.
+
+## Protective historical coverage controls - 25 December 2026
+
+These extend the existing 25 December retrospective controls; their adoption
+is not an audit completion or a live-monitor activation. Preserve concurrent
+Threat Analysis, US directory PR #1953, mobile #1948 and navigation #1952 work.
+
+| Existing control | Recurring acceptance, both India and US |
+|---|---|
+| REG-A5-03 | Reconcile every frozen listing by venue, ISIN or security/MIC/share-class and currency. Record raw/contiguous/adjusted counts, date range, special-session calendar close, source and actual receipt/normalization vintage, action interval and missing exact sessions. Reparse an official venue file for a wrong close label into a new version; never relabel an old receipt or borrow NSE prices for BSE. A complete 60-session adjusted ending window is sufficient when older action evidence is absent. Reject 59 bars, duplicates/conflicts, missing final close, stale or future receipt, invalid OHLCV, unresolved action basis, and genuinely short history. |
+| REG-A7-03 / REG-A7-04 | Preserve original Stage 1/2 roster, Stage 3 input, all four numeric attempts and their digests. Recover holdings first and retain every candidate in a separate input-bound research receipt. Each card must reconcile total = held + contenders = supports + setup N/A + evidence pending; unconfirmed or failed setup thresholds with valid history are N/A, not missing input. No Run/Pause/Kill or ordinary score/strategy changes. |
+| REG-A10-03 | Independently check Wilder ATR14 on at least 60 adjusted completed sessions, support date, exact source/adjustment vintage, and predeclared sensitivity scenarios. US split-adjusted captures must be coherent; a later short refresh cannot fracture an earlier full capture. A post-decision US adjustment vintage without an explicit split witness is inadmissible. Shadow support, uncalibrated candidate research and calibrated active stop are distinct. After-cost independent holdout, qualified market/session/entitlement, tick and lifecycle admission remain mandatory. |
+| REG-A11-01 / REG-A11-03 | Bound and deduplicate free recovery requests, keep per-listing HTTP/entitlement failures, append normalized provenance and immutable research revisions, retry safely without changing source attempts. Verify exact reviewed/served SHA and authenticated refreshed scorecard plus Exit Scans readback in each market. A changed current capture must not inherit another run's research. Preserve manual audit cadence, existing schedulers, containment, alerts and broker/order controls. |
+
+Regression suite: `backend/tests/test_protective_history.py`, existing protective
+math/runtime, portfolio risk and market archive suites. Operator procedure:
+`scripts/recover-protective-history.py --owner-id OWNER --portfolio india|indmoney_us --revision-id REVISION [--repair]`.
+No new paid provider, subscription, alerts or activation path is introduced.

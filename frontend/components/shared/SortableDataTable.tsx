@@ -45,11 +45,32 @@ function firstRow(node: ReactNode): Cell | null {
   return null;
 }
 
+function sortedRows(rows: ReactNode[], index: number, direction: NonNullable<SortState<string>>["direction"]) {
+  return rows.map(node => {
+    const cell = childrenOf(firstRow(node)!)[index];
+    const explicit = element(cell) ? cell.props["data-sort-value"] : undefined;
+    const value = typeof explicit === "number" && Number.isFinite(explicit) ? explicit : sortValue(textOf(cell));
+    return { node, value };
+  }).sort((a, b) => compareSortableValues(a.value, b.value,
+    typeof a.value === "number" && typeof b.value === "number" ? "number" : "text", direction)).map(row => row.node);
+}
+
+function sortGroupedRows(rows: ReactNode[], index: number, direction: NonNullable<SortState<string>>["direction"]) {
+  return rows.map(group => {
+    if (!element(group) || group.type !== Fragment) return group;
+    const [heading, ...members] = childrenOf(group);
+    const header = element(heading) && tag(heading) === "tr" ? childrenOf(heading)[0] : null;
+    if (!element(header) || !header.props.colSpan || !members.every(member => firstRow(member))) return group;
+    return cloneElement(group, {}, [heading, ...sortedRows(members, index, direction)]);
+  });
+}
+
 // Reorder React rows, keeping each row's controls, links and expansion together.
-export function SortableDataTable({children, sortState, onSortChange, headerLeadingControls, ...props}: ComponentProps<"table"> & {
+export function SortableDataTable({children, sortState, onSortChange, headerLeadingControls, groupedSortColumns, ...props}: ComponentProps<"table"> & {
   sortState?: SortState<string>;
   onSortChange?: (next: SortState<string>) => void;
   headerLeadingControls?: Record<string, ReactNode>;
+  groupedSortColumns?: readonly string[];
 }) {
   const [localSort, setSort] = useState<SortState<string>>(null);
   const sort = sortState === undefined ? localSort : sortState;
@@ -82,13 +103,10 @@ export function SortableDataTable({children, sortState, onSortChange, headerLead
   return <table {...props}>{parts.map(part => {
     if (part === head) return cloneElement(head, {}, cloneElement(header, {}, headings));
     if (!sort || sortIndex < 0 || !element(part) || tag(part) !== "tbody") return part;
-    const rows = childrenOf(part).map(node => {
-      const cells = childrenOf(firstRow(node)!);
-      const value = sortValue(textOf(cells[sortIndex]));
-      return {node, value};
-    });
-    rows.sort((a,b) => compareSortableValues(a.value, b.value,
-      typeof a.value === "number" && typeof b.value === "number" ? "number" : "text", sort.direction));
-    return cloneElement(part, {}, rows.map(r => r.node));
+    const rows = childrenOf(part);
+    const sorted = groupedSortColumns?.includes(sort.column)
+      ? sortGroupedRows(rows, sortIndex, sort.direction)
+      : sortedRows(rows, sortIndex, sort.direction);
+    return cloneElement(part, {}, sorted);
   })}</table>;
 }

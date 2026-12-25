@@ -10,16 +10,17 @@ export type BasketMetricSummary = {
   metrics: { label: string; value: string }[];
   notice: string; warning?: boolean; status?: "loading" | "error";
 };
-export function CredxPopup({ title, eyebrow, onClose, children, footer, footerExtra, tools, footerNote = "Display only · Orders unchanged", covered = false, details = false, wide = false }: {
+export function CredxPopup({ title, eyebrow, onClose, children, footer, footerExtra, tools, footerNote = "Display only · Orders unchanged", covered = false, details = false, wide = false, portalTarget, returnFocusTo }: {
   title: string; eyebrow: string; onClose: () => void; children: ReactNode;
   footer: ReactNode; footerNote?: ReactNode; footerExtra?: ReactNode; tools?: ReactNode; covered?: boolean; details?: boolean; wide?: boolean;
+  portalTarget?: HTMLElement | null; returnFocusTo?: HTMLElement;
 }) {
   const panel = useRef<HTMLElement>(null);
   useEffect(() => {
-    const opener = document.activeElement as HTMLElement | null;
+    const opener = returnFocusTo ?? document.activeElement as HTMLElement | null;
     panel.current?.focus();
     return () => { if (opener?.isConnected) opener.focus(); };
-  }, []);
+  }, [returnFocusTo]);
   useEffect(() => {
     if (!covered && panel.current && !panel.current.contains(document.activeElement)) {
       (panel.current.querySelector<HTMLElement>('[aria-haspopup="dialog"]') ?? panel.current).focus();
@@ -51,16 +52,17 @@ export function CredxPopup({ title, eyebrow, onClose, children, footer, footerEx
           {footerExtra ? <div className={styles.footerExtra}>{footerExtra}</div> : null}
         </footer>
       </section>
-    </div>, document.body,
+    </div>, portalTarget ?? document.body,
   );
 }
 /** Presentation only: values and audit detail come from the existing calculation. */
-export function BasketMetricPopup({ title, eyebrow, summary, children, onClose, wide = false, calculation, covered = false }: {
+export function BasketMetricPopup({ title, eyebrow, summary, children, onClose, wide = false, calculation, covered = false, portalTarget, returnFocusTo }: {
   title: string; eyebrow: string; summary: BasketMetricSummary; children: ReactNode; onClose: () => void; wide?: boolean; calculation?: ReactNode; covered?: boolean;
+  portalTarget?: HTMLElement | null; returnFocusTo?: HTMLElement;
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   return <>
-    <CredxPopup title={title} eyebrow={eyebrow} onClose={onClose} covered={detailsOpen || covered} wide={wide}
+    <CredxPopup title={title} eyebrow={eyebrow} onClose={onClose} covered={detailsOpen || covered} wide={wide} portalTarget={portalTarget} returnFocusTo={returnFocusTo}
       tools={<button type="button" className={`${styles.iconButton} ${styles.menuButton}`} aria-label="Calculation details" title="Calculation details" aria-haspopup="dialog" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(true)}><Menu size={21} aria-hidden="true" /></button>}
       footer={<button type="button" className={styles.button} onClick={onClose}>Done</button>}>
       <div className={styles.hero} aria-live="polite">
@@ -70,7 +72,7 @@ export function BasketMetricPopup({ title, eyebrow, summary, children, onClose, 
       <p className={`${styles.notice} ${summary.warning ? styles.warning : ""}`} role={summary.status === "error" ? "alert" : summary.status === "loading" ? "status" : undefined}>{summary.notice}</p>
       {calculation && <div className={styles.calculation}>{calculation}</div>}
     </CredxPopup>
-    {detailsOpen && <CredxPopup title="Behind the number" eyebrow={`${eyebrow} / ${title}`} covered={covered} details onClose={() => setDetailsOpen(false)}
+    {detailsOpen && <CredxPopup title="Behind the number" eyebrow={`${eyebrow} / ${title}`} covered={covered} details portalTarget={portalTarget} onClose={() => setDetailsOpen(false)}
       footer={<button type="button" className={styles.button} onClick={() => setDetailsOpen(false)}><ArrowLeft size={16} aria-hidden="true" />Back to summary</button>}>
       <div className={styles.detailHeading}>Calculation & source history</div>
       <div className={styles.details}>{children}</div>
