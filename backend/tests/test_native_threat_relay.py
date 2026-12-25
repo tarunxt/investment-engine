@@ -188,6 +188,20 @@ async def test_accepting_stage2_creates_claim_at_merge_before_any_scorecard(nati
         assert queued["status"] == "queued" and queued["revision_id"] == record["id"] and queued["expected"] == 2
         assert queued["holdings_expected"] == 1 and queued["holdings_quality"] is None
         assert (await stage3_status(db, 8, market, 42))["status"] == "blocked"
+        # Request creation and all read projections share the fixture clock.
+        # Advancing it must still expose actual expiry instead of weakening
+        # the runtime gate to make a time-dependent fixture pass.
+        class ExpiredClock(datetime):
+            @classmethod
+            def now(cls, zone):
+                return (NOW + relay.REQUEST_TIME + timedelta(seconds=1)).astimezone(zone)
+
+        with monkeypatch.context() as advanced:
+            advanced.setattr(native_threat_read, "datetime", ExpiredClock)
+            expired = await stage3_status(db, 7, market, 42)
+            assert expired["status"] == "failed"
+            assert expired["detail"] == "The native task did not publish before the request expired."
+        assert (await stage3_status(db, 7, market, 42))["status"] == "queued"
     request_id = queued["request_id"]
     message = wake_message(request_id, 1, "task@example.test")
     assert message.get_content().splitlines() == ["Cred-X native Threat Analysis wake-up", f"Request-ID: {request_id}"]
