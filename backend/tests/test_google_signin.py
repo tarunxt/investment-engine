@@ -158,3 +158,58 @@ async def test_concurrent_signup_reuses_winner():
                          rollback=AsyncMock())
     assert await service.resolve_google_user(db, 'winner@gmail.com') is winner
     db.rollback.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_existing_google_login_records_verified_email_only_after_valid_proof(signed_identity, monkeypatch):
+    from importlib import import_module
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import Session
+    from app.domains.jobs.models import Job  # noqa: F401
+    from app.domains.prompts.models import Prompt  # noqa: F401
+    from app.domains.auth.models import User, UserProfile, ActivityLog, UserRole
+    from app.domains.auth.schemas import GoogleSignInRequest
+    routes = import_module("app.domains.auth.router")
+
+    engine = create_engine("sqlite://")
+    for table in (User.__table__, UserProfile.__table__, ActivityLog.__table__):
+        table.create(engine)
+    monkeypatch.setenv("GOOGLE_SIGNIN_CLIENT_ID", "test-client")
+    issue = AsyncMock(return_value={"access_token": "fixture-access", "refresh_token": "fixture-refresh"})
+    monkeypatch.setattr(routes, "SessionLifecycle", lambda _: SimpleNamespace(issue=issue))
+    monkeypatch.setattr(routes, "SqlSessionFamilies", lambda db: db)
+    try:
+        with Session(engine, expire_on_commit=False) as session:
+            db = SimpleNamespace(execute=AsyncMock(side_effect=session.execute),
+                                 flush=AsyncMock(side_effect=session.flush),
+                                 rollback=AsyncMock(side_effect=session.rollback),
+                                 commit=AsyncMock(side_effect=session.commit), add=session.add)
+            user = await service.resolve_google_user(db, "owner@gmail.com")
+            user.is_verified = False
+            user.role = UserRole.ADMIN
+            session.commit()
+            for claims in ({"email_verified": False}, {"aud": "wrong-client"}, {"exp": 1}):
+                with pytest.raises(HTTPException):
+                    await routes.google_login(GoogleSignInRequest(credential=signed_identity(**claims)), db)
+                assert not user.is_verified
+                issue.assert_not_awaited()
+            user.is_active = False
+            session.commit()
+            with pytest.raises(HTTPException):
+                await routes.google_login(GoogleSignInRequest(credential=signed_identity()), db)
+            assert not user.is_verified
+            issue.assert_not_awaited()
+            user.is_active = True
+            session.commit()
+            for _ in range(2):
+                response = await routes.google_login(GoogleSignInRequest(credential=signed_identity()), db)
+                assert response.user.id == user.id and response.user.is_verified
+                assert user.role == UserRole.ADMIN
+                assert response.access_token == "fixture-access"
+            assert issue.await_count == 2
+            assert len(session.scalars(select(ActivityLog).where(ActivityLog.action == "email_verified")).all()) == 1
+            session.expire_all()
+            assert session.get(User, user.id).is_verified
+    finally:
+        engine.dispose()
+

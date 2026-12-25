@@ -449,3 +449,28 @@ def test_recovery_mail_test_exact_narrow_route(monkeypatch):
     monkeypatch.setattr(recovery, "mail_test_authorized", lambda: False)
     assert not recovery_http_allowed("POST","/portfolio-exit-scans/mail-test/receipt")
     assert recovery_http_allowed("GET","/portfolio-exit-scans/mail-test/receipt")
+
+
+def test_non_incident_mail_test_designated_owner_when_unconfigured(monkeypatch):
+    from types import SimpleNamespace
+    from app.domains.portfolio_events import protective_mail_test as service
+    monkeypatch.setattr(service, "OWNER_EMAIL", "fixture@example.invalid")
+    async def run():
+        engine, factory = await setup()
+        settings = SimpleNamespace(protective_mail_owner_id=None, protective_mail_recipient=None,
+            smtp_host="fixture.example.invalid", smtp_port=587, smtp_user=None, smtp_password=None,
+            smtp_from_email="sender@example.invalid")
+        try:
+            async with factory() as db:
+                recipient, blocker = await service.approved_user(db, owner=1, settings=settings)
+                assert recipient == "fixture@example.invalid" and blocker is None
+                assert (await service.approved_user(db, owner=2, settings=settings))[0] is None
+                settings.protective_mail_owner_id = 1  # partial configuration fails closed
+                assert (await service.approved_user(db, owner=1, settings=settings))[0] is None
+                settings.protective_mail_owner_id = None
+                users = Base.metadata.tables["users"]
+                await db.execute(users.update().where(users.c.id == 1).values(is_verified=False))
+                assert (await service.approved_user(db, owner=1, settings=settings))[0] is None
+        finally:
+            await engine.dispose()
+    asyncio.run(run())

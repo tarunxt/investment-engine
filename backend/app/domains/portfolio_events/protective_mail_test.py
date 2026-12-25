@@ -10,9 +10,10 @@ from email.message import EmailMessage
 from functools import partial
 from html import escape
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.core.protective_mail_approval import APPROVAL_UNTIL, mail_test_authorized
+from app.domains.auth.sidebar_visibility import OWNER_EMAIL
 from app.infrastructure.database.base import Base
 from .protective_mail import Delivery, MAX_ATTEMPTS, RETRY_DELAYS, send_private_smtp
 from .protective_models import ProtectiveMailTest
@@ -41,19 +42,26 @@ def append_history(row, now, state, code):
 
 
 async def approved_user(db, *, owner, settings, lock=False):
-    if owner != settings.protective_mail_owner_id or not settings.protective_mail_recipient:
-        return "Approved protective mailbox owner not configured or not matched"
     users = Base.metadata.tables["users"]
-    query = select(users.c.email, users.c.is_verified, users.c.is_active).where(users.c.id == owner)
+    configured_owner, configured_email = settings.protective_mail_owner_id, settings.protective_mail_recipient
+    # The test is authorized for the already designated project owner, not a
+    # caller-supplied mailbox. With no protective-mail configuration at all,
+    # use the established owner identity solely for this one-time test.
+    fallback = configured_owner is None and not configured_email
+    if not fallback and (owner != configured_owner or not configured_email):
+        return None, "Approved protective mailbox owner not configured or not matched"
+    expected = OWNER_EMAIL if fallback else configured_email
+    query = select(users.c.id, users.c.email, users.c.is_verified, users.c.is_active).where(
+        func.lower(users.c.email) == expected.lower())
     if lock:
         query = query.with_for_update()
-    user = (await db.execute(query)).first()
-    if not user or not user.is_active or not user.is_verified or user.email != settings.protective_mail_recipient:
-        return "Registered verified private mailbox not matched"
+    matches = (await db.execute(query)).all()
+    if len(matches) != 1 or matches[0].id != owner or not matches[0].is_active or not matches[0].is_verified:
+        return None, "Registered verified private mailbox not matched"
     if (not settings.smtp_host or settings.smtp_port not in (465, 587)
             or bool(settings.smtp_user) != bool(settings.smtp_password) or not settings.smtp_from_email):
-        return "SMTP_NOT_QUALIFIED"
-    return None
+        return None, "SMTP_NOT_QUALIFIED"
+    return matches[0].email, None
 
 
 def public_receipt(row, now, *, blocker=None):
@@ -75,7 +83,7 @@ def public_receipt(row, now, *, blocker=None):
 
 
 async def read_test(db, *, owner, settings, now):
-    blocker = await approved_user(db, owner=owner, settings=settings)
+    _, blocker = await approved_user(db, owner=owner, settings=settings)
     row = await db.get(ProtectiveMailTest, owner)
     return public_receipt(row, now, blocker=blocker)
 
@@ -94,7 +102,7 @@ async def locked_test_row(db, *, owner, now):
 
 async def enqueue_test(db, *, owner, settings, now):
     """Persist receipt and release all locks before the response/SMTP attempt."""
-    blocker = await approved_user(db, owner=owner, settings=settings, lock=True)
+    _, blocker = await approved_user(db, owner=owner, settings=settings, lock=True)
     if blocker or not mail_test_authorized(now):
         return public_receipt(await db.get(ProtectiveMailTest, owner), now, blocker=blocker)
     row = await locked_test_row(db, owner=owner, now=now)
@@ -121,7 +129,7 @@ async def run_test(db, *, owner, settings, now, transport=None, clock=lambda: da
     Repeated POST never duplicates an accepted or ambiguous submission. Retry
     only explicit/pre-send failure and only within the time-bounded approval.
     """
-    blocker = await approved_user(db, owner=owner, settings=settings, lock=True)
+    recipient, blocker = await approved_user(db, owner=owner, settings=settings, lock=True)
     if blocker or not mail_test_authorized(now):
         return public_receipt(await db.get(ProtectiveMailTest, owner), now, blocker=blocker)
     row = await locked_test_row(db, owner=owner, now=now)
@@ -138,7 +146,7 @@ async def run_test(db, *, owner, settings, now, transport=None, clock=lambda: da
     row.attempts += 1
     append_history(row, now, "Sending", "SMTP_ATTEMPT")
     token = row.claim
-    message = test_message(row, settings.smtp_from_email, settings.protective_mail_recipient)
+    message = test_message(row, settings.smtp_from_email, recipient)
     await db.commit()
     if transport is None:
         transport = partial(send_private_smtp, host=settings.smtp_host, port=settings.smtp_port,

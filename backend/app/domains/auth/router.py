@@ -66,6 +66,12 @@ async def google_login(request: GoogleSignInRequest, db: AsyncSession = Depends(
     client_id = await google_signin_client_id(db)
     email = await run_in_threadpool(verify_google_identity, request.credential, client_id)
     user = await resolve_google_user(db, email)
+    # Only the successfully verified Google credential and unique active account
+    # resolution above may establish verification for a pre-existing account.
+    if not user.is_verified:
+        user.is_verified = True
+        db.add(ActivityLog(user_id=user.id, action="email_verified",
+                           details="Email verified by successful Google sign-in"))
     user.last_login = datetime.utcnow()
     db.add(ActivityLog(user_id=user.id, action="login", details="User logged in with Google"))
     tokens = await SessionLifecycle(SqlSessionFamilies(db)).issue(user)
@@ -377,3 +383,4 @@ async def update_profile(
     await db.commit()
 
     return {"message": "Profile updated successfully"}
+
