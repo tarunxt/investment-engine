@@ -107,11 +107,18 @@ async def get_us_risk(
 async def get_current_exit_coverage(
     market: Literal["india", "us"], response: Response,
     db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
+    threat_run: int | None = None,
 ):
     """Latest saved owner-scoped holdings only; independent of a rebalance."""
     from .exit_read import current_exit_coverage
 
     response.headers["Cache-Control"] = "private, no-store"
+    if threat_run is not None:
+        from .native_threat_read import stage3_status
+
+        if threat_run < 1:
+            raise HTTPException(422, "A positive workflow sequence is required.")
+        return await stage3_status(db, user.id, market, threat_run)
     return await current_exit_coverage(db, user.id, market)
 
 

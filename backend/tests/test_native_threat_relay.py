@@ -1,0 +1,218 @@
+"""Offline relay, correlation, and receipt integration checks in both markets."""
+
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from fastapi import FastAPI
+import httpx
+from pydantic import SecretStr
+import pytest
+from sqlalchemy import func, select
+
+from app.core.recovery import recovery_http_allowed, recovery_tasks
+from app.domains.auth.models import User
+from app.domains.portfolio_events import exit_read, native_threat as relay, native_threat_router as routes
+from app.domains.portfolio_events.native_threat_evidence import SCORE_VERSION
+from app.domains.portfolio_events.native_threat_model import NativeThreatRequest as Request
+from app.domains.portfolio_events.native_threat_read import add_native_assessment, stage3_status
+from app.domains.portfolio_events.native_threat_tasks import TASK, wake_message
+from app.domains.portfolio_events.risk_models import PortfolioRiskSnapshot
+from app.domains.scorecards import router as scorecards, storage
+from app.infrastructure.database.base import Base
+from test_auto_rebalance_audit_durability import audit_db, anyio_backend  # noqa: F401
+
+NOW = datetime(2026, 12, 25, 9, 32, tzinfo=UTC)
+ISIN = "INE000A01012"
+US_IDENTITY = 'us:["ABC-verified","XNAS","Common"]'
+SECRET = "offline-native-relay-credential-fixture-only"
+
+
+class Clock(datetime):
+    @classmethod
+    def now(cls, zone):
+        return NOW.astimezone(zone)
+
+
+@pytest.fixture
+async def native(audit_db, monkeypatch):
+    monkeypatch.setenv("CREDX_RECOVERY_MODE", "0")
+    monkeypatch.setattr(relay, "datetime", Clock)
+    monkeypatch.setattr(routes, "datetime", Clock)
+    monkeypatch.setattr(relay.settings, "native_threat_enabled", True)
+    monkeypatch.setattr(relay.settings, "native_threat_owner_id", 7)
+    monkeypatch.setattr(relay.settings, "native_threat_relay_secret", SecretStr(SECRET))
+    monkeypatch.setattr(relay.settings, "smtp_from_email", "owner@example.test")
+    monkeypatch.setattr(relay.settings, "smtp_host", "mail.example.test")
+    monkeypatch.setattr(relay.settings, "bullpen_stage1_completion_recipient", "task@example.test")
+    monkeypatch.setattr(exit_read, "read_verified_listings", lambda _: {"listings": [{
+        "instrument": "NASDAQ:ABC", "symbol": "ABC", "security_id": "ABC-verified",
+        "listing_mic": "XNAS", "share_class": "Common",
+    }]})
+    monkeypatch.setattr("app.domains.scorecards.tasks.warm_rebalance_sources.delay", lambda *_: None)
+    models = [Request, PortfolioRiskSnapshot, *relay.CAPTURE_MODELS.values()]
+    async with audit_db.engine.begin() as conn:
+        await conn.run_sync(lambda db: Base.metadata.create_all(db, tables=[model.__table__ for model in models]))
+    captures = {}
+    async with audit_db.sessions() as db:
+        user = await db.get(User, 7)
+        user.is_verified = True
+        for market, model in relay.CAPTURE_MODELS.items():
+            india = market == "india"
+            holdings = [{"exchange": "NSE", "tradingsymbol": "ABC", "isin": ISIN, "quantity": 1}] if india else [
+                {"symbol": "NASDAQ:ABC", "quantity": 1},
+            ]
+            capture = model(user_id=7, captured_at=NOW - timedelta(hours=1), snapshot_date=NOW.date(),
+                            holdings=holdings, holdings_count=1, **({} if india else {"raw_text": "fixture"}))
+            db.add(capture)
+            await db.flush()
+            captures[market] = capture
+        db.add(storage.Workflow(user_id=7, portfolio="indmoney_us", sequence=42, label="US fixture", status="failed"))
+        await db.commit()
+    app = FastAPI()
+    app.include_router(routes.router)
+
+    async def db_dependency():
+        async with audit_db.sessions() as db:
+            yield db
+
+    app.dependency_overrides[routes.get_async_db] = db_dependency
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://credx.test",
+                                 headers={"Authorization": f"Bearer {SECRET}"}) as client:
+        yield audit_db.sessions, captures, client
+
+
+def publication(packet, rows=()):
+    body = {key: packet[key] for key in ("market", "revision_id", "lease", "roster_digest")}
+    return {**body, "score_version": SCORE_VERSION, "rows": list(rows)}
+
+
+def submitted(packet, *, recommendation="Urgent Exit Review", source=None):
+    row = packet["rows"][0]
+    return {**{key: row[key] for key in ("row_id", "listing", "identity")}, "recommendation": recommendation,
+            "likelihood": 4, "impact": 4, "confidence": "medium", "sources": [source] if source else [],
+            "analysis": "Review the verified disclosure for implications over the next two sessions."}
+
+
+def test_single_ist_schedule_and_recovery_boundary(monkeypatch):
+    midnight = datetime(2026, 12, 24, 18, 30, tzinfo=UTC)
+    assert [relay.periodic_slot(midnight + timedelta(hours=hour, minutes=6)).astimezone(relay.INDIA).hour
+            for hour in range(0, 24, 3)] == list(range(0, 24, 3))
+    monkeypatch.setenv("CREDX_RECOVERY_MODE", "1")
+    assert "containment" in relay.admission(7)
+    assert not recovery_http_allowed("POST", "/portfolio-threat-relay/claim")
+    assert TASK not in recovery_tasks()
+    assert recovery_http_allowed("GET", "/portfolio-exit-scans/us")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
+async def test_accepting_stage2_creates_claim_at_merge_before_any_scorecard(native, monkeypatch, portfolio):
+    sessions, captures, client = native
+    market = relay.MARKETS[portfolio]
+    capture = captures[market]
+    manifest = {"owner_id": 7, "portfolio": portfolio, "market": market, "sequence": 42, "snapshot_id": capture.id,
+                "snapshot_selection": "latest",
+                "snapshot_at": capture.captured_at.isoformat(), "as_of": NOW.isoformat(), "swing_job_ids": [],
+                "stocks": [{"listing": "NSE:ABC" if market == "india" else "NASDAQ:ABC", "origin": "holding",
+                            "isin": ISIN, "identity": US_IDENTITY}],
+                "unresolved": [{"origin": "contender", "reason": "Share class unavailable"}]}
+    monkeypatch.setattr(scorecards, "publish_manifest", AsyncMock(return_value=manifest))
+    monkeypatch.setattr("app.domains.scorecards.rebalance_identity.merge_dual_venues", AsyncMock(return_value=manifest))
+    monkeypatch.setattr("app.domains.scorecards.screener_parameters.initialize", AsyncMock())
+    async with sessions() as db:
+        workflow = await db.scalar(select(storage.Workflow).where(storage.Workflow.portfolio == portfolio))
+        workflow.status = "running"
+        await db.commit()
+        body = scorecards.Publication(sequence=42, request_key="workflow-42", swing_job_ids=[], include_run_parameters=True)
+        record = await scorecards.publish(portfolio, body, db, SimpleNamespace(id=7))
+        assert (await scorecards.publish(portfolio, body, db, SimpleNamespace(id=7)))["id"] == record["id"]
+        assert await db.scalar(select(func.count()).select_from(Request)) == 1
+        assert not await db.scalar(select(storage.Stage.id).where(storage.of_kind("attempt")))
+        queued = await stage3_status(db, 7, market, 42)
+        assert queued["status"] == "queued" and queued["revision_id"] == record["id"] and queued["expected"] == 2
+        assert (await stage3_status(db, 8, market, 42))["status"] == "blocked"
+    request_id = queued["request_id"]
+    message = wake_message(request_id, 1, "task@example.test")
+    assert message.get_content().splitlines() == ["Cred-X native Threat Analysis wake-up", f"Request-ID: {request_id}"]
+    request = {"trigger": "stage2", "request_id": request_id}
+    denied = await client.post("/portfolio-threat-relay/claim", json=request, headers={"Authorization": "Bearer wrong"})
+    assert denied.status_code == 401
+    claimed = await client.post("/portfolio-threat-relay/claim", json=request)
+    assert claimed.status_code == 200, claimed.text
+    packet = claimed.json()["requests"][0]
+    assert packet["status"] == "running" and packet["market"] == market
+    assert "lease" not in (await client.post("/portfolio-threat-relay/claim", json=request)).json()["requests"][0]
+    publish = f"/portfolio-threat-relay/requests/{request_id}/publish"
+    unsigned = publication(packet, [submitted(packet)])
+    assert (await client.post(publish, json={**unsigned, "roster_digest": "0" * 64})).status_code == 409
+    assert (await client.post(publish, json={**unsigned, "rows": [submitted(packet)] * 2})).status_code == 422
+    accepted = await client.post(publish, json=unsigned)
+    assert accepted.status_code == 200, accepted.text
+    receipt = accepted.json()
+    assert receipt["status"] == "unverified" and receipt["assessed"] == 0 and receipt["published_at"]
+    independent = await client.get(publish.removesuffix("publish") + "receipt")
+    assert receipt == independent.json() == (await client.post(publish, json=unsigned)).json()
+    async with sessions() as db:
+        saved = await db.get(Request, request_id)
+        assert len(saved.result["rows"]) == 2
+        assert all(row["score"] is None and not row.get("alert") for row in saved.result["rows"])
+
+
+@pytest.mark.anyio
+async def test_periodic_uses_saved_holdings_on_closed_day_with_no_stage2_and_fences_capture(native):
+    sessions, captures, client = native
+    claim = await client.post("/portfolio-threat-relay/claim", json={"trigger": "periodic", "scheduled_for": "2026-12-25T15:00:00+05:30"})
+    assert claim.status_code == 200, claim.text
+    packets = {row["market"]: row for row in claim.json()["requests"]}
+    assert set(packets) == {"india", "us"}
+    assert all(packet["revision_id"] is None and packet["expected"] == 1 for packet in packets.values())
+    async with sessions() as db:
+        request = await db.get(Request, packets["india"]["request_id"])
+        request.lease_until = NOW - timedelta(seconds=1)
+        await db.commit()
+    renewed = (await client.post("/portfolio-threat-relay/claim", json={"trigger": "periodic"})).json()["requests"][0]
+    assert renewed["attempts"] == 2 and renewed["lease"] != packets["india"]["lease"]
+    old_url = f"/portfolio-threat-relay/requests/{renewed['request_id']}/publish"
+    assert (await client.post(old_url, json=publication(packets["india"]))).status_code == 409
+    async with sessions() as db:
+        india = await db.get(relay.CAPTURE_MODELS["india"], captures["india"].id)
+        india.holdings = [{**india.holdings[0], "quantity": 2}]
+        await db.commit()
+    assert (await client.post(old_url, json=publication(renewed))).status_code == 409
+    assert (await client.get(old_url.removesuffix("publish") + "receipt")).json()["status"] == "superseded"
+    async with sessions() as db:
+        assert await db.scalar(select(func.count()).select_from(Request)) == 2
+
+
+@pytest.mark.anyio
+async def test_partial_coverage_and_private_alert_uses_exact_archived_primary_notice(native, monkeypatch):
+    sessions, captures, client = native
+    india = captures["india"]
+    due = NOW - timedelta(minutes=30)
+    url = "https://www.nseindia.com/companies/abc/announcement.pdf"
+    notice = {"listing": "NSE:ABC", "reason": "Suspension of trading in ABC", "source_url": url,
+              "published_at": due.isoformat(), "received_at": (due + timedelta(minutes=1)).isoformat()}
+    async with sessions() as db:
+        db.add(PortfolioRiskSnapshot(user_id=7, market="india", capture_key=india.snapshot_date.isoformat(),
+               captured_at=india.captured_at, cutoff=due + timedelta(minutes=2), session_date=due.date(),
+               slot="test-preopen", kind="preopen", version="test-primary",
+               payload={"holdings": [{"listing": "NSE:ABC", "identity": ISIN}], "overnight": [notice]}))
+        india = await db.get(relay.CAPTURE_MODELS["india"], india.id)
+        india.holdings = [*india.holdings, {"exchange": "NSE", "tradingsymbol": "UNKNOWN", "quantity": 2}]
+        india.holdings_count = 2
+        await db.commit()
+    packet = (await client.post("/portfolio-threat-relay/claim", json={"trigger": "periodic"})).json()["requests"][0]
+    url = f"/portfolio-threat-relay/requests/{packet['request_id']}/publish"
+    response = await client.post(url, json=publication(packet))
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "partial" and response.json()["assessed"] == 1
+    monkeypatch.setattr("app.domains.portfolio_events.native_threat_read.datetime", Clock)
+    async with sessions() as db:
+        saved = await db.get(Request, packet["request_id"])
+        assert [row["recommendation"] for row in saved.result["rows"]] == ["Urgent Exit Review", "Unverified"]
+        assert saved.result["rows"][0]["score"] is None
+        projection = {"threat": {}, "capture_valid": True, "rows": [{"listing": "NSE:ABC", "identity": ISIN}]}
+        view = await add_native_assessment(db, 7, "india", india, projection)
+        assert view["rows"][0]["risk_exit_status"] == "Urgent Exit Review"
+        assert view["native_threat_alerts"][0]["id"] == view["rows"][0]["native_threat_alert"]["id"]
