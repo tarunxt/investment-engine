@@ -836,8 +836,11 @@ existing fragment views; direct visits, reload, browser back/forward,
 keyboard activation, the existing CSV output and strategy deep links, and
 both light/dark mobile and desktop must retain context. At narrow widths
 the active link must be reachable in the contained navigation strip, without
-page-level overflow or covering the content. Keep the sidebar and access
-controls, native fragment/query behavior, and broker/workflow behavior unchanged.
+page-level overflow or covering the content. At 320 CSS px, verify the entire
+active Rebalance link fits alongside the Strategies controls even with wider
+platform font metrics; do not weaken the geometry assertion. Keep the sidebar
+and access controls, native fragment/query behavior, and broker/workflow
+behavior unchanged.
 
 Offline guard:
 `CHROMIUM_PATH=/path/to/chromium node scripts/broker-portfolio-navigation-playwright.mjs`

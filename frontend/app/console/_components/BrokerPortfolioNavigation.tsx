@@ -58,11 +58,11 @@ export function BrokerPortfolioNavigation({ market, active, strategyMenu }: {
   }, [active, market, hasStrategyMenu]);
 
   return <>
-    <nav aria-label={`${broker} views`} className="fixed inset-x-0 top-0 z-[9] flex h-14 items-stretch border-b border-gray-200 bg-background pl-16 pr-4 max-[359px]:pr-2 lg:left-[var(--console-sidebar-width)] lg:px-6">
+    <nav aria-label={`${broker} views`} className="fixed inset-x-0 top-0 z-[9] flex h-14 items-stretch border-b border-gray-200 bg-background pl-16 pr-4 max-[359px]:pr-0 lg:left-[var(--console-sidebar-width)] lg:px-6">
       <div ref={strip} className="flex min-w-0 items-stretch overflow-x-auto">
         {tabs.map(({ id, label, href }) => (
           <a key={id} ref={id === active ? selected : undefined} href={href} aria-current={id === active ? 'page' : undefined}
-            className={`inline-flex items-center border-b-[3px] px-3 py-3 text-sm font-medium whitespace-nowrap focus-visible:outline-offset-2 ${id === active ? 'border-emerald-600 text-gray-950' : 'border-transparent text-gray-600 hover:text-gray-950'}`}>
+            className={`inline-flex items-center border-b-[3px] px-3 max-[359px]:px-2 py-3 text-sm font-medium whitespace-nowrap focus-visible:outline-offset-2 ${id === active ? 'border-emerald-600 text-gray-950' : 'border-transparent text-gray-600 hover:text-gray-950'}`}>
             {label}
           </a>
         ))}

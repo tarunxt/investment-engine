@@ -56,8 +56,12 @@ const server=createServer((req,res)=>{
   if(req.method!=='GET'){res.writeHead(405).end();return;}
   if(req.url==='/bundle.js'){res.setHeader('Content-Type','text/javascript');res.end(bundle.outputFiles[0].contents);return;}
   res.setHeader('Content-Type','text/html');
+  // Simulate wider platform font metrics at the smallest supported viewport.
+  const widerFont=new URL(req.url,'http://fixture.invalid').searchParams.has('wide-font')
+    ? 'nav[aria-label$=" views"] > div:first-child > a { letter-spacing: .7px; }' : '';
   res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-    <style>${css}</style><script>document.documentElement.classList.toggle('dark',sessionStorage.fixtureTheme==='dark');window.fetch=()=>{throw Error('Unexpected fixture API')};</script>
+    <style>${css}
+${widerFont}</style><script>document.documentElement.classList.toggle('dark',sessionStorage.fixtureTheme==='dark');window.fetch=()=>{throw Error('Unexpected fixture API')};</script>
     <div class="min-h-screen bg-background text-foreground" style="--console-sidebar-width:22rem">
     <aside class="fixed inset-y-0 left-0 hidden w-[var(--console-sidebar-width)] lg:block" aria-label="Fixture sidebar">Sidebar</aside>
     <div class="lg:pl-[var(--console-sidebar-width)]"><main id="shell" data-console-shell="authenticated" class="px-4 py-6 sm:px-6 lg:py-6"></main></div></div><script src="/bundle.js"></script>`);
@@ -116,6 +120,12 @@ try{
       // actual native link navigation, including both standalone pages.
       await page.goto(origin+absolute(0));
       await check(0,'entry');
+      if(width===320){
+        await page.goto(origin+base+'?wide-font=1'+workflow);
+        await check(0,'wider platform font metrics');
+        await page.goto(origin+absolute(0));
+        await check(0,'standard font restored');
+      }
       for(const i of [2,3,4,5,1,0]){
         await link(i).click();await page.waitForURL(origin+absolute(i));await check(i,'click');
       }
