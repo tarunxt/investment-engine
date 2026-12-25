@@ -7,7 +7,8 @@ import { useRef, type ReactNode } from "react";
 import { CircleMinus, Maximize2, Menu, Minimize2 } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 
-export type StageDestination = { onSelect: () => void } | { href: string; navigation?: StageNavigation };
+export type StageDestination = { onSelect: () => void } |
+  { href: string; navigation?: StageNavigation; documentNavigation?: boolean };
 export type TileAction = StageDestination & { label: string; danger?: boolean; disabled?: boolean };
 export type TileRemoval = { onSelect: () => void; disabled?: boolean };
 type TileDisclosure = { expanded: boolean; controls: string; onToggle: () => void };
@@ -31,7 +32,8 @@ export function WorkflowTileHeader({ tileId, title, status, openStage, actions =
   const label = <>{title}{status}</>;
   const titleClass = "cursor-pointer rounded-sm text-left underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-indigo-600";
   let heading = label;
-  const destination = navigation ? { href: stageSectionHref(navigation, "output"), navigation } : openStage;
+  const destination: StageDestination | undefined = navigation
+    ? { href: stageSectionHref(navigation, "output"), navigation } : openStage;
   const sections = navigation ? stageSections[navigation.kind] : [];
   const sectionLabels = new Set<string>([...sections.map(section => stageSectionLabels[section]), "Saved output", "Duration"]);
   const menu: TileAction[] = navigation ? [
@@ -42,10 +44,12 @@ export function WorkflowTileHeader({ tileId, title, status, openStage, actions =
     ...actions.filter(action => !sectionLabels.has(action.label)),
     { label: "Run This Stage", href: stageRunHref(navigation) },
   ] : stageMenuActions(actions, openStage);
-  if (destination) {
-    heading = "href" in destination
-      ? <StageOpenLink href={destination.href} navigation={destination.navigation} className={titleClass}>{label}</StageOpenLink>
-      : <button type="button" onClick={destination.onSelect} className={titleClass}>{label}</button>;
+  if (destination && "href" in destination) {
+    heading = destination.documentNavigation
+      ? <a href={destination.href} className={titleClass}>{label}</a>
+      : <StageOpenLink href={destination.href} navigation={destination.navigation} className={titleClass}>{label}</StageOpenLink>;
+  } else if (destination) {
+    heading = <button type="button" onClick={destination.onSelect} className={titleClass}>{label}</button>;
   }
   if (remove && !navigation) menu.push({ label: "Remove", danger: true, ...remove });
   const toggleLabel = disclosure && `${disclosure.expanded ? "Collapse" : "Expand"} ${title} details`;
@@ -80,7 +84,9 @@ export function WorkflowTileMenu({ title, actions }: { title: string; actions: T
       aria-label={`${title} actions`} className="z-50 grid max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-40 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
       onCloseAutoFocus={event => { if (selected.current) event.preventDefault(); }}>
       {actions.map(action => "href" in action ? <DropdownMenu.Item key={action.label} asChild>
-        <StageOpenLink href={action.href} navigation={action.navigation} className={itemClass + usual}>{action.label}</StageOpenLink>
+        {action.documentNavigation
+          ? <a href={action.href} className={itemClass + usual}>{action.label}</a>
+          : <StageOpenLink href={action.href} navigation={action.navigation} className={itemClass + usual}>{action.label}</StageOpenLink>}
       </DropdownMenu.Item> : <DropdownMenu.Item key={action.label} disabled={action.disabled}
         className={itemClass + (action.danger ? " text-red-700 data-[highlighted]:bg-red-50" : usual)} onSelect={() => {
         selected.current = true;
