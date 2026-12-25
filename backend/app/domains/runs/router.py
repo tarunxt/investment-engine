@@ -239,6 +239,7 @@ def _timestamp_sort_key(value: datetime) -> float:
 
 def _serialize_auto_rebalance_job(job: Job, provenance: dict | None = None) -> AutoRebalanceJobDetailResponse:
     from app.domains.jobs.schemas import JobResponse
+    from app.domains.jobs.public_projection import public_value
     job = JobResponse.model_validate(job)
     return AutoRebalanceJobDetailResponse(
         id=job.id,
@@ -254,7 +255,7 @@ def _serialize_auto_rebalance_job(job: Job, provenance: dict | None = None) -> A
         web_search_used=job.web_search_used,
         web_search_queries=job.web_search_queries,
         web_sources=job.web_sources,
-        runtime_metadata_json=job.runtime_metadata_json,
+        runtime_metadata_json=public_value(job.runtime_metadata_json),
         output_provenance=provenance,
         created_at=job.created_at,
         updated_at=job.updated_at,
@@ -304,6 +305,14 @@ def _stage_response(
             status = derived_status
     partial_count = sum(_status_value(job.status) == "partial" for job in jobs)
     summary = dict(event.summary_json or {}) if event else {}
+    paid_recovery = []
+    if stage == "swing":
+        for job in jobs:
+            recovery = (job.runtime_metadata_json or {}).get("paid_job_recovery")
+            if recovery and recovery.get("state") != "published":
+                paid_recovery.append({"job_id": job.id, **recovery})
+        if paid_recovery:
+            summary["paid_job_recovery"] = paid_recovery
     if stage == "actionables" and summary.get("prior_frozen_final"):
         summary["partial_notice"] = summary.get("run_status") if status == "partial" else None
     costed_jobs = [job.estimated_cost for job in jobs if job.estimated_cost is not None]
@@ -337,7 +346,8 @@ def _stage_response(
         summary=summary,
         error_message=(
             None if partial_count and not failed_jobs else (
-                event.error_message if event and event.error_message
+                "Swing paid-job persistence requires reconciliation; no automatic provider replay."
+                if paid_recovery else event.error_message if event and event.error_message
                 else (failed_jobs[-1].error_message if failed_jobs else None)
             )
         ),

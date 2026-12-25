@@ -9,6 +9,7 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from app.domains.jobs.execution_progress import capture
+from app.domains.jobs.persistence_recovery import RECEIPTS, retry_db, returned_receipt
 
 from app.domains.jobs.models import Job
 from app.shared.types import JobStatus
@@ -134,13 +135,15 @@ class ExecutionOwnership:
     def _renew(self):
         while not self.stop_event.wait(self.interval):
             try:
-                with self.session_factory() as session:
-                    checkpoint(session, self.job_id, self.token)
+                def renew():
+                    with self.session_factory() as session:
+                        checkpoint(session, self.job_id, self.token)
+                retry_db(renew)
             except Exception:
                 self.block()
                 return
 
-    def _call_checkpoint(self, *, begin):
+    def _call_checkpoint(self, *, begin, receipt_id=None):
         if self.lost_event.is_set():
             raise LostExecutionOwner("Ownership renewal or provider call failed")
         try:
@@ -152,7 +155,17 @@ class ExecutionOwnership:
                     raise LostExecutionOwner("Ownership renewal failed during checkpoint lock")
                 now = timestamp()
                 pending = record.get("pending_calls", 0)
+                pending_ids = list(record.get("pending_receipt_ids", []))
+                if begin and receipt_id:
+                    if receipt_id in pending_ids:
+                        raise LostExecutionOwner("Duplicate provider call admission")
+                    pending_ids.append(receipt_id)
+                elif not begin and receipt_id:
+                    if receipt_id not in pending_ids:
+                        raise LostExecutionOwner("Missing provider call admission")
+                    pending_ids.remove(receipt_id)
                 save_claim(job, capture({**record, "provider_started": True,
+                                "pending_receipt_ids": pending_ids,
                                 "pending_calls": pending + 1 if begin else max(0, pending - 1)},
                                 "call_started" if begin else "call_returned", now))
                 session.commit()
@@ -162,11 +175,48 @@ class ExecutionOwnership:
             self.block()
             raise
 
-    def before_call(self):
-        self._call_checkpoint(begin=True)
+    def before_call(self, *, receipt_id=None):
+        self._call_checkpoint(begin=True, receipt_id=receipt_id)
 
-    def after_call(self):
-        self._call_checkpoint(begin=False)
+    def after_call(self, *, response=None, receipt_id=None):
+        if response is None:
+            self._call_checkpoint(begin=False, receipt_id=receipt_id)
+            return
+        # The identity is fixed before entering the adapter. A lost COMMIT ack
+        # must read the exact receipt before attempting the write again.
+        receipt = returned_receipt(receipt_id, response)
+        def persist():
+            with self.session_factory() as session:
+                job = locked_job(session, self.job_id)
+                record = (job.runtime_metadata_json or {}).get(KEY, {}) if job else {}
+                existing = next((item for item in record.get(RECEIPTS, [])
+                                 if item.get("id") == receipt_id), None)
+                if existing is not None:
+                    if (record.get("owner_token") != self.token
+                            or existing.get("sha256") != receipt["sha256"]):
+                        raise LostExecutionOwner("Conflicting paid response receipt")
+                    session.rollback()
+                    return
+                if self.lost_event.is_set():
+                    raise LostExecutionOwner("Ownership lost before paid receipt persistence")
+                job, record = require_owner(session, self.job_id, self.token)
+                pending_ids = record.get("pending_receipt_ids", [])
+                if (not receipt_id or receipt_id not in pending_ids
+                        or record.get("pending_calls", 0) <= 0):
+                    raise LostExecutionOwner("No admitted provider call for receipt")
+                save_claim(job, capture({
+                    **record, RECEIPTS: [*record.get(RECEIPTS, []), receipt],
+                    "pending_receipt_ids": [item for item in pending_ids if item != receipt_id],
+                    "pending_calls": record["pending_calls"] - 1,
+                }, "call_returned", timestamp()))
+                session.commit()
+        try:
+            retry_db(persist)
+            if self.lost_event.is_set():
+                raise LostExecutionOwner("Ownership lost after paid receipt persistence")
+        except Exception:
+            self.block()
+            raise
 
     def close(self):
         self.stop_event.set()

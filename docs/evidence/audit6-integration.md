@@ -35,3 +35,15 @@ Actual-component offline browser checks cover Dashboard, Events/Threats, model e
 Integrated backend checks: 251 passed, 3 explicitly skipped PostgreSQL cases (no acknowledged disposable local target). Local Python is 3.12; CI uses 3.13. Baseline comparisons reproduce the new A6-14/A6-16 regressions. Existing deprecation warnings remain.
 
 The complete required frontend and backend CI suites, build/runtime checks and authenticated production read-back are release gates. Synthetic local evidence is recorded privately; an implementation change is not proof that historical or service findings are closed.
+
+## Recurring extension — Swing paid-response recovery (India and US)
+
+Cross-reference A6-14/A6-16/A6-18 and the A11-002 continuity root; do not count
+as three new findings. On both saved Swing Duration views, verify a DB disconnect
+after provider return is explicitly distinct from provider failure or no-result.
+Read back original job status, response-hash-verified row coverage, sibling
+outcomes, and saved estimated costs. A receipt/reconciliation hold disables the
+ordinary failed-item rerun control for that job; a new scan is a separate paid
+operation. Verify no private receipt payload is projected. A recovered receipt
+is not a published output or listing-identity validation. Candidate CI, exact
+served SHA and both authenticated views remain release acceptance gates.
