@@ -89,16 +89,17 @@ def evaluate_row(expected, submitted, *, market, cutoff, now, archived):
     if not expected["identity"]:
         return unverified(expected, expected.get("gap") or "Exact listing identity is unavailable.")
     sources = []
-    trusted = {}
+    verified_source_urls = set()
     for source in submitted.sources if submitted else []:
         group = host_group(source.url, market)
         if group and cutoff - LOOKBACK <= source.published_at <= cutoff and source.published_at <= source.checked_at <= now:
             archive = archived.get(source.url)
-            if archive and timestamp(archive.get("published_at")) == source.published_at:
-                trusted[source.url] = archive
+            archive_match = archive is not None and timestamp(archive.get("published_at")) == source.published_at
+            if archive_match:
+                verified_source_urls.add(source.url)
             sources.append({**source.model_dump(mode="json"), "primary": group in PRIMARY[market],
-                            "archive_match": source.url in trusted,
-                            "fact": trusted[source.url]["reason"] if source.url in trusted else source.fact})
+                            "archive_match": archive_match,
+                            "fact": archive["reason"] if archive_match else source.fact})
     # Qualification relies on an exact-identity primary notice already retained
     # by the server. Model confidence, severity and recommendation cannot open
     # an urgent review on their own, or suppress one already established here.
@@ -107,7 +108,7 @@ def evaluate_row(expected, submitted, *, market, cutoff, now, archived):
     if critical:
         result = critical_result(expected, market, sources, critical)
         if (submitted and submitted.recommendation in {"Monitor", "Urgent Exit Review"} and submitted.confidence
-                and submitted.likelihood and submitted.impact and critical["source_url"] in trusted):
+                and submitted.likelihood and submitted.impact and critical["source_url"] in verified_source_urls):
             result.update(score=4 * submitted.likelihood * submitted.impact, likelihood=submitted.likelihood,
                           impact=submitted.impact, confidence=submitted.confidence, horizon=submitted.horizon,
                           changes=submitted.changes)
@@ -116,7 +117,7 @@ def evaluate_row(expected, submitted, *, market, cutoff, now, archived):
         return unverified(expected, "The native task returned no evidence for this listing.")
     if submitted.recommendation == "Unverified":
         return unverified(expected, submitted.analysis, sources)
-    if not trusted or submitted.confidence is None or submitted.likelihood is None or submitted.impact is None:
+    if not verified_source_urls or submitted.confidence is None or submitted.likelihood is None or submitted.impact is None:
         return unverified(expected, "No matching primary publication in the saved evidence window. " + submitted.analysis, sources)
     # An individual filing can't attest that all issuer, sector, and market
     # channels were searched through the cutoff. Preserve that coverage gap.
@@ -132,9 +133,11 @@ def evaluate_row(expected, submitted, *, market, cutoff, now, archived):
 
 def critical_result(expected, market, sources, critical):
     url, published = critical["source_url"], critical["published_at"]
-    if not any(item["url"] == url for item in sources):
-        sources = [{"url": url, "fact": critical["reason"], "published_at": published,
-                    "checked_at": critical["received_at"], "primary": True, "archive_match": True}, *sources]
+    verified_source = next((item for item in sources if item["url"] == url and item["archive_match"]), None)
+    if verified_source is None:
+        verified_source = {"url": url, "fact": critical["reason"], "published_at": published,
+                           "checked_at": critical["received_at"], "primary": True, "archive_match": True}
+    sources = [verified_source] + [item for item in sources if item["url"] != url]
     result = {**expected, "recommendation": "Urgent Exit Review", "score": None, "severity": "critical",
               "confidence": "high", "analysis": critical["reason"], "sources": sources}
     if expected["held"]:
