@@ -1,4 +1,5 @@
 import { chartBindings } from "./fixtures/tradingview-bindings.mjs";
+import { addRecoveredProtectionFixture, technicalProtectionFixture, protectionFixtureCards } from "./fixtures/technical-protection.mjs";
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -11,6 +12,7 @@ function load(path, bindings={}) { bindings = { SortableDataTable: "table", ...c
 sharedColumnBindings = load('../lib/basketColumnPreferences.ts');
 sharedColumnBindings.scorecardMean = load('../lib/independentScorecards.ts').scorecardMean;
 const submissionSafety=load('../lib/basketSubmissionSafety.ts');
+const { readTechnicalProtection, projectTechnicalProtection } = load('../lib/technicalProtection.ts');
 const reviewDialogHooks=load('../hooks/useReviewDialog.ts',{useRef:initial=>({current:initial}),useEffect:()=>{},useCallback:fn=>fn});
 const draftMath=load('../lib/basketEditableDraft.ts');
 const cashMath = load('../lib/zerodhaCashAllocation.ts');
@@ -18,6 +20,136 @@ const strategyMath = load('../lib/basketStrategyAllocation.ts');
 const parameterMath=load('../lib/portfolioParameters.ts');
 Object.assign(sharedColumnBindings, cashMath, strategyMath, parameterMath);
 const math=load('../lib/basketDisplayCalculations.ts');
+
+function protectionReader(fixture) {
+  const calls = [];
+  const signal = new AbortController().signal;
+  const api = {
+    read: async (id, card, latest, requestSignal) => {
+      assert.equal(id, fixture.pin.revisionId);
+      assert.equal(card, undefined);
+      assert.equal(latest, false);
+      assert.equal(requestSignal, signal);
+      calls.push(id);
+      return fixture.detail;
+    },
+    result: async (id, review, requestSignal) => {
+      assert.equal(review, false);
+      assert.equal(requestSignal, signal);
+      calls.push(id);
+      if (!fixture.outputs[id]) throw new Error("Fixture read unavailable");
+      return fixture.outputs[id];
+    },
+  };
+  return { calls, read: () => readTechnicalProtection(api, fixture.market, fixture.pin, signal) };
+}
+
+for (const market of ["india", "us"]) {
+  test(`technical protection reconciles every ${market} listing and each metric against its four saved attempts`, async () => {
+    const fixture = technicalProtectionFixture(market);
+    const before = structuredClone(fixture);
+    const reader = protectionReader(fixture);
+    const evidence = await reader.read();
+    assert.deepEqual(reader.calls, [700, 701, 702, 703, 704]);
+    const [complete, partial, empty] = fixture.listings.map(row => projectTechnicalProtection(evidence, market, row));
+    for (const [projection, status, counts] of [
+      [complete, "Verified", [4, 4, 4]], [partial, "Partial", [2, 3, 1]], [empty, "Unverified", [0, 0, 0]],
+    ]) {
+      assert.equal(projection.status, status);
+      assert.deepEqual(Object.values(projection.averages).map(metric => metric.count), counts);
+      assert.deepEqual(projection.sources.map(source => source.card), protectionFixtureCards);
+    }
+    assert.deepEqual(Object.values(complete.averages).map(metric => metric.display), ["100.0025", "121.00", "0.25"]);
+    assert.deepEqual(Object.values(partial.averages).map(metric => metric.display), ["110.0025", "126.00", "0.30"]);
+    assert.deepEqual(Object.values(empty.averages).map(metric => metric.display), [null, null, null]);
+    assert.equal(complete.averages.atr14.terms[0], "0.1000000000000000000000000001");
+    assert.deepEqual(complete.sources.map(source => source.proposal.support_date),
+      ["2026-10-21", "2026-10-22", "2026-10-23", "2026-10-24"]);
+    assert.match(partial.sources[1].exclusions.support, /prior support bar date/);
+    assert.match(partial.sources[3].exclusions.atr14, /No confirmed setup/);
+    assert.match(empty.sources[0].reason, /exact exchange and listing/);
+    assert.match(empty.sources[1].reason, /input cutoff/);
+    assert.match(empty.sources[2].reason, /identity/);
+    assert.equal(empty.sources[3].reason, "60 verified adjusted completed sessions required");
+    assert.deepEqual(fixture, before);
+  });
+}
+
+test("technical protection refuses conflicting archives, currencies, bases and duplicate receipts", async () => {
+  const fixture = technicalProtectionFixture("us");
+  const receipt = id => fixture.outputs[id].technical_protection.rows[0];
+  receipt(701).bar_revision = "other-capture";
+  let evidence = await protectionReader(fixture).read();
+  let projection = projectTechnicalProtection(evidence, "us", fixture.listings[0]);
+  assert.deepEqual(Object.values(projection.averages).map(metric => metric.count), [0, 0, 0]);
+  assert.ok(projection.sources.every(source => /Conflicting completed-bar revisions/.test(source.reason)));
+  receipt(701).bar_revision = receipt(702).bar_revision;
+  receipt(702).currency = "INR";
+  receipt(703).basis = "nasdaq-continuous";
+  fixture.outputs[704].technical_protection.rows.push({ ...receipt(704) });
+  evidence = await protectionReader(fixture).read();
+  projection = projectTechnicalProtection(evidence, "us", fixture.listings[0]);
+  assert.deepEqual(Object.values(projection.averages).map(metric => metric.count), [1, 1, 1]);
+  assert.match(projection.sources[2].reason, /adjustment basis/);
+  assert.match(projection.sources[3].reason, /Duplicate/);
+});
+
+test("technical protection fails closed on stale inputs and preserves full saved decimal precision", async () => {
+  const fixture = technicalProtectionFixture("india");
+  for (const output of Object.values(fixture.outputs)) output.technical_protection.rows[0].atr14 = "0.1000499999999999999999999999";
+  fixture.outputs[701].technical_protection.rows[0].received_at = "2026-10-28T14:00:01Z";
+  fixture.outputs[702].revision_id = 699;
+  fixture.outputs[703].as_of = "2026-10-27T14:00:00Z";
+  let projection = projectTechnicalProtection(await protectionReader(fixture).read(), "india", fixture.listings[0]);
+  assert.equal(projection.averages.atr14.count, 1);
+  assert.equal(projection.averages.atr14.display, "0.10");
+  assert.match(projection.sources[1].reason, /input revision/);
+  assert.match(projection.sources[2].reason, /cutoff/);
+  fixture.detail.manifest.sequence += 1;
+  const reader = protectionReader(fixture);
+  projection = projectTechnicalProtection(await reader.read(), "india", fixture.listings[0]);
+  assert.equal(projection.averages.atr14.display, null);
+  assert.deepEqual(reader.calls, [700]);
+});
+
+test("technical protection includes a unique prior unscored attempt without substituting ambiguous or late attempts", async () => {
+  const fixture = technicalProtectionFixture("india");
+  const [first, second, third] = protectionFixtureCards;
+  delete fixture.pin.attempts[first];
+  delete fixture.pin.attempts[second];
+  delete fixture.pin.attempts[third];
+  fixture.detail.attempts.push({ card: first, id: 721 }, { card: second, id: 707 });
+  fixture.detail.attempts.find(ref => ref.card === third).id = 722;
+  delete fixture.outputs[704];
+  const reader = protectionReader(fixture);
+  const projection = projectTechnicalProtection(await reader.read(), "india", fixture.listings[0]);
+  assert.deepEqual(reader.calls, [700, 701, 704]);
+  assert.equal(projection.averages.support.count, 1);
+  assert.match(projection.sources[1].reason, /Multiple prior attempts/);
+  assert.match(projection.sources[2].reason, /No qualifying/);
+  assert.match(projection.sources[3].reason, /could not be read/);
+});
+
+test("technical protection reads a common immutable recovery receipt for a legacy final while enforcing the original decision cutoff", async () => {
+  const fixture = technicalProtectionFixture("us");
+  const observed = addRecoveredProtectionFixture(fixture);
+  const recovered = await protectionReader(fixture).read();
+  assert.deepEqual(recovered.recovery, { receiptId: 730, observedAt: observed });
+  const complete = projectTechnicalProtection(recovered, "us", fixture.listings[0]);
+  assert.equal(complete.status, "Verified");
+  assert.equal(complete.averages.support.display, "100.0025");
+  fixture.outputs[701].protective_history_research.rows[0].decision_at = "2026-10-29T20:00:00Z";
+  fixture.outputs[702].protective_history_research.rows[0].received_at = "2026-11-01T15:00:01Z";
+  const partial = projectTechnicalProtection(await protectionReader(fixture).read(), "us", fixture.listings[0]);
+  assert.equal(partial.averages.support.count, 2);
+  assert.match(partial.sources[0].reason, /input cutoff/);
+  assert.match(partial.sources[1].reason, /input cutoff/);
+  fixture.outputs[704].protective_history_research.receipt_id = 731;
+  const conflicting = await protectionReader(fixture).read();
+  assert.equal(conflicting.recovery, undefined);
+  assert.match(conflicting.recoveryIssue, /conflict across the saved attempts/);
+  assert.equal(projectTechnicalProtection(conflicting, "us", fixture.listings[0]).averages.support.count, 0);
+});
 
 test('model valuation bridge discloses the snapshot-basis difference without altering targets', () => {
   assert.deepEqual(math.allocationValuationBridge(1000.42, 840.77), { snapshotBasis: 1000.42, markedTargets: 840.77, difference: 159.65 });
@@ -522,12 +654,14 @@ test('actual broker preview renders US copy and labels without India routing con
    BasketThreats:() => React.createElement('details', {}, 'Threats evidence'),
    BasketModalLayer:({title,children,footer}) => React.createElement('section', {'aria-label':title}, children,footer),
    getZerodhaBasketScore: order => order.detail.calculatedScore,
-   SortableDataTable:({headerLeadingControls, ...tableProps}) => React.createElement('table', tableProps),
+   SortableDataTable:({headerLeadingControls, groupedSortColumns, ...tableProps}) => React.createElement('table', tableProps),
    useCallback: callback => callback,
    ...strategyMath,
    ...load('../lib/ogBasketEntry.ts', math),
    ...load('../components/BasketEntryReview.tsx', {...math, ...load('../lib/ogBasketEntry.ts', math)}),
    useBasketChartReview: () => ({ loading: false, rows: {} }),
+   useTechnicalProtectionColumns: () => ({ columns: [], headers: [], tableCells: () => [] }),
+   technicalProtectionColumnIds: [],
    useExitCoverage: () => null,
    exitScansHref: market => market === "india" ? "/exit-scans/india" : "/exit-scans/us",
    ExitRiskCell: () => React.createElement("span", {}, "Evidence Pending"),
