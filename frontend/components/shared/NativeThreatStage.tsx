@@ -133,7 +133,7 @@ export function NativeThreatStage({market, sequence}: {market: Market; sequence?
   const display = !receipt && sequence ? "Checking status" : labels[status];
 
   return <article aria-label="Threat Analysis" className={`mb-3 space-y-2 rounded-lg p-3 text-sm ${stageTileBorder(info, "border border-slate-200")} ${getStageLedgerTone(info)}`}>
-    <WorkflowTileHeader title="Threat Analysis / Exit Analysis" openStage={{href}}
+    <WorkflowTileHeader title="Threat Analysis / Exit Analysis" openStage={{href, documentNavigation: true}}
       disclosure={{expanded, controls, onToggle: () => setExpanded(value => !value)}} />
     <p role="status" className="text-xs font-medium">{display}</p>
     {receipt?.detail && <p className="break-words text-xs">{receipt.detail}</p>}

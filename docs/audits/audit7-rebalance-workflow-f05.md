@@ -167,3 +167,15 @@ bytes/path returned, no download/install observed. No raw URL or transfer bypass
 was attempted. Readable bytes, original SHA256 and actual page 58 pixels therefore
 remain unverified by this worker. Source work used the complete exact F05 finding
 and preservation map supplied in the handoff plus current repository source.
+
+## Cross-reference — Swing persistence interruption (both markets)
+
+Apply the existing workflow input-lineage and frozen-final checks to any
+continuation after a DB disconnect. Original run, child outcomes, response hashes,
+sibling estimates and saved selections remain immutable. The A11-002 receipt
+is evidence of return, not permission to include failed/unvalidated rows. Do
+not re-label a partial or blocked response as complete, or start downstream
+scorecards from unverified listing identities. Verify the continuation separately
+using existing merge/identity gates and only its reviewed usable inputs. No
+automatic paid retry or order action; record unresolved exclusions rather than
+duplicating findings across A6/A7/A11/A12.

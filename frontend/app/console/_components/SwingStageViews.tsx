@@ -19,8 +19,26 @@ import { readStageSection, stageSectionHref } from "@/lib/workflowStageNavigatio
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated } from "@/lib/workflowOwnerLifetime";
 import { workflowOwnedApi } from "@/lib/workflowOwnedApi";
 import { apiService } from "@/services/api";
-import type { AutoRebalanceStageResponse, RunResponse } from "@/types/api";
+import type { AutoRebalanceStageResponse, JobResponse, RunResponse } from "@/types/api";
 import { SwingTradeInvestmentAmountField } from "./SwingTradeInvestmentAmountField";
+
+function paidRecovery(job?: JobResponse) {
+  const meta = job?.runtime_metadata_json as Record<string, unknown> | null | undefined;
+  return meta?.paid_job_recovery as {state?: string; validated_rows?: number; source_rows?: number} | undefined;
+}
+
+function persistenceIssue(job?: JobResponse) {
+  const receipt = paidRecovery(job);
+  if (receipt?.state === "saved_response_review_required") {
+    const coverage = typeof receipt.validated_rows === "number" && typeof receipt.source_rows === "number"
+      ? ` (${receipt.validated_rows}/${receipt.source_rows} rows validated)` : "";
+    return "Database interruption · saved response requires review" + coverage + " · no automatic paid replay";
+  }
+  if (receipt?.state === "returned_receipt_review_required") return "Provider receipt saved · recovery review required · no automatic paid replay";
+  if (receipt?.state === "receipt_unverified") return "Database/ownership recovery required · provider receipt unverified · no automatic paid replay";
+  if (receipt?.state === "published") return "Paid response saved and published";
+  return job?.error_message ?? "—";
+}
 
 export function SwingStageViews({ market, section, sequence, execution, strategy }: {
   market: SwingTradeMarket; section?: string; sequence?: number; execution?: number; strategy?: string;
@@ -74,6 +92,11 @@ export function SwingStageViews({ market, section, sequence, execution, strategy
   const facts = [["Market", market === "india" ? "India" : "US"], ["Workflow", sequence ? "#" + sequence : undefined],
     ["Execution", run ? "#" + run.id : undefined], ["Started", run ? formatApiTimestamp(run.created_at) : undefined]] as const;
   const fail = jobs.filter(link => ["failed","partial","cancelled","canceled"].includes(link.job?.status ?? ""));
+  const recoverable = jobs.filter(link => {
+    const state = paidRecovery(link.job)?.state;
+    return !!state && state !== "published";
+  });
+  const retryableFailures = fail.filter(link => !recoverable.includes(link));
   const outputRows = run && tab === "output" ? jobs.flatMap(link => inspectStockJob(run,link).rows.map(row => ({
     ...row, "Model": link.job?.model, "Job": link.job_id,
   }))) : [];
@@ -132,13 +155,16 @@ export function SwingStageViews({ market, section, sequence, execution, strategy
       ]}>
         <Table columns={["Job","Status","Input tokens","Output tokens","Estimated cost (USD)","Issue"]} empty="No job diagnostics were saved."
           rows={jobs.map(link => ({key:link.job_id,cells:["#" + link.job_id, link.job?.status,
-            link.job?.tokens_in ?? "—",link.job?.tokens_out ?? "—",link.job?.estimated_cost ?? "—",link.job?.error_message ?? "—"]}))}/>
+            link.job?.tokens_in ?? "—",link.job?.tokens_out ?? "—",link.job?.estimated_cost ?? "—",persistenceIssue(link.job)]}))}/>
+        {!!recoverable.length && <p role="status" className="text-sm font-medium">Saved paid-job evidence requires reconciliation. Original results and charges are retained; recovery does not resend the provider request.</p>}
       </StageEvidence>
       {run ? <>
-        <StageRun disabled={!jobs.length || ["queued","running","pending","processing"].includes(run.status)} run={() => repeat(jobs)}>
+        <StageRun disabled={!jobs.length || !!recoverable.length || ["queued","running","pending","processing"].includes(run.status)} run={() => repeat(jobs)}>
           <p className="text-sm">Uses the saved prompt and models from execution #{run.id}. Provider charges may apply.</p>
         </StageRun>
-        {!!fail.length && <StageRun label="Retry Failed Items" run={() => repeat(fail)}/>}
+        {!!retryableFailures.length && <StageRun label="Retry Failed Items" run={() => repeat(retryableFailures)}>
+          <p className="text-sm">Creates new paid requests for these jobs; this is not database recovery.</p>
+        </StageRun>}
         <CreateJobCard title="Configure a new Swing Scan" showEstimateReadiness collapsible defaultExpanded={false}
           promptAside={<SwingTradeInvestmentAmountField market={market}/>} runActionLabel="Run Swing Trade Scan"/>
       </> : <div id="run-stage" className="scroll-mt-24"><CreateJobCard title="Run This Stage" showEstimateReadiness
