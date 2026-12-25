@@ -26,7 +26,9 @@ PORTFOLIO_BACKFILL_REVISION = 'dashboard_pnl_backfill_001'
 PORTFOLIO_RISK_REVISION = 'portfolio_risk_001'
 BROWSER_SESSION_REFRESH_REVISION = 'browser_session_refresh_001'
 PROTECTIVE_RUNTIME_REVISION = 'protective_runtime_001'
-PROTECTIVE_TABLES = {'protective_positions', 'protective_level_revisions', 'protective_events', 'protective_event_updates', 'protective_mail_outbox'}
+PROTECTIVE_MAIL_TEST_REVISION = 'protective_mail_test_001'
+PROTECTIVE_MAIL_TEST_TABLE = 'protective_mail_test_receipts'
+PROTECTIVE_TABLES = {'protective_positions', 'protective_level_revisions', 'protective_events', 'protective_event_updates', 'protective_mail_outbox', PROTECTIVE_MAIL_TEST_TABLE}
 PORTFOLIO_SNAPSHOT_TABLES = ('zerodha_portfolio_snapshots', 'indmoney_us_portfolio_snapshots')
 SWING_PLAYBOOKS_TABLES = ('swing_playbooks_runs', 'swing_playbooks_settings')
 
@@ -51,7 +53,8 @@ def test_a11_migration_adds_one_revision_to_main_head():
     assert graph.get_revision(PORTFOLIO_BACKFILL_REVISION).down_revision == PORTFOLIO_PNL_REVISION
     assert graph.get_revision(PORTFOLIO_RISK_REVISION).down_revision == PORTFOLIO_BACKFILL_REVISION
     assert graph.get_revision(BROWSER_SESSION_REFRESH_REVISION).down_revision == PORTFOLIO_RISK_REVISION
-    assert graph.get_current_head() == PROTECTIVE_RUNTIME_REVISION
+    assert graph.get_current_head() == PROTECTIVE_MAIL_TEST_REVISION
+    assert graph.get_revision(PROTECTIVE_MAIL_TEST_REVISION).down_revision == PROTECTIVE_RUNTIME_REVISION
     assert graph.get_revision(PROTECTIVE_RUNTIME_REVISION).down_revision == BROWSER_SESSION_REFRESH_REVISION
     from app.domains.scorecards.recovery_schema import APPROVED_UPGRADES
     assert APPROVED_UPGRADES[BUY_HISTORY_REVISION] == (REBALANCE_EVENTS_REVISION, SWING_PLAYBOOKS_REVISION, PORTFOLIO_SESSION_REVISION)
@@ -64,7 +67,7 @@ def test_a11_migration_adds_one_revision_to_main_head():
 
 
 
-@pytest.mark.parametrize('starting_revision', [PORTFOLIO_BACKFILL_REVISION, PORTFOLIO_RISK_REVISION])
+@pytest.mark.parametrize('starting_revision', [PORTFOLIO_BACKFILL_REVISION, PORTFOLIO_RISK_REVISION, PROTECTIVE_RUNTIME_REVISION])
 def test_contained_browser_session_upgrade_is_narrow_and_idempotent(monkeypatch, starting_revision):
     from app.domains.scorecards import recovery_schema
 
@@ -85,7 +88,7 @@ def test_contained_browser_session_upgrade_is_narrow_and_idempotent(monkeypatch,
     value = config()
     recovery_schema.apply(connection, value)
     recovery_schema.apply(connection, value)
-    assert upgrades == [PROTECTIVE_RUNTIME_REVISION]
+    assert upgrades == [PROTECTIVE_MAIL_TEST_REVISION]
     assert "connection" not in value.attributes
     selections = [str(item) for item in reads]
     assert sum("FROM portfolio_risk_snapshots" in item for item in selections) == 2
@@ -101,13 +104,13 @@ def assert_roadmap_schema(db, baseline_tables):
                             DashboardPnlBackfill, DashboardUsSessionEstimate,
                             MarketActionWindow, MarketDailyBar,
                             MarketInstrumentIdentity, PortfolioRiskSnapshot, PortfolioTrade, SwingPlaybooksRun, SwingPlaybooksSettings,
-                            TechnicalOutcomeBatch)
+                            TechnicalOutcomeBatch, ProtectiveMailTest)
 
     inspector = inspect(db)
     tables = [model.__table__ for model in (MarketActionWindow, MarketDailyBar, MarketInstrumentIdentity,
                                             TechnicalOutcomeBatch, BottomFishingSessionInput, BottomFishingIssuerInput,
                                             PortfolioTrade, SwingPlaybooksRun, SwingPlaybooksSettings,
-                                            AutoRebalanceWorkflowEvent, DashboardUsSessionEstimate, DashboardPnlBackfill, PortfolioRiskSnapshot)]
+                                            AutoRebalanceWorkflowEvent, DashboardUsSessionEstimate, DashboardPnlBackfill, PortfolioRiskSnapshot, ProtectiveMailTest)]
     assert set(inspector.get_table_names()) == baseline_tables | {table.name for table in tables} | PROTECTIVE_TABLES
     for table in tables:
         assert [(col['name'], col['nullable']) for col in inspector.get_columns(table.name)] == [
@@ -123,6 +126,11 @@ def assert_roadmap_schema(db, baseline_tables):
     assert foreign_key['referred_table'] == 'auto_rebalance_workflow_stages'
     assert foreign_key['referred_columns'] == ['id']
     assert foreign_key['options'].get('ondelete') == 'CASCADE'
+    test_fk, = inspector.get_foreign_keys(PROTECTIVE_MAIL_TEST_TABLE)
+    assert test_fk['constrained_columns'] == ['user_id']
+    assert test_fk['referred_table'] == 'users'
+    assert test_fk['options'].get('ondelete') == 'CASCADE'
+    assert {tuple(u['column_names']) for u in inspector.get_unique_constraints(PROTECTIVE_MAIL_TEST_TABLE)} == {('id',), ('message_id',)}
     risk_table = PortfolioRiskSnapshot.__tablename__
     risk_fk, = inspector.get_foreign_keys(risk_table)
     assert risk_fk['constrained_columns'] == ['user_id']
@@ -197,7 +205,18 @@ def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
         with isolated.begin() as db:
             apply_recovery_schema(db, config())
         with isolated.connect() as db:
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PROTECTIVE_RUNTIME_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PROTECTIVE_MAIL_TEST_REVISION
+            assert_roadmap_schema(db, baseline_tables)
+        # Explicit approved additive path from the prior production head and
+        # rollback only the isolated test table; original incident/outbox unchanged.
+        command.downgrade(config(), PROTECTIVE_RUNTIME_REVISION)
+        with isolated.begin() as db:
+            assert PROTECTIVE_MAIL_TEST_TABLE not in inspect(db).get_table_names()
+            assert PROTECTIVE_TABLES - {PROTECTIVE_MAIL_TEST_TABLE} <= set(inspect(db).get_table_names())
+            assert db.scalar(text('SELECT topic FROM outbox WHERE id=:id'), {'id': historical_id}) == 'historical.synthetic'
+            apply_recovery_schema(db, config())
+            apply_recovery_schema(db, config())
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PROTECTIVE_MAIL_TEST_REVISION
             assert_roadmap_schema(db, baseline_tables)
         # Exercise the current production starting revision and repeat the
         # contained promotion after the next deploy has nothing to migrate.
@@ -206,7 +225,7 @@ def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
             assert 'browser_prepared_at' not in {col['name'] for col in inspect(db).get_columns('auth_refresh_intents')}
             apply_recovery_schema(db, config())
             apply_recovery_schema(db, config())
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PROTECTIVE_RUNTIME_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PROTECTIVE_MAIL_TEST_REVISION
             assert_roadmap_schema(db, baseline_tables)
         # The previous production recovery release stopped before the risk table.
         command.downgrade(config(), PORTFOLIO_BACKFILL_REVISION)
@@ -214,7 +233,7 @@ def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
             assert 'portfolio_risk_snapshots' not in inspect(db).get_table_names()
             apply_recovery_schema(db, config())
             apply_recovery_schema(db, config())
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PROTECTIVE_RUNTIME_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PROTECTIVE_MAIL_TEST_REVISION
             assert_roadmap_schema(db, baseline_tables)
             assert db.scalar(text('SELECT topic FROM outbox WHERE id=:id'), {'id': historical_id}) == 'historical.synthetic'
         # Other contained release checkpoints can still upgrade.
@@ -223,21 +242,21 @@ def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
             assert REBALANCE_EVENTS_TABLE not in inspect(db).get_table_names()
             apply_recovery_schema(db, config())
             apply_recovery_schema(db, config())
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PROTECTIVE_RUNTIME_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PROTECTIVE_MAIL_TEST_REVISION
             assert_roadmap_schema(db, baseline_tables)
         command.downgrade(config(), PORTFOLIO_SESSION_REVISION)
         with isolated.begin() as db:
             assert set(SWING_PLAYBOOKS_TABLES).isdisjoint(inspect(db).get_table_names())
             apply_recovery_schema(db, config())
             apply_recovery_schema(db, config())
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PROTECTIVE_RUNTIME_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PROTECTIVE_MAIL_TEST_REVISION
             assert_roadmap_schema(db, baseline_tables)
         command.downgrade(config(), BUY_HISTORY_REVISION)
         with isolated.begin() as db:
             for table in PORTFOLIO_SNAPSHOT_TABLES:
                 assert 'market_session_date' not in {col['name'] for col in inspect(db).get_columns(table)}
             apply_recovery_schema(db, config())
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PROTECTIVE_RUNTIME_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PROTECTIVE_MAIL_TEST_REVISION
             assert_roadmap_schema(db, baseline_tables)
         command.downgrade(config(), A11_REVISION)
         with isolated.connect() as db:
@@ -261,7 +280,7 @@ def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
         with isolated.begin() as db:
             apply_recovery_schema(db, config())
         with isolated.connect() as db:
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PROTECTIVE_RUNTIME_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PROTECTIVE_MAIL_TEST_REVISION
             assert_roadmap_schema(db, baseline_tables)
             assert db.scalar(text('SELECT topic FROM outbox WHERE id=:id'), {'id': historical_id}) == 'historical.synthetic'
     finally:

@@ -12,7 +12,7 @@ from app.domains.dashboard.models import DashboardPnlBackfill, DashboardUsSessio
 from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
 from app.domains.portfolio_events.risk_models import PortfolioRiskSnapshot
 from app.domains.portfolio_events.protective_models import (
-    ProtectivePosition, ProtectiveLevelRevision, ProtectiveEvent, ProtectiveEventUpdate, ProtectiveMail,
+    ProtectivePosition, ProtectiveLevelRevision, ProtectiveEvent, ProtectiveEventUpdate, ProtectiveMail, ProtectiveMailTest,
 )
 from app.domains.portfolio_trades.models import PortfolioTrade
 from app.domains.runs.models import AutoRebalanceWorkflowEvent
@@ -35,8 +35,9 @@ PNL_BACKFILL = "dashboard_pnl_backfill_001"
 PORTFOLIO_RISK = "portfolio_risk_001"
 BROWSER_SESSION_REFRESH = "browser_session_refresh_001"
 PROTECTIVE_RUNTIME = "protective_runtime_001"
+PROTECTIVE_MAIL_TEST = "protective_mail_test_001"
 REVIEWED_LATEST_REVISIONS = (
-    PROTECTIVE_RUNTIME, BROWSER_SESSION_REFRESH, PORTFOLIO_RISK, PNL_BACKFILL, PORTFOLIO_PNL, REBALANCE_EVENTS,
+    PROTECTIVE_MAIL_TEST, PROTECTIVE_RUNTIME, BROWSER_SESSION_REFRESH, PORTFOLIO_RISK, PNL_BACKFILL, PORTFOLIO_PNL, REBALANCE_EVENTS,
 )
 APPROVED_UPGRADES = {
     "jobs_admission_dispatch_001": (
@@ -62,7 +63,7 @@ def verify_tables(connection):
                   ZerodhaPortfolioSnapshot, IndMoneyUsPortfolioSnapshot, SwingPlaybooksRun, SwingPlaybooksSettings,
                   AutoRebalanceWorkflowEvent, DashboardUsSessionEstimate, DashboardPnlBackfill, PortfolioRiskSnapshot,
                   AuthRefreshIntent, ProtectivePosition, ProtectiveLevelRevision, ProtectiveEvent,
-                  ProtectiveEventUpdate, ProtectiveMail):
+                  ProtectiveEventUpdate, ProtectiveMail, ProtectiveMailTest):
         connection.execute(select(model.__table__).limit(0))
 
 
@@ -83,22 +84,22 @@ def apply(connection, config):
     else:
         expected = ()
     if expected:
-        path = tuple(revision.revision for revision in graph.iterate_revisions(PROTECTIVE_RUNTIME, current))
+        path = tuple(revision.revision for revision in graph.iterate_revisions(PROTECTIVE_MAIL_TEST, current))
         if path != expected:
             raise RuntimeError("Unexpected revision in the contained schema promotion path")
         connection.execute(text("SET LOCAL lock_timeout = '5s'"))
         connection.execute(text("SET LOCAL statement_timeout = '45s'"))
         config.attributes["connection"] = connection
         try:
-            command.upgrade(config, PROTECTIVE_RUNTIME)
+            command.upgrade(config, PROTECTIVE_MAIL_TEST)
         finally:
             config.attributes.pop("connection", None)
-        if context.get_current_heads() != (PROTECTIVE_RUNTIME,):
+        if context.get_current_heads() != (PROTECTIVE_MAIL_TEST,):
             raise RuntimeError("Contained schema revision was not recorded")
-    elif current != PROTECTIVE_RUNTIME:
+    elif current != PROTECTIVE_MAIL_TEST:
         # A later compatible release can use these tables without changing its schema.
         try:
-            list(graph.iterate_revisions(current, PROTECTIVE_RUNTIME))
+            list(graph.iterate_revisions(current, PROTECTIVE_MAIL_TEST))
         except (CommandError, RevisionError) as exc:
             raise RuntimeError("Database revision is outside the approved contained schema upgrade path") from exc
     verify_tables(connection)
