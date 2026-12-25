@@ -12,7 +12,17 @@ sync_engine = create_engine(
     pool_size=5,
     max_overflow=10,
     pool_pre_ping=True,
+    pool_recycle=300,
+    hide_parameters=True,
 )
+# Prefork children must not reuse connections opened by the parent worker.
+from celery.signals import worker_process_init
+
+
+@worker_process_init.connect
+def reset_inherited_sync_pool(**kwargs):
+    sync_engine.dispose(close=False)
+
 
 SyncSessionLocal = sessionmaker(
     bind=sync_engine,

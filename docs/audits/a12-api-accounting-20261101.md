@@ -96,3 +96,13 @@ CHROMIUM_PATH=/usr/bin/chromium node frontend/scripts/api-accounting-page-offlin
 ```
 
 The test environment uses aiosqlite 0.22.1, already listed in repository CI dependency installation. Browser evidence is synthetic only under `/tmp/a12-api-page-evidence/`; it was not published. TypeScript noEmit and changed-file ESLint checks pass. The initial PR creation returned GitHub GraphQL Forbidden; it was not retried through any route. Neither recommendation is closed without coordinated deployed acceptance.
+
+## A12-001.04 / .06 recurring cross-reference to A11-002 paid receipts
+
+For both markets inject DB read and commit-ack disconnects after a mocked paid
+response. Reconcile the original attempt/event key before retrying a ledger insert,
+retain validated token totals and cost estimate without double counting, and prove
+only one provider invocation and unchanged successful siblings. An unverified
+receipt/cost is not zero or a settlement. Do not sum receipt estimates into the
+existing usage event ledger. No paid test traffic. Keep provider-wire coverage
+and actual billing separate; report unresolved telemetry persistence gaps.

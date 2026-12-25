@@ -209,9 +209,42 @@ class SyncJobRepository:
 
     def get_fresh(self, job_id: int) -> Job | None:
         """Re-read cancellation state changed by an API session during generation."""
+        from app.domains.jobs.persistence_recovery import retry_db
+        if getattr(self, "execution_token", None) and not (
+                self._session.new or self._session.dirty or self._session.deleted):
+            return retry_db(lambda: self._session.get(Job, job_id, populate_existing=True),
+                            reset=self._session.rollback)
         return self._session.get(Job, job_id, populate_existing=True)
 
-    def update_status(
+    def update_status(self, job: Job, status: JobStatus, **kwargs) -> None:
+        from app.domains.jobs.persistence_recovery import FINAL_WRITE, retry_db
+        from app.domains.jobs.execution_claim import KEY, LostExecutionOwner
+        from uuid import uuid4
+        token = getattr(self, "execution_token", None)
+        if not token or status not in JobStatus.terminal():
+            self._update_status_once(job, status, **kwargs)
+            return
+        job_id = job.id
+        operation_id = str(uuid4())
+        metadata = {**(kwargs.get("runtime_metadata_json") or {}), FINAL_WRITE: operation_id}
+        kwargs = {**kwargs, "runtime_metadata_json": metadata}
+
+        def write():
+            current = self.get_fresh(job_id)
+            if current is None:
+                raise LostExecutionOwner("Job missing during terminal reconciliation")
+            current_metadata = current.runtime_metadata_json or {}
+            if current.status in JobStatus.terminal():
+                self._session.rollback()
+                if (current_metadata.get(FINAL_WRITE) == operation_id
+                        and current_metadata.get(KEY, {}).get("owner_token") == token):
+                    return  # Same terminal operation committed; do not write twice.
+                raise LostExecutionOwner("Another terminal outcome already committed")
+            self._update_status_once(current, status, **kwargs)
+
+        retry_db(write, reset=self._session.rollback)
+
+    def _update_status_once(
         self,
         job: Job,
         status: JobStatus,
@@ -271,6 +304,9 @@ class SyncJobRepository:
         if claim is not None:
             if status in {JobStatus.COMPLETED, JobStatus.PARTIAL, JobStatus.FAILED}:
                 claim = {**claim, "state": "finished"}
+                if status == JobStatus.COMPLETED and claim.get("paid_response_receipts"):
+                    from app.domains.jobs.persistence_recovery import without_receipt_payloads
+                    claim = without_receipt_payloads(claim)
             job.runtime_metadata_json = {**(job.runtime_metadata_json or {}), KEY: claim}
         from app.core.config import settings
         if settings.recommendation_audit_enabled:

@@ -220,3 +220,21 @@ admission/execution/health/progress cases with zero skips. The existing Docker C
 release gate must execute the actual targeted migration test, also with zero skips.
 Source verification, synthetic evidence and preserved historical PG receipts do not
 claim current-head native execution, production identity or operational closure.
+
+## Recurring extension — PostgreSQL disconnect after paid Swing return
+
+For India and US Swing jobs, persist the exact call receipt identity before
+adapter entry; persist the normalized response, digest and observed usage under
+the existing locked claim on return, before deterministic validation/cancellation
+reads. A bounded reconnect retries only an idempotent database operation; after
+an uncertain commit re-read the same receipt or terminal write ID before retry.
+Use short idle-free provider boundaries and discard inherited prefork pools.
+Regression: stale pool, mid-read loss, pre/post-commit loss, missing/duplicate
+receipt, worker redelivery/restart, and completed sibling preservation. No
+migration, SSL weakening, scheduling changes, or provider replay. A verified
+completed job compacts duplicate response bytes; retained unvalidated receipt
+payloads are excluded from public projections. A process/host death before any
+durable receipt, or exhausted DB retries while the DB is unavailable, remains
+explicit reconciliation-required; no claim of exactly-once external effects
+or recovery of missing bytes. CI native PostgreSQL and exact live safe-window
+release verification remain open until observed.

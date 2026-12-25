@@ -163,6 +163,7 @@ jobs:
           backend/tests/test_output_provenance.py
           backend/tests/test_output_runtime_cancellation.py
           backend/tests/test_job_table_validation.py
+          backend/tests/test_paid_job_persistence_recovery.py
           backend/tests/test_deepseek_provider.py
           backend/tests/test_openai_provider.py
           backend/tests/test_google_sheets_output_contracts.py

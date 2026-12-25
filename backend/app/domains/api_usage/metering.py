@@ -115,8 +115,14 @@ def _persist_attempt(values: dict) -> None:
     A start event remains visible after process death. Replaying an event is a
     no-op; separate attempts delivering one response retain a duplicate fact.
     """
-    try:
+    def persist():
         with SyncSessionLocal() as db:
+            existing = db.scalar(select(ApiUsageAttemptEvent).where(
+                ApiUsageAttemptEvent.attempt_id == values["attempt_id"],
+                ApiUsageAttemptEvent.event_kind == values["event_kind"],
+            ))
+            if existing is not None:
+                return  # Reconcile a possibly committed event before re-insertion.
             candidate = dict(values)
             # Initial insert plus at most one racing claim per identity key.
             # All conflict detection stays under database unique constraints.
@@ -171,6 +177,9 @@ def _persist_attempt(values: dict) -> None:
                         if any(getattr(match, field) == values.get(field) for match in matches):
                             candidate[field] = None
             raise RuntimeError("API attempt identity conflict did not settle")
+    try:
+        from app.domains.jobs.persistence_recovery import retry_db
+        retry_db(persist)
     except Exception:
         # Never log request/response content or the DB exception's bound parameters.
         logger.warning("API attempt telemetry persistence failed: attempt=%s", values["attempt_id"])

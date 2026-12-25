@@ -706,7 +706,7 @@ def _publish_job_update(job: Job) -> None:
         }))
         
         redis_url = settings.redis_url
-        logger.info("Publishing WS update for job_id=%s to Redis at %s", job.id, redis_url)
+        logger.info("Publishing WS update for job_id=%s to Redis", job.id)
         
         r = _sync_redis.from_url(redis_url, decode_responses=True)
         
@@ -1430,12 +1430,22 @@ def execute_ai_job(self, job_id: int) -> None:
         if ownership is None:
             raise LostExecutionOwner("Ordinary provider execution requires a durable claim")
         provider_impl = ProviderFactory.create(job.provider)
+        from app.domains.runs.run_identity import analysis_run_identity
+        from uuid import uuid4
+        identity = analysis_run_identity(job)
+        retain_paid_receipt = identity.stage == "swing" and identity.market in {"india", "us"}
         class OwnedProvider:
             def generate(self, **kwargs):
                 nonlocal returned_response
                 usage = get_provider_usage_context()
                 prior_attempt = usage.last_attempt.get("attempt_id") if usage else None
-                ownership.before_call()
+                # Do not keep a checked-out transaction during external I/O.
+                # Arguments are already materialized; all writes here are fenced
+                # in separate committed sessions.
+                if not (db.new or db.dirty or db.deleted):
+                    db.rollback()
+                receipt_id = str(uuid4())
+                ownership.before_call(receipt_id=receipt_id if retain_paid_receipt else None)
                 try:
                     result = provider_impl.generate(**kwargs)
                 except SpendLimitError:
@@ -1443,7 +1453,7 @@ def execute_ai_job(self, job_id: int) -> None:
                     # Preserve reconciliation if an earlier tool/key attempt in
                     # this generate invocation already crossed the boundary.
                     if usage and usage.last_attempt.get("attempt_id") == prior_attempt:
-                        ownership.after_call()
+                        ownership.after_call(receipt_id=receipt_id if retain_paid_receipt else None)
                     else:
                         ownership.block()
                     raise
@@ -1451,7 +1461,10 @@ def execute_ai_job(self, job_id: int) -> None:
                     ownership.block()
                     raise
                 returned_response = result
-                ownership.after_call()
+                if retain_paid_receipt:
+                    ownership.after_call(response=result, receipt_id=receipt_id)
+                else:
+                    ownership.after_call()
                 return result
         provider = OwnedProvider()
         from app.domains.jobs.technical_prices import (
@@ -1855,6 +1868,7 @@ def execute_ai_job(self, job_id: int) -> None:
 
     except Exception as exc:
         if execution_token:
+            from app.domains.jobs.persistence_recovery import disconnected
             if content is None and returned_response is not None:
                 content = (returned_response.content or "").strip()
                 tokens_in = returned_response.tokens_in
@@ -1871,7 +1885,8 @@ def execute_ai_job(self, job_id: int) -> None:
                     # A returned provider response followed by deterministic validation
                     # failure is known, unlike a timeout or uncertain commit.
                     _mark_failed(
-                        db, repo, job_id, str(exc), response=content,
+                        db, repo, job_id, ("Database connection interrupted after provider response; saved evidence requires validation."
+                                           if disconnected(exc) and returned_response is not None else str(exc)), response=content,
                         tokens_in=tokens_in, tokens_out=tokens_out,
                         estimated_cost=estimated_cost,
                         web_search_used=web_search_used,

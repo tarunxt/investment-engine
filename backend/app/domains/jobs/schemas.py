@@ -59,6 +59,10 @@ class JobResponse(BaseModel):
     @model_validator(mode="after")
     def partial_usage_projection(self):
         from .partial_output import project_partial_output
+        from .persistence_recovery import paid_recovery_projection
+        recovery = paid_recovery_projection(self)
+        if recovery:
+            self.runtime_metadata_json = {**(self.runtime_metadata_json or {}), "paid_job_recovery": recovery}
         return project_partial_output(self)
 
     model_config = {"from_attributes": True}

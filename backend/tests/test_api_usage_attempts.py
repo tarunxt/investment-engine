@@ -857,3 +857,34 @@ def test_rejected_private_search_creates_no_provider_attempts(ledger, monkeypatc
     assert ledger()==[]
     for provider in providers:
         provider.assert_not_called()
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_db_commit_disconnect_reconciles_attempt_event_without_provider_replay(ledger, monkeypatch, committed):
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.orm import Session
+    real_commit = Session.commit
+    # Inject the disconnect only at the finished receipt write.
+    faulted = []
+    def commit(session):
+        if not faulted and any(isinstance(row, ApiUsageAttemptEvent) and row.event_kind == "finished"
+                               for row in session.new):
+            faulted.append(True)
+            if committed:
+                real_commit(session)
+            raise OperationalError("INSERT", {}, Exception("synthetic disconnect"), connection_invalidated=True)
+        return real_commit(session)
+
+    monkeypatch.setattr(Session, "commit", commit)
+    calls = []
+    def fake_generate(**kwargs):
+        calls.append(1)
+        return response("reconciled")
+    metered_call(fake_generate, provider="openai", meter_model="requested-model",
+                 tariff_rates=RATES, model="requested-model", input="synthetic")
+    assert faulted and calls == [1]
+    rows = ledger(None)
+    assert len(rows) == 2
+    finished, = [row for row in rows if row.event_kind == "finished"]
+    assert finished.reported_usage["input_tokens"] == 100
+    assert finished.tariff_estimated_cost_usd == pytest.approx(.00014)

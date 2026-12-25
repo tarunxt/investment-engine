@@ -61,7 +61,7 @@ def public_value(value: Any) -> Any:
     """Fresh recursively minimized copy; source mappings/lists are untouched."""
     if isinstance(value, dict):
         return {key: REDACTED if credential_label(str(key)) else public_value(item)
-                for key, item in value.items()}
+                for key, item in value.items() if key != "_private_paid_response_payload"}
     if isinstance(value, list):
         return [public_value(item) for item in value]
     if isinstance(value, tuple):
