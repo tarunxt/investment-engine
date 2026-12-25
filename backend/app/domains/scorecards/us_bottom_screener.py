@@ -257,7 +257,13 @@ async def serve(sessions):
     await us_bottom_edition.serve(sessions)
 
 
-async def current_universe(client, cache, today, *, earliest=None, limit=UNIVERSE_LIMIT, refresh_venues=()):
+async def current_universe(client, cache, today, *, earliest=None, limit=UNIVERSE_LIMIT, refresh_venues=(),
+                           receipt=None, cutoff=None):
+    if receipt is not None:
+        from .us_rule_directory import acquire
+
+        return await acquire(client, cache, cutoff, earliest, limit=limit, receipt=receipt,
+                             refresh=bool(refresh_venues))
     directory_read = (us_directory(client, cache, today, refresh_venues=refresh_venues)
                       if refresh_venues else us_directory(client, cache, today))
     directory, issuers = await asyncio.gather(directory_read, sec_directory(client, cache, today))

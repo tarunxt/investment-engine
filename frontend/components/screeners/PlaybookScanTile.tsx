@@ -41,6 +41,7 @@ export function PlaybookScanTile({ scan, market = "india", client, workflow, inf
       : screenerHref("og", scan) + (workflow?.portfolio_upload_id ? "&record=" + workflow.portfolio_upload_id +
         "&chart_revision=" + (workflow.tight_base_evidence_id ?? workflow.chart_evidence_id ?? 0) : "");
   const priceRecovery = workflow?.price_recovery;
+  const directory = market === "us" ? workflow?.directory_provenance : undefined;
   return <WorkflowDetailTile
     className={`mt-2 rounded-lg p-3 ${stageTileBorder(tileStatus, "border border-slate-200")} ${getStageLedgerTone(tileStatus)}`}
     tileId={"screen/" + scan} title={playbookScans[scan]} status={info && <StageStatusIcon info={tileStatus}/>}
@@ -57,6 +58,10 @@ export function PlaybookScanTile({ scan, market = "india", client, workflow, inf
         stocksLabel={recovery ? "Stocks used at merge" : undefined}
         parameters={workflow?.parameters ?? latest?.parameters}
         {...captureTileTiming(tileStatus, workflow, workflow ? undefined : latest?.duration_seconds)}/>
+      {directory?.observed_at && directory.status !== "failed" && <p className="mt-1 text-xs text-slate-700">
+        {directory.status === "last-known-good" ? "Verified last-known-good listing directory" : "Verified listing directory"}
+        {" · "}{csvDate(directory.observed_at, "America/New_York")}
+      </p>}
       {workflow?.selection && <div className="mt-2 text-xs text-slate-700">
         <p>{workflow.selection.strict_matches} strict · {workflow.selection.relaxed_matches} relaxed{recovery ? " at merge" : ""}</p>
         {workflow.selection.minimum_target != null && <p>
@@ -82,6 +87,10 @@ export function PlaybookScanTile({ scan, market = "india", client, workflow, inf
       {status.error && (recovery
         ? <p className="text-xs text-slate-700">At merge · {status.error}</p>
         : <p role="alert" className="text-xs text-rose-800">{status.error}</p>)}
+      {directory && <p className="text-xs text-slate-700">
+        {Object.entries(directory.sources ?? {}).map(([source, attempts]) =>
+          source + ": " + (attempts.at(-1)?.status ?? "unavailable")).join(" · ")}
+      </p>}
       <Link href={market === "us" ? href : portfolioCsvHref("india")} className="text-xs font-medium text-indigo-700 hover:underline">
         {market === "us" ? "View Screener Output" : "GPT inject Screener output 2"}</Link>
     </>}>

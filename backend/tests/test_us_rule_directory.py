@@ -1,0 +1,203 @@
+"""US OG directory contract: synthetic, free and independent of broker data."""
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from datetime import date, datetime, timedelta, timezone
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+from app.domains.scorecards import us_rule_directory as directory, us_rule_screeners as rules
+from app.domains.scorecards import us_rule_recovery as recovery
+
+NOW = datetime(2026, 12, 25, 7, tzinfo=timezone.utc)
+LAST_CLOSE = date(2026, 12, 24)
+VENUE_SYMBOLS = {"NASDAQ": ["ABC", "DEF"], "NYSE": ["XYZ", "UVW"], "NYSEAMERICAN": ["MNO", "PQR"]}
+SEC_EXCHANGE = {"NASDAQ": "Nasdaq", "NYSE": "NYSE", "NYSEAMERICAN": "NYSE American"}
+
+
+class Cache:
+    def __init__(self):
+        self.data = {}
+        self.mutex = asyncio.Lock()
+
+    @asynccontextmanager
+    async def lock(self, key, **kwargs):
+        async with self.mutex:
+            yield
+
+    async def get(self, key):
+        return self.data.get(key)
+
+    async def set(self, key, value, **kwargs):
+        self.data[key] = value
+        return True
+
+
+@pytest.fixture(autouse=True)
+def synthetic_coverage(monkeypatch):
+    monkeypatch.setattr(directory, "MIN_ROWS", dict.fromkeys(VENUE_SYMBOLS, 2))
+    monkeypatch.setattr(directory, "MIN_MATCHED", dict.fromkeys(VENUE_SYMBOLS, 1))
+    monkeypatch.setattr(directory, "RETRY_DELAY", 0)
+
+
+def response_data(symbols):
+    return {"data": {"totalrecords": len(symbols),
+                     "rows": [{"symbol": symbol, "marketCap": "1000000000", "name": f"{symbol} Common Stock"}
+                              for symbol in symbols]}}
+
+
+def sources(calls, failures=None):
+    failures = failures or {}
+
+    def mock(req):
+        source = "SEC" if req.url.host == "www.sec.gov" else next(
+            venue for venue, path in directory.VENUES.items() if req.url.params["exchange"] == path)
+        calls.append(source)
+        if source in failures:
+            response = failures[source]
+            if isinstance(response, list):
+                response = response.pop(0)
+            if isinstance(response, BaseException):
+                raise response
+            if response is not None:
+                return httpx.Response(response)
+        if source == "SEC":
+            return httpx.Response(200, json={"fields": ["cik", "ticker", "exchange"],
+                "data": [[i + 1, symbol, SEC_EXCHANGE[venue]]
+                         for venue, symbols in VENUE_SYMBOLS.items() for i, symbol in enumerate(symbols)]})
+        return httpx.Response(200, json=response_data(VENUE_SYMBOLS[source]))
+    return httpx.MockTransport(mock)
+
+
+async def acquire(cache, *, now=NOW, earliest=LAST_CLOSE, calls=None, failures=None, refresh=False, receipt=None):
+    async with httpx.AsyncClient(transport=sources(calls if calls is not None else [], failures)) as client:
+        return await directory.acquire(client, cache, now, earliest, limit=6,
+                                       receipt=receipt if receipt is not None else {}, refresh=refresh,
+                                       observed_at=now)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_acquisition_uses_one_complete_directory_and_persists_provenance():
+    cache, calls, a, b = Cache(), [], {}, {}
+    first, second = await asyncio.gather(acquire(cache, calls=calls, receipt=a),
+                                         acquire(cache, calls=calls, receipt=b))
+    assert first == second
+    assert sorted(calls) == ["NASDAQ", "NYSE", "NYSEAMERICAN", "SEC"]
+    assert {a["status"], b["status"]} == {"live", "cached-current"}
+    assert a["sha256"] == b["sha256"]
+    assert all(x["eligible_exact_matches"] == 2 for x in a["coverage"].values())
+    assert first[0][0]["identity"]["instrument"].startswith("NASDAQ:")
+    assert first[0][0]["identity"]["security_id"].startswith("SEC:")
+
+
+@pytest.mark.asyncio
+async def test_previous_verified_complete_snapshot_falls_back_without_relabeling():
+    cache, calls, receipt = Cache(), [], {}
+    old = NOW - timedelta(days=1)
+    roster, _ = await acquire(cache, now=old, earliest=old.date())
+    recovered, _ = await acquire(cache, calls=calls, failures={"SEC": 403}, receipt=receipt)
+    assert recovered == roster
+    assert receipt["status"] == "last-known-good"
+    assert receipt["observed_at"] == old.isoformat()
+    assert receipt["sources"]["SEC"][-1]["status"] == "HTTP 403"
+    assert calls.count("SEC") == 1
+    assert all(row["as_of"] == old.date().isoformat() for row in recovered)
+
+
+@pytest.mark.asyncio
+async def test_bounded_retry_and_clear_terminal_failure_without_snapshot():
+    cache, calls, receipt = Cache(), [], {}
+    with pytest.raises(directory.DirectoryUnavailable, match="Nasdaq/NASDAQ: HTTP 503"):
+        await acquire(cache, calls=calls, failures={"NASDAQ": [503, 503], "SEC": 429}, receipt=receipt)
+    assert calls.count("NASDAQ") == 2
+    assert calls.count("SEC") == 1
+    assert receipt["status"] == "failed"
+    assert directory.CACHE_KEY not in cache.data
+    calls.clear()
+    cache.data.pop("distribution:sec:cooldown")  # Simulate the cooldown TTL expiring.
+    await acquire(cache, calls=calls, failures={"NASDAQ": [503, None]}, receipt=receipt)
+    assert calls.count("NASDAQ") == 2
+    assert receipt["status"] == "live"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("corruption", ["stale", "checksum", "invalid_schema", "post_cutoff"])
+async def test_no_stale_corrupt_or_future_fallback(corruption):
+    cache, receipt = Cache(), {}
+    old = NOW - timedelta(days=5 if corruption == "stale" else 1)
+    await acquire(cache, now=old, earliest=old.date())
+    envelope = json.loads(cache.data[directory.CACHE_KEY])
+    if corruption == "checksum":
+        envelope["payload"]["nasdaq"]["NASDAQ"][0]["cap"] = 1
+    elif corruption == "invalid_schema":
+        envelope["payload"]["nasdaq"]["NASDAQ"][0]["venue"] = "NYSE"
+        envelope["sha256"] = directory.digest(envelope["payload"])
+    elif corruption == "post_cutoff":
+        envelope["payload"]["observed_at"] = (NOW + timedelta(hours=1)).isoformat()
+        envelope["sha256"] = directory.digest(envelope["payload"])
+    cache.data[directory.CACHE_KEY] = json.dumps(envelope)
+    with pytest.raises(directory.DirectoryUnavailable):
+        await acquire(cache, failures={"SEC": 403}, receipt=receipt)
+    assert receipt["status"] == "failed"
+    assert receipt["cache_error"]
+
+
+@pytest.mark.asyncio
+async def test_historical_cutoff_never_fetches_or_uses_later_directory():
+    cache, calls, receipt = Cache(), [], {}
+    await acquire(cache)
+    async with httpx.AsyncClient(transport=sources(calls)) as client:
+        with pytest.raises(directory.DirectoryUnavailable):
+            await directory.acquire(client, cache, NOW - timedelta(days=1), LAST_CLOSE,
+                                    limit=6, receipt=receipt, observed_at=NOW)
+    assert calls == []
+    assert receipt["live_skip"]
+
+
+@pytest.mark.asyncio
+async def test_wrong_exchange_ambiguity_or_truncated_roster_never_becomes_valid_zero():
+    cache = Cache()
+    await acquire(cache)
+    payload = directory.snapshot_payload(cache.data[directory.CACHE_KEY])
+    # Duplicate provider-normalized ticker, conflicting exchange, wrong SEC MIC.
+    payload["nasdaq"]["NASDAQ"].append({**payload["nasdaq"]["NASDAQ"][0]})
+    payload["sec"]["NYSE:DEF"] = payload["sec"].pop("NASDAQ:DEF")
+    payload["sources"]["Nasdaq/NASDAQ"][-1]["rows"] += 1
+    with pytest.raises(ValueError, match="cross-verified directory coverage"):
+        directory.validated(payload, NOW.date(), LAST_CLOSE, limit=None)
+    with pytest.raises(ValueError, match="Incomplete"):
+        directory.parse_nasdaq({"data": {"rows": [], "totalrecords": 123}}, "NYSE", NOW.date())
+
+
+def test_verified_zero_is_distinct_from_unavailable():
+    rows = [{"venue": "NASDAQ", "symbol": "ABC", "name": "ABC", "identity": {"instrument": "NASDAQ:ABC"}}]
+    result = rules.capture("Current price > 100", rows, {"NASDAQ:ABC": {"current price": 20}},
+                           "2026-12-24T13:00:00-05:00", NOW, set())
+    assert result["status"] == "completed" and result["total"] == 0 and result["error"] is None
+
+
+def test_legacy_archive_cannot_be_relabelled_as_validated_roster():
+    assert not recovery.usable_prepared_roster({"universe": [{}]}, NOW, "2026-12-24T13:00:00-05:00")
+
+
+@pytest.mark.asyncio
+async def test_timeout_is_bounded_and_retains_exact_source_attempts():
+    cache, calls, receipt = Cache(), [], {}
+    with pytest.raises(directory.DirectoryUnavailable, match="Nasdaq/NYSE: timeout"):
+        await acquire(cache, calls=calls, receipt=receipt,
+                      failures={"NYSE": [httpx.ReadTimeout("synthetic"), httpx.ReadTimeout("synthetic")]})
+    attempts = receipt["sources"]["Nasdaq/NYSE"]
+    assert [attempt["status"] for attempt in attempts] == ["timeout", "timeout"]
+    assert calls.count("NYSE") == 2
+
+
+@pytest.mark.asyncio
+async def test_prepared_closing_roster_checks_hash_and_observed_cutoff():
+    receipt = {}
+    rows, _ = await acquire(Cache(), receipt=receipt)
+    prepared = {"universe": rows, "directory_provenance": receipt}
+    assert recovery.usable_prepared_roster(prepared, NOW, "2026-12-24T13:00:00-05:00")
+    prepared["universe"][0]["identity"]["share_class"] = "WRONG"
+    assert not recovery.usable_prepared_roster(prepared, NOW, "2026-12-24T13:00:00-05:00")

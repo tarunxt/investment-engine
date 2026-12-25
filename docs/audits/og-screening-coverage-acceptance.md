@@ -58,3 +58,35 @@ terminal. Add these regression gates before any follow-up release:
 - Leave the audit open until the existing processing workflow has reached an
   evidence-backed terminal status, selection restoration is verified on
   reload, and a separately authorized run verifies all downstream gates.
+
+### Shared US rule directory failure — run 188, 25 December 2026
+
+Recurring mandatory checks (every US rule capture and each release):
+- Trace the one shared capture ID for Trend & Pullback, Tight Base and Base &
+  Reclaim. Record source-specific attempts/outcomes, observation timestamp,
+  exact snapshot digest, per-venue Nasdaq/SEC/intersection counts, requested
+  roster size and whether live/current-cache/last-known-good was used.
+- Require all three venues and SEC cross-verification, check declared Nasdaq
+  row totals, minimum coverage, significant coverage regression, normalized
+  duplicates/conflicting CIKs, exact venue, share class and security ID. No
+  partial directory is a valid zero scan. Do not loosen identity or filters.
+- Exercise 403/429, 5xx, timeouts, concurrent run acquisition, a valid fallback,
+  corrupt checksum/schema, future timestamp and stale fallback. Use the
+  complete coherent snapshot only, no earlier than latest completed US
+  session and at most four calendar days old. Preserve observation and cap
+  dates, do not backdate a live directory for a historical decision, do not
+  promote old unreceipted caches as validated snapshots.
+- Unavailable trusted roster: one bounded acquisition, fail the entire shared
+  mandatory capture, preserve original error and stop merge/scoring/final.
+  Distinguish a verified completed 0 from failed/unassessed. Scheduled closing
+  archive preparation may retry separately within its existing market window.
+- Preserve #188 (all three failed, Swing partial, downstream idle); only
+  append an independently reconciled successor using saved holdings and
+  Swing receipts, with separate partial Swing status. No unrelated model
+  reruns, no trade actions, no provider purchases. Verify every holding and
+  candidate, four scorecards, final and V1/V2 previews against exact revisions.
+- Run `test_us_rule_directory.py`, `test_us_og_rule_capture.py`,
+  `test_stage2_screener_library.py` and India unchanged-source regressions.
+  Report provider errors and exact source coverage; do not call release
+  acceptance green until deployed SHA, both markets and live preview evidence
+  are verified and no active production workflow was interrupted.
