@@ -141,6 +141,23 @@ async def add_current_shadow(db, owner, market, snapshot, projection):
                 row["shadow_proposals"] = {**row["shadow_proposals"], "proposals": matches[0]["proposals"],
                                            "research_receipt_id": research.id}
         projection["shadow_research"] = {"receipt_id": research.id, **research.data["coverage"]}
+    from app.domains.scorecards.protective_recovery import latest
+    recovered = await latest(db, document.workflow_id, document.id)
+    if recovered and (recovered.data.get("snapshot_id"), recovered.data.get("snapshot_at")) == (
+            manifest.get("snapshot_id"), manifest.get("snapshot_at")):
+        exact = {(stock["listing"], manifest_identity(stock, market)): stock
+                 for stock in recovered.data["stocks"] if stock.get("origin") in ("holding", "both")}
+        matched = 0
+        for row in projection["rows"]:
+            stock = exact.get((row["listing"], row["identity"]))
+            if stock and row.get("shadow_proposals"):
+                row["shadow_proposals"] = {**row["shadow_proposals"],
+                    "proposals": stock["protective_setup_proposals"]["proposals"],
+                    "research_receipt_id": recovered.id}
+                matched += 1
+        projection["shadow_history_research"] = {"receipt_id": recovered.id, "matched_holdings": matched,
+            "observed_at": recovered.data["observed_at"], "input_cutoff": recovered.data["input_cutoff"],
+            "coverage": recovered.data["coverage"], "review_only": True}
     return projection
 
 

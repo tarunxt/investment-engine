@@ -1440,6 +1440,10 @@ async def attempt_result(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depe
         return await bottom.read_result(db, user.id, portfolio, a)
     if (a.data.get("card") == CSV_CARD or a.data.get("card") in THEMES) and a.result_json:
         result = csv_scorecard_runs.with_coverage_diagnostic(a.result_json)
+        from .protective_recovery import card_result, latest
+        research = await latest(db, a.row.workflow_id, a.data["revision_id"])
+        if research:
+            result = {**result, "protective_history_research": card_result(research, a.data["card"])}
         if review_swing and portfolio == "india" and result["status"] in ("partial", "unassessed"):
             result = {**result, "swing_listing_review": await csv_scorecard_runs.review_swing_listings(db, user.id, a)}
         return result

@@ -92,7 +92,7 @@ def candidates(market, listing, identity, observation, *, cutoff):
                 "Lowest confirmed pivot in the prior 40 completed sessions; separate from the numeric CSV score.")
         result[CARDS[0]]["resistance"] = max(row[1] for row in prices[-41:-1])
     else:
-        result[CARDS[0]]["reason"] = "No confirmed structural pivot in the prior 40 sessions."
+        not_applicable(CARDS[0], "No confirmed structural pivot in the prior 40 sessions.")
 
     prior_ma = mean(row[3] for row in prices[-56:-6])
     current_ma = mean(row[3] for row in prices[-51:-1])
@@ -109,7 +109,7 @@ def candidates(market, listing, identity, observation, *, cutoff):
         support(CARDS[2], "Tight base floor", prices[index][2], dates[index],
                 "Verified seven-session consolidation floor; the decision candle is excluded.")
         result[CARDS[2]]["resistance"] = max(row[1] for row in prices[-8:-1])
-    elif base["status"] == "Does not fit":
+    elif base["status"] in ("Does not fit", "Partial"):
         not_applicable(CARDS[2], "; ".join(base["reasons"]))
     else:
         result[CARDS[2]]["reason"] = "; ".join(base["reasons"])
@@ -120,7 +120,7 @@ def candidates(market, listing, identity, observation, *, cutoff):
         support(CARDS[3], "Confirmed reclaimed support", metrics["cross_level"], metrics["cross_date"],
                 "Completed reclaim held for at least two closes with a retest or higher low.")
         result[CARDS[3]]["resistance"] = metrics.get("resistance")
-    elif reclaim["status"] == "Rebound only":
+    elif reclaim["status"] in ("Rebound only", "Reclaim in progress"):
         not_applicable(CARDS[3], "; ".join(reclaim["reasons"]))
     else:
         result[CARDS[3]]["reason"] = "; ".join(reclaim["reasons"])

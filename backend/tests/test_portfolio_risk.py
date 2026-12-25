@@ -366,6 +366,8 @@ def test_shadow_output_full_universe_even_if_numeric_rows_omitted():
 async def test_shadow_receipt_exact_owner_capture_identity_only(monkeypatch):
     from app.domains.portfolio_events.exit_read import add_current_shadow
     from app.domains.scorecards import storage
+    from app.domains.scorecards import protective_recovery
+    monkeypatch.setattr(protective_recovery, "latest", AsyncMock(return_value=None))
     monkeypatch.setattr(storage, "by_key", AsyncMock(return_value=None))
 
     at = stamp("2026-12-10T22:00:00Z")
@@ -398,6 +400,8 @@ async def test_shadow_receipt_exact_owner_capture_identity_only(monkeypatch):
 async def test_manual_shadow_receipt_is_idempotent_and_never_mutates_input(monkeypatch):
     from app.domains.portfolio_events import exit_read
     from app.domains.scorecards import protective_shadow, storage
+    from app.domains.scorecards import protective_recovery
+    monkeypatch.setattr(protective_recovery, "latest", AsyncMock(return_value=None))
 
     snapshot = SimpleNamespace(id=42, holdings=[], holdings_count=0)
     parent = SimpleNamespace(id=12)
