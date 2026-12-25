@@ -30,6 +30,7 @@ BENCHMARK_TASK = "app.domains.dashboard.tasks.collect_benchmark_history"
 LIVE_PERFORMANCE_TASK = "app.domains.dashboard.tasks.collect_live_performance"
 PNL_BACKFILL_TASK = "app.domains.dashboard.tasks.backfill_portfolio_pnl"
 SCORECARD_WAKEUP_TASK = "app.domains.mails.tasks.deliver_scorecard_wakeup"
+NATIVE_THREAT_TASK = "app.domains.portfolio_events.native_threat_tasks.dispatch"
 RECOVERY_TASKS = frozenset({
     ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, THREATS_TASK, ANTI_CHURN_RISK_TASK, INDIA_BOTTOM_SCORECARD_TASK,
     US_BOTTOM_SCORECARD_TASK, PAPER_TASK, DISTRIBUTION_TASK, TECHNICAL_OUTCOMES_TASK, BENCHMARK_TASK,
@@ -157,8 +158,19 @@ def audit_recovery_blocked(configuration=None):
     return recovery_mode() and not stored_audit_recovery_enabled(configuration)
 
 
+def native_threat_recovery_allowed(configuration=None):
+    if configuration is None:
+        from app.core.config import settings
+        configuration = settings
+    return (
+        getattr(configuration, "native_threat_enabled", False) is True
+        and getattr(configuration, "native_threat_recovery_enabled", False) is True
+    )
+
+
 def recovery_tasks():
-    return RECOVERY_TASKS | {AUDIT_TASK} if stored_audit_recovery_enabled() else RECOVERY_TASKS
+    tasks = RECOVERY_TASKS | {AUDIT_TASK} if stored_audit_recovery_enabled() else RECOVERY_TASKS
+    return tasks | {NATIVE_THREAT_TASK} if native_threat_recovery_allowed() else tasks
 
 
 def require_audit_request_allowed(request, configuration=None, *, record=None):
@@ -183,6 +195,16 @@ def recovery_http_allowed(method, path):
     """Minimal API surface for login, existing data, and INDmoney fanout/results."""
     if method == "OPTIONS":
         return True
+    if path.startswith("/portfolio-threat-relay/"):
+        if not native_threat_recovery_allowed():
+            return False
+        if path == "/portfolio-threat-relay/claim":
+            return method == "POST"
+        receipt_route = re.fullmatch(
+            r"/portfolio-threat-relay/requests/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/(ready|publish|receipt)",
+            path,
+        )
+        return bool(receipt_route and method == ("GET" if receipt_route[1] == "receipt" else "POST"))
     # Explicit owner-scoped exit coverage and archive-only, idempotent shadow receipt.
     # Do not broaden this to a prefix: all other methods/markets stay denied.
     if method in {"GET", "HEAD"} and path in {

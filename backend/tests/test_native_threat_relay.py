@@ -1,8 +1,13 @@
 """Offline relay, correlation, and receipt integration checks in both markets."""
 
 from datetime import UTC, datetime, timedelta
+import json
+from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
+from uuid import UUID
 
 from fastapi import FastAPI
 import httpx
@@ -10,16 +15,18 @@ from pydantic import SecretStr
 import pytest
 from sqlalchemy import func, select
 
-from app.core.recovery import recovery_http_allowed, recovery_tasks
+from app.core.recovery import RecoveryMiddleware, recovery_http_allowed, recovery_tasks
 from app.domains.auth.models import User
 from app.domains.portfolio_events import exit_read, native_threat as relay, native_threat_read
 from app.domains.portfolio_events import native_threat_router as routes, native_threat_tasks
 from app.domains.portfolio_events.native_threat_evidence import SCORE_VERSION, Assessment, evaluate_row
 from app.domains.portfolio_events.native_threat_model import NativeThreatRequest as Request
+from app.domains.portfolio_events.native_threat_proof import ATTEMPT_HEADER, HEADER, receipt_path, worker_digest
 from app.domains.portfolio_events.native_threat_read import add_native_assessment, stage3_status
 from app.domains.portfolio_events.native_threat_tasks import TASK, wake_message
 from app.domains.portfolio_events.risk_models import PortfolioRiskSnapshot
 from app.domains.scorecards import router as scorecards, storage
+from app.domains.scorecards.pair_delivery import relay_native_threat
 from app.infrastructure.database.base import Base
 from test_auto_rebalance_audit_durability import audit_db, anyio_backend  # noqa: F401
 
@@ -27,6 +34,7 @@ NOW = datetime(2026, 12, 25, 9, 32, tzinfo=UTC)
 ISIN = "INE000A01012"
 US_IDENTITY = 'us:["ABC-verified","XNAS","Common"]'
 SECRET = "offline-native-relay-credential-fixture-only"
+SCHEDULER = "Verified scheduled task fixture"
 
 
 class Clock(datetime):
@@ -42,11 +50,14 @@ async def native(audit_db, monkeypatch):
     monkeypatch.setattr(routes, "datetime", Clock)
     monkeypatch.setattr(native_threat_read, "datetime", Clock)
     monkeypatch.setattr(relay.settings, "native_threat_enabled", True)
+    monkeypatch.setattr(relay.settings, "native_threat_recovery_enabled", False)
+    monkeypatch.setattr(relay.settings, "native_threat_github_receipts_enabled", False)
     monkeypatch.setattr(relay.settings, "native_threat_owner_id", 7)
     monkeypatch.setattr(relay.settings, "native_threat_relay_secret", SecretStr(SECRET))
     monkeypatch.setattr(relay.settings, "smtp_from_email", "owner@example.test")
     monkeypatch.setattr(relay.settings, "smtp_host", "mail.example.test")
     monkeypatch.setattr(relay.settings, "bullpen_stage1_completion_recipient", "task@example.test")
+    monkeypatch.setattr(native_threat_tasks.dispatch, "apply_async", Mock())
     monkeypatch.setattr(exit_read, "read_verified_listings", lambda _: {"listings": [{
         "instrument": "NASDAQ:ABC", "symbol": "ABC", "security_id": "ABC-verified",
         "listing_mic": "XNAS", "share_class": "Common",
@@ -72,6 +83,7 @@ async def native(audit_db, monkeypatch):
         db.add(storage.Workflow(user_id=7, portfolio="indmoney_us", sequence=42, label="US fixture", status="failed"))
         await db.commit()
     app = FastAPI()
+    app.add_middleware(RecoveryMiddleware)
     app.include_router(routes.router)
 
     async def db_dependency():
@@ -101,11 +113,115 @@ def test_single_ist_schedule_and_recovery_boundary(monkeypatch):
     assert [relay.periodic_slot(midnight + timedelta(hours=hour, minutes=6)).astimezone(relay.INDIA).hour
             for hour in range(0, 24, 3)] == list(range(0, 24, 3))
     monkeypatch.setenv("CREDX_RECOVERY_MODE", "1")
+    monkeypatch.setattr(relay.settings, "native_threat_recovery_enabled", False)
     assert "containment" in relay.admission(7)
     assert not recovery_http_allowed("POST", "/portfolio-threat-relay/claim")
     assert not recovery_http_allowed("POST", "/portfolio-threat-relay/requests/example/ready")
     assert TASK not in recovery_tasks()
     assert recovery_http_allowed("GET", "/portfolio-exit-scans/us")
+
+
+def approve_contained_native(monkeypatch):
+    monkeypatch.setenv("CREDX_RECOVERY_MODE", "1")
+    monkeypatch.setattr(relay.settings, "native_threat_recovery_enabled", True)
+    monkeypatch.setattr(relay.settings, "native_threat_scheduler_identity", SCHEDULER)
+
+
+@pytest.mark.anyio
+async def test_containment_adds_only_verified_native_work(native, monkeypatch):
+    _, _, client = native
+    prior_tasks = recovery_tasks()
+    approve_contained_native(monkeypatch)
+    assert recovery_tasks() == prior_tasks | {TASK}
+    prefix = "/portfolio-threat-relay/requests/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    assert recovery_http_allowed("POST", "/portfolio-threat-relay/claim")
+    assert recovery_http_allowed("POST", f"{prefix}/ready")
+    assert recovery_http_allowed("POST", f"{prefix}/publish")
+    assert recovery_http_allowed("GET", f"{prefix}/receipt")
+    assert not recovery_http_allowed("GET", f"{prefix}/publish")
+    assert not recovery_http_allowed("POST", f"{prefix}/receipt")
+    assert not recovery_http_allowed("POST", "/portfolio-threat-relay/requests/other/publish")
+    assert not recovery_http_allowed("POST", "/zerodha/orders")
+    assert not recovery_http_allowed("POST", "/polymarket/orders")
+    response = await client.post("/portfolio-threat-relay/claim", json={"trigger": "periodic"},
+                                 headers={"Authorization": "Bearer invalid"})
+    assert response.status_code == 401
+    app = Mock()
+    relay_native_threat(app)
+    app.send_task.assert_called_once_with(TASK, expires=25, retry=False)
+    app.reset_mock()
+    monkeypatch.setattr(relay.settings, "native_threat_scheduler_identity", None)
+    relay_native_threat(app)
+    app.send_task.assert_not_called()
+    response = await client.post("/portfolio-threat-relay/claim", json={"trigger": "periodic"})
+    assert response.status_code == 503 and "identity" in response.json()["detail"]
+
+
+@pytest.mark.anyio
+async def test_repository_worker_proof_is_private_to_one_dispatched_request(native, monkeypatch):
+    sessions, _, client = native
+    approve_contained_native(monkeypatch)
+    monkeypatch.setattr(relay.settings, "native_threat_github_receipts_enabled", True)
+    monkeypatch.setattr(relay.settings, "native_threat_relay_secret", None)
+    async with sessions() as db:
+        await relay.enqueue_periodic(db, 7, NOW)
+        await db.commit()
+        requests = (await db.scalars(select(Request).order_by(Request.market))).all()
+        target, other = (UUID(request.id) for request in requests)
+    token = "A" * 43
+    valid = {HEADER: str(target), ATTEMPT_HEADER: "1", "Authorization": f"Bearer {token}"}
+    attestation = AsyncMock(return_value=worker_digest(target, 1, token))
+    monkeypatch.setattr(routes, "repository_digest", attestation)
+    claim_url = "/portfolio-threat-relay/claim"
+    response = await client.post(claim_url, headers=valid, json={"request_id": str(target)})
+    assert response.status_code == 401
+    attestation.assert_not_awaited()
+
+    async with sessions() as db:
+        row = await db.get(Request, str(target))
+        row.wake_attempts = 1
+        await db.commit()
+    response = await client.post(claim_url, headers={**valid, "Authorization": "Bearer " + "B" * 43},
+                                 json={"request_id": str(target)})
+    assert response.status_code == 401
+    for body in ({"request_id": str(other)}, {"trigger": "periodic"}):
+        response = await client.post(claim_url, headers=valid, json=body)
+        assert response.status_code == 401
+    assert (await client.get(f"/portfolio-threat-relay/requests/{other}/receipt", headers=valid)).status_code == 401
+    captured = await client.post(claim_url, headers=valid, json={"request_id": str(target)})
+    assert captured.status_code == 200, captured.text
+    entry, = captured.json()["requests"]
+    assert entry["market"] == "india" and entry["request_id"] == str(target)
+    response = await client.post(f"/portfolio-threat-relay/requests/{target}/publish", headers=valid,
+                                 json=publication(entry))
+    assert response.status_code == 200
+    receipt = await client.get(f"/portfolio-threat-relay/requests/{target}/receipt", headers=valid)
+    assert receipt.json() == response.json()
+    assert receipt.json()["external_model_spend_paise"] == 0
+    assert str(target) not in receipt_path(target, 1)
+    assert token not in worker_digest(target, 1, token)
+    assert receipt_path(target, 1) != receipt_path(target, 2)
+    assert worker_digest(target, 1, token) != worker_digest(target, 2, token)
+    async with sessions() as db:
+        row = await db.get(Request, str(target))
+        row.wake_attempts = 2
+        await db.commit()
+    assert (await client.get(f"/portfolio-threat-relay/requests/{target}/receipt", headers=valid)).status_code == 401
+
+
+def test_worker_cli_prepares_only_an_opaque_proof_in_output(tmp_path):
+    request_id = UUID("ef42ab60-be4e-4115-92dc-0af49b3c780a")
+    script = Path(__file__).resolve().parents[2] / "scripts" / "native-threat-relay.py"
+    work = tmp_path / "private"
+    cmd = [sys.executable, str(script), "prepare", str(request_id), "--attempt", "1", "--work", str(work)]
+    prepared = subprocess.check_output(cmd, text=True)
+    assert prepared == subprocess.check_output(cmd, text=True)
+    state = work / f"{request_id}-1.json"
+    worker_token = json.loads(state.read_text())["token"]
+    assert state.stat().st_mode & 0o077 == 0
+    assert str(request_id) not in prepared
+    assert worker_token not in prepared
+    assert json.loads(prepared)["digest"] == worker_digest(request_id, 1, worker_token)
 
 
 @pytest.mark.parametrize(("market", "listing", "identity", "host"), [
@@ -162,7 +278,10 @@ def test_duplicate_source_does_not_inherit_another_publication_timestamp_match(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
-async def test_accepting_stage2_creates_claim_at_merge_before_any_scorecard(native, monkeypatch, portfolio):
+@pytest.mark.parametrize("contained", [False, True])
+async def test_accepting_stage2_creates_claim_at_merge_before_any_scorecard(native, monkeypatch, portfolio, contained):
+    if contained:
+        approve_contained_native(monkeypatch)
     sessions, captures, client = native
     market = relay.MARKETS[portfolio]
     capture = captures[market]
@@ -188,6 +307,20 @@ async def test_accepting_stage2_creates_claim_at_merge_before_any_scorecard(nati
         assert queued["status"] == "queued" and queued["revision_id"] == record["id"] and queued["expected"] == 2
         assert queued["holdings_expected"] == 1 and queued["holdings_quality"] is None
         assert (await stage3_status(db, 8, market, 42))["status"] == "blocked"
+        # Request creation and all read projections share the fixture clock.
+        # Advancing it must still expose actual expiry instead of weakening
+        # the runtime gate to make a time-dependent fixture pass.
+        class ExpiredClock(datetime):
+            @classmethod
+            def now(cls, zone):
+                return (NOW + relay.REQUEST_TIME + timedelta(seconds=1)).astimezone(zone)
+
+        with monkeypatch.context() as advanced:
+            advanced.setattr(native_threat_read, "datetime", ExpiredClock)
+            expired = await stage3_status(db, 7, market, 42)
+            assert expired["status"] == "failed"
+            assert expired["detail"] == "The native task did not publish before the request expired."
+        assert (await stage3_status(db, 7, market, 42))["status"] == "queued"
     request_id = queued["request_id"]
     message = wake_message(request_id, 1, "task@example.test")
     assert message.get_content().splitlines() == ["Cred-X native Threat Analysis wake-up", f"Request-ID: {request_id}"]
@@ -214,7 +347,7 @@ async def test_accepting_stage2_creates_claim_at_merge_before_any_scorecard(nati
     assert receipt["status"] == "unverified" and receipt["assessed"] == 0 and receipt["published_at"]
     assert receipt["holdings_expected"] == 1
     assert receipt["holdings_quality"] == {"complete": 0, "provisional": 0, "unassessed": 1}
-    assert receipt["scheduler_identity"] is None
+    assert receipt["scheduler_identity"] == (SCHEDULER if contained else None)
     independent = await client.get(publish.removesuffix("publish") + "receipt")
     assert receipt == independent.json() == (await client.post(publish, json=unsigned)).json()
     async with sessions() as db:
@@ -287,11 +420,14 @@ async def test_partial_coverage_and_private_alert_uses_exact_archived_primary_no
 
 
 @pytest.mark.anyio
-async def test_periodic_mail_uses_one_authorized_relay_and_publication_accounts_for_each_market(native, monkeypatch):
+@pytest.mark.parametrize("contained", [False, True])
+async def test_periodic_mail_uses_one_authorized_relay_and_publication_accounts_for_each_market(native, monkeypatch, contained):
     sessions, _, client = native
+    if contained:
+        approve_contained_native(monkeypatch)
     delivered = []
     monkeypatch.setattr(native_threat_tasks, "datetime", Clock)
-    monkeypatch.setattr(relay.settings, "native_threat_scheduler_identity", "Verified scheduled task fixture")
+    monkeypatch.setattr(relay.settings, "native_threat_scheduler_identity", SCHEDULER)
 
     def send(message, **_settings):
         delivered.append(message.get_content().splitlines()[1].removeprefix("Request-ID: "))
