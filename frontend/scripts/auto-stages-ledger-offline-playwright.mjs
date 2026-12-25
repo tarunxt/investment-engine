@@ -199,6 +199,15 @@ try {
  await page.keyboard.press('Escape');
  await board.getByRole('button',{name:'Final Order',exact:true}).click();
  assert.equal(await page.evaluate(()=>window.actions.at(-1)),'order:US');
+ for (const [market, fragment] of [['zerodha','india-workflow'],['indmoney-us','us-workflow']]) {
+   await page.goto(origin+'?board=1#'+fragment);
+   if(market==='indmoney-us')await page.getByRole('button',{name:'US stage ledger',exact:true}).click();
+   const threat=board.getByRole('article',{name:'Threat Analysis',exact:true});
+   const destination=origin+'/console/'+market+'?threat_run=215#exit-scans';
+   await threat.getByRole('heading',{level:4}).getByRole('link').click();
+   await page.waitForURL(destination);
+   assert.equal(page.url(),destination);
+ }
  await page.goto(origin);await page.getByRole('table').waitFor();
  assert.equal(await page.locator('tbody tr').count(),7);
  const headers=['Stage','Evidence time','Completion / inputs','Stocks','Duration','Error'];
