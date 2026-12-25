@@ -6,8 +6,8 @@ from celery.apps.worker import Worker
 from app.domains.jobs.resource_policy import MAX_TARGETS
 from kombu import Queue
 from app.core.recovery import (
-    ANALYSIS_TASK, RECOVERY_TASKS, ANALYSIS_QUEUE, TRANSPORT_PREFIX, RecoveryBlocked,
-    recovery_mode, require_task_allowed, recovery_tasks, stored_audit_recovery_enabled,
+    ANALYSIS_TASK, AUDIT_TASK, RECOVERY_TASKS, ANALYSIS_QUEUE, NATIVE_THREAT_TASK, TRANSPORT_PREFIX,
+    RecoveryBlocked, recovery_mode, require_task_allowed, recovery_tasks,
 )
 
 
@@ -82,13 +82,17 @@ def configure_recovery_queue(app):
            for url in (app.conf.broker_url, app.conf.result_backend)):
         raise RecoveryBlocked("Recovery requires Redis broker and result backend")
     # Redis transport reservation keys are global unless explicitly prefixed.
+    allowed_tasks = recovery_tasks()
+    optional_imports = tuple(
+        name.rsplit(".", 1)[0] for name in (AUDIT_TASK, NATIVE_THREAT_TASK) if name in allowed_tasks
+    )
     app.conf.update(
         task_queues=(Queue(ANALYSIS_QUEUE, exchange=ANALYSIS_QUEUE,
                           routing_key=ANALYSIS_QUEUE),),
         task_default_queue=ANALYSIS_QUEUE,
         task_default_exchange=ANALYSIS_QUEUE,
         task_default_routing_key=ANALYSIS_QUEUE,
-        task_routes={name: {"queue": ANALYSIS_QUEUE} for name in recovery_tasks()},
+        task_routes={name: {"queue": ANALYSIS_QUEUE} for name in allowed_tasks},
         task_create_missing_queues=False,
         broker_transport_options={"global_keyprefix": TRANSPORT_PREFIX},
         result_backend_transport_options={"global_keyprefix": TRANSPORT_PREFIX},
@@ -100,5 +104,5 @@ def configure_recovery_queue(app):
             "app.domains.scorecards.tasks", "app.domains.bottom_fishing.tasks", "app.domains.dashboard.tasks",
             "app.domains.mails.tasks", "app.domains.swing_playbooks.tasks", "app.domains.portfolio_events.risk_tasks",
             "app.domains.portfolio_trades.tasks",
-        ) + (("app.domains.recommendation_audit.tasks",) if stored_audit_recovery_enabled() else ()),
+        ) + optional_imports,
     )
