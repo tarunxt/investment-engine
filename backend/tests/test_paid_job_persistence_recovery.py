@@ -234,3 +234,25 @@ def test_swing_worker_reconnect_does_not_repeat_paid_generation(db, market, venu
         assert job.tokens_in == 101 and job.tokens_out == 202 and job.estimated_cost == .02
         assert len(job.runtime_metadata_json[claim.KEY][RECEIPTS]) == 1
         assert s.get(Job, 2).response == "sibling"
+
+
+def test_paid_return_does_not_replace_independently_committed_cancellation(db):
+    _, sessions = db
+    with sessions() as worker:
+        token = claim.admit(worker, 1, "delivery")
+        owner = claim.ExecutionOwnership(sessions, 1, token)
+        owner.before_call(receipt_id="call-1")
+        with sessions() as api:
+            job = api.get(Job, 1)
+            job.status = JobStatus.FAILED
+            job.error_message = "Cancelled by user"
+            api.commit()
+        with pytest.raises(claim.LostExecutionOwner):
+            owner.after_call(response=response(), receipt_id="call-1")
+        claim.reconcile(worker, 1, token, evidence={"response": response().content})
+    with sessions() as verify:
+        job = verify.get(Job, 1)
+        assert job.status == JobStatus.FAILED
+        assert job.error_message == "Cancelled by user"
+        assert job.response is None
+        assert claim.admit(verify, 1, "redelivery") is None

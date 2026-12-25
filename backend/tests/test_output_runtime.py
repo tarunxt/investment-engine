@@ -172,8 +172,11 @@ def execute_mocked(job, results):
         try:
             return results(**kwargs) if callable(results) else next(sequence)
         finally:
-            # Model a cancellation committed by the API while the call is in flight.
-            if db.is_modified(job, include_collections=False):
+            # Model an API cancellation committed while the call is in flight.
+            # Access to an expired job attribute can autoflush the simulated
+            # cancellation before is_modified() is checked; commit the fixture
+            # transaction even when the dirty flag is already clear.
+            if db.in_transaction():
                 db.commit()
     provider.generate.side_effect = generate
     initial_session = [db]
