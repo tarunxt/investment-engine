@@ -1,11 +1,14 @@
 """Private server-to-server relay. Gmail is a wake-up, never a credential."""
 
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from secrets import compare_digest
 from typing import Literal
 from uuid import UUID, uuid4
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import Request as HTTPRequest
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import AwareDatetime, model_validator
 from sqlalchemy import select
@@ -18,9 +21,18 @@ from app.infrastructure.database.session import get_async_db
 from . import native_threat as relay
 from .native_threat_evidence import Publication, PublicationScope, RelayModel, evaluate
 from .native_threat_model import NativeThreatRequest as Request
+from .native_threat_proof import ATTEMPT_HEADER, BRANCH, DIGEST_PATTERN, HEADER, TOKEN_PATTERN, receipt_path, worker_digest
 
 router = APIRouter(prefix="/portfolio-threat-relay", tags=["native-threat-relay"])
 bearer = HTTPBearer(auto_error=False)
+RECEIPT_BASE = f"https://raw.githubusercontent.com/tarunxt/investment-engine/{BRANCH}/"
+
+
+@dataclass(frozen=True)
+class WorkerAccess:
+    owner: int
+    request_id: UUID | None = None
+    attempt: int | None = None
 
 
 class Claim(RelayModel):
@@ -35,32 +47,95 @@ class Claim(RelayModel):
         return self
 
 
-async def admitted_owner(credentials: HTTPAuthorizationCredentials | None = Depends(bearer), db=Depends(get_async_db)):
+def credential_required():
+    return HTTPException(401, "The native relay worker proof is required.", headers={"WWW-Authenticate": "Bearer"})
+
+
+async def repository_digest(request_id: UUID, attempt: int):
+    try:
+        async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
+            async with client.stream("GET", RECEIPT_BASE + receipt_path(request_id, attempt)) as result:
+                if result.status_code == 404:
+                    return None
+                result.raise_for_status()
+                body = bytearray()
+                async for chunk in result.aiter_bytes():
+                    if len(body) + len(chunk) > 80:
+                        return None
+                    body.extend(chunk)
+    except httpx.HTTPError as exc:
+        raise HTTPException(503, "The repository receipt could not be checked.") from exc
+    digest = body.decode("ascii", errors="replace").strip()
+    return digest if DIGEST_PATTERN.fullmatch(digest) else None
+
+
+async def repository_access(http: HTTPRequest, db, owner: int, token: str) -> WorkerAccess:
+    headers = http.headers.getlist(HEADER)
+    attempts = http.headers.getlist(ATTEMPT_HEADER)
+    if len(headers) != 1 or len(attempts) != 1 or not TOKEN_PATTERN.fullmatch(token):
+        raise credential_required()
+    try:
+        request_id = UUID(headers[0])
+        attempt = int(attempts[0])
+    except ValueError:
+        raise credential_required() from None
+    if (
+        str(request_id) != headers[0] or str(attempt) != attempts[0] or not 1 <= attempt <= relay.MAX_ATTEMPTS
+        or http.path_params.get("request_id", str(request_id)) != str(request_id)
+    ):
+        raise credential_required()
+    # Only check the fixed repository for an existing, unexpired request for
+    # this owner. A repository digest alone never exposes a private request.
+    eligible = await db.scalar(select(Request.id).where(
+        Request.id == str(request_id), Request.user_id == owner, Request.wake_attempts == attempt,
+        Request.expires_at > datetime.now(UTC),
+    ))
+    if eligible is None:
+        raise credential_required()
+    approved = await repository_digest(request_id, attempt)
+    if approved is None or not compare_digest(approved, worker_digest(request_id, attempt, token)):
+        raise credential_required()
+    return WorkerAccess(owner, request_id, attempt)
+
+
+async def admitted_owner(http: HTTPRequest, credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+                         db=Depends(get_async_db)) -> WorkerAccess:
     owner = settings.native_threat_owner_id
     if problem := relay.admission(owner):
         raise HTTPException(503, problem)
-    secret = settings.native_threat_relay_secret.get_secret_value()
-    if not credentials or not compare_digest(credentials.credentials.encode(), secret.encode()):
-        raise HTTPException(401, "The native relay worker credential is required.", headers={"WWW-Authenticate": "Bearer"})
+    if not credentials:
+        raise credential_required()
+    if settings.native_threat_github_receipts_enabled:
+        access = await repository_access(http, db, owner, credentials.credentials)
+    else:
+        secret = settings.native_threat_relay_secret.get_secret_value()
+        if not compare_digest(credentials.credentials.encode(), secret.encode()):
+            raise credential_required()
+        access = WorkerAccess(owner)
     if not await relay.relay_owner(db, owner):
         raise HTTPException(403, "The native relay account or its private wake-up inbox is not verified.")
-    return owner
+    return access
 
 
-async def owned_request(db, owner, request_id, *, lock=False):
-    query = select(Request).where(Request.id == str(request_id), Request.user_id == owner)
+async def owned_request(db, access, request_id, *, lock=False):
+    query = select(Request).where(Request.id == str(request_id), Request.user_id == access.owner)
     request = await db.scalar(query.with_for_update() if lock else query)
     if not request:
         raise HTTPException(404, "Native Threat Analysis request not found.")
+    if access.attempt is not None and request.wake_attempts != access.attempt:
+        raise credential_required()
     return request
 
 
 @router.post("/claim")
-async def claim(body: Claim, response: Response, owner=Depends(admitted_owner), db=Depends(get_async_db)):
+async def claim(body: Claim, response: Response, access: WorkerAccess = Depends(admitted_owner), db=Depends(get_async_db)):
     response.headers["Cache-Control"] = "private, no-store"
+    owner = access.owner
+    if access.request_id is not None and body.request_id != access.request_id:
+        raise credential_required()
     now = datetime.now(UTC)
     if body.request_id:
-        request = await owned_request(db, owner, body.request_id, lock=True)
+        request = await owned_request(db, access, body.request_id, lock=True)
         if body.trigger and request.trigger != body.trigger:
             raise HTTPException(409, "The wake-up request belongs to a different trigger.")
         requests = [request]
@@ -108,10 +183,11 @@ async def require_publication_scope(db, request, body, now):
 
 
 @router.post("/requests/{request_id}/ready")
-async def ready(request_id: UUID, body: PublicationScope, response: Response, owner=Depends(admitted_owner), db=Depends(get_async_db)):
+async def ready(request_id: UUID, body: PublicationScope, response: Response,
+                access: WorkerAccess = Depends(admitted_owner), db=Depends(get_async_db)):
     response.headers["Cache-Control"] = "private, no-store"
     now = datetime.now(UTC)
-    request = await owned_request(db, owner, request_id, lock=True)
+    request = await owned_request(db, access, request_id, lock=True)
     await require_publication_scope(db, request, body, now)
     request.status = "publishing"
     await db.commit()
@@ -119,10 +195,11 @@ async def ready(request_id: UUID, body: PublicationScope, response: Response, ow
 
 
 @router.post("/requests/{request_id}/publish")
-async def publish(request_id: UUID, body: Publication, response: Response, owner=Depends(admitted_owner), db=Depends(get_async_db)):
+async def publish(request_id: UUID, body: Publication, response: Response,
+                  access: WorkerAccess = Depends(admitted_owner), db=Depends(get_async_db)):
     response.headers["Cache-Control"] = "private, no-store"
     now = datetime.now(UTC)
-    request = await owned_request(db, owner, request_id, lock=True)
+    request = await owned_request(db, access, request_id, lock=True)
     result_digest = digest(body.model_dump(mode="json"))
     if request.published_at:
         if request.result_digest == result_digest:
@@ -144,6 +221,7 @@ async def publish(request_id: UUID, body: Publication, response: Response, owner
 
 
 @router.get("/requests/{request_id}/receipt")
-async def read_receipt(request_id: UUID, response: Response, owner=Depends(admitted_owner), db=Depends(get_async_db)):
+async def read_receipt(request_id: UUID, response: Response, access: WorkerAccess = Depends(admitted_owner),
+                       db=Depends(get_async_db)):
     response.headers["Cache-Control"] = "private, no-store"
-    return relay.receipt(await owned_request(db, owner, request_id), datetime.now(UTC))
+    return relay.receipt(await owned_request(db, access, request_id), datetime.now(UTC))

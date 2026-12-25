@@ -11,7 +11,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import settings
-from app.core.recovery import recovery_mode
+from app.core.recovery import native_threat_recovery_allowed, recovery_mode
 from app.domains.auth.models import User
 from app.domains.mails.scorecard_wakeup import recipient
 from app.domains.scorecards import market_archive as archive, storage
@@ -40,13 +40,16 @@ FAILURES = {
 
 
 def admission(owner):
-    if recovery_mode():
+    recovery = recovery_mode()
+    if recovery and not native_threat_recovery_allowed():
         return "Cred-X recovery containment blocks native dispatch and publication."
     if not settings.native_threat_enabled or not owner or owner != settings.native_threat_owner_id:
         return "The native ChatGPT relay has no production admission for this account."
     secret = settings.native_threat_relay_secret
-    if secret is None or len(secret.get_secret_value()) < 32:
+    if not settings.native_threat_github_receipts_enabled and (secret is None or len(secret.get_secret_value()) < 32):
         return "The native ChatGPT worker credential is missing or unqualified."
+    if (recovery or settings.native_threat_github_receipts_enabled) and not (settings.native_threat_scheduler_identity or "").strip():
+        return "The native ChatGPT scheduler identity is unverified."
     return None
 
 

@@ -7,6 +7,7 @@ from threading import Event, Thread
 from celery import bootsteps
 from sqlalchemy import or_, select
 from app.core.recovery import PAIRWISE_TASK, PORTFOLIO_RISK_TASK, TECHNICAL_OUTCOMES_TASK, THREATS_TASK, ANTI_CHURN_RISK_TASK, recovery_mode
+from app.core.recovery import NATIVE_THREAT_TASK, native_threat_recovery_allowed
 from app.domains.scorecards import pair_work, storage
 
 log = logging.getLogger(__name__)
@@ -25,6 +26,16 @@ def relay_portfolio_risk(app, now):
            or check.kind == "preopen" and settings.portfolio_overnight_risk_enabled
            for check in candidate_risk_windows(now)):
         app.send_task(PORTFOLIO_RISK_TASK, expires=45, retry=False)
+
+
+def relay_native_threat(app):
+    if not recovery_mode() or not native_threat_recovery_allowed():
+        return
+    from app.core.config import settings
+    from app.domains.portfolio_events.native_threat import admission
+
+    if admission(settings.native_threat_owner_id) is None:
+        app.send_task(NATIVE_THREAT_TASK, expires=25, retry=False)
 
 
 class PairwiseDelivery(bootsteps.StartStopStep):
@@ -57,6 +68,10 @@ class PairwiseDelivery(bootsteps.StartStopStep):
             next_outcome_scan = time.monotonic()
             next_strategy_scan = next_outcome_scan + 60
             while not self.stopped.wait(30):
+                try:
+                    relay_native_threat(consumer.app)
+                except Exception:
+                    log.exception("Native Threat Analysis delivery deferred")
                 try:
                     relay_portfolio_risk(consumer.app, datetime.now(UTC))
                 except Exception:

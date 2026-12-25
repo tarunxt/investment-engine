@@ -8,6 +8,7 @@ import logging
 from sqlalchemy import or_, select
 
 from app.core.config import settings
+from app.core.recovery import NATIVE_THREAT_TASK
 from app.domains.mails.scorecard_wakeup import recipient
 from app.infrastructure.database.session import AsyncSessionLocal, async_engine
 from app.infrastructure.messaging.celery_app import celery
@@ -17,7 +18,7 @@ from .native_threat_model import NativeThreatRequest as Request
 from .protective_mail import send_private_smtp
 
 log = logging.getLogger(__name__)
-TASK = "app.domains.portfolio_events.native_threat_tasks.dispatch"
+TASK = NATIVE_THREAT_TASK
 SUBJECT = "Cred-X: Native Threat Analysis requested"
 
 

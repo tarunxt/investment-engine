@@ -68,6 +68,8 @@ class Settings(BaseSettings):
     protective_mail_owner_id: int | None = None
     protective_mail_recipient: str | None = None
     native_threat_enabled: bool = False
+    native_threat_recovery_enabled: bool = False
+    native_threat_github_receipts_enabled: bool = False
     native_threat_owner_id: int | None = None
     native_threat_relay_secret: SecretStr | None = Field(default=None, repr=False, exclude=True)
     native_threat_scheduler_identity: str | None = None
