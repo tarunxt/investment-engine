@@ -134,7 +134,9 @@ function StateHeader({track, total}: {track: Track; total: number}) {
   return <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
     <strong>{track.status} · {track.assessed}/{total} holdings independently assessed</strong>
     <p>{track.blocker}</p>{track.ledger && <p className="text-xs">{track.ledger}</p>}
-    {track.receipt?.published_at && <p className="text-xs">Native publication {time(track.receipt.published_at)} · Receipt {track.receipt.request_id}</p>}
+    {track.receipt?.published_at && <p className="text-xs">Native publication {time(track.receipt.published_at)}
+      {track.receipt.scheduled_for && <> · Scheduled slot {time(track.receipt.scheduled_for)}</>}
+      {" · Receipt "}{track.receipt.request_id}</p>}
     <p className="text-xs">Last legacy check: {time(track.legacy_checked_at)}</p>
   </div>;
 }
@@ -243,9 +245,9 @@ export function ExitScans({market}: {market: ExitMarket}) {
       <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
         <h3 className="text-lg font-semibold">Threat-Based Exit Scan</h3>
         <StateHeader track={data.threat} total={data.expected_holdings}/>
-        <p className="text-xs">Next three-hour run: not activated. Historical issuer notices are not a material-threat assessment.</p>
+        {data.threat.next_scheduled_run && <p className="text-xs">Next three-hour scan · {time(data.threat.next_scheduled_run)}</p>}
         <div className="overflow-x-auto"><table className="w-full min-w-[42rem] text-left text-sm">
-          <thead className="bg-slate-50"><tr>{["Holding / listing identity","Threat Score","Recommendation","Verified historical issuer notices"].map(label=><th key={label} className="p-2">{label}</th>)}</tr></thead>
+          <thead className="bg-slate-50"><tr>{["Holding / listing identity","Threat Score","Recommendation","Assessment and evidence"].map(label=><th key={label} className="p-2">{label}</th>)}</tr></thead>
           <tbody>{data.rows.map((row, i) => <tr key={`${row.listing}:${row.identity ?? i}`} className="border-t border-slate-200 align-top">
             <td className="p-2"><strong>{row.listing}</strong><small className="block">{row.identity ?? row.identity_reason}</small></td>
             <td className="p-2">{row.threat_score ?? "Unavailable"}</td><td className="p-2 text-amber-800">{row.native_threat_alert ? "Urgent Exit Review" : row.threat_status}</td>
