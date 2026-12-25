@@ -115,6 +115,11 @@ export type ProtectiveShadowProposal = {
   resistance: number | null; atr14: string | null; proposed_stop: null; buffer: null; reason: string;
   source_url?: string; decision_at?: string; received_at?: string; bar_revision?: string | null;
   input_cutoff?: string | null; confidence: string; confirmation: string; invalidation?: string;
+  research_baseline?: string;
+  research?: {policy: string; status: string; formula: string; tick: string | null;
+    tick_source: string | null; tick_observed_at: string | null; blocker: string;
+    scenarios: {k: string; unrounded: string | null; rounded_shadow: string | null;
+      buffer: string | null; validation: string}[]};
 };
 export type CardResult = {technical_protection?:{policy:string;review_only:true;rows:ProtectiveShadowProposal[];input_count:number;known_supports:number};swing_listing_review?:SwingListingReview; card?:string; weights?:Record<string,number>; method?:string; rebalance_policy?:RebalancePolicy; repaired_from?:number; rubric_shadow_version?:string; source_recovered_shadow?:boolean; model_routing?:RebalanceModelRouting; model_routing_runs?:(RebalanceModelRouting & {job_id:number})[]; threat_metrics?:ThreatMetrics;threat_replay?:ThreatReplay;fact_method_version?:number;unresolved_inputs?:ThreatUnresolvedInput[];batch_diagnostics?:Record<string,unknown>[];pair_diagnostics?:Record<string,unknown>[];intake?:{
   canonical_listings:number;unresolved_count:number;unresolved:Record<string,unknown>[];listing_aliases:Record<string,unknown>;

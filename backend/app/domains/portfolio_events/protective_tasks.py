@@ -15,9 +15,10 @@ from app.core.recovery import recovery_mode
 from app.infrastructure.messaging.celery_app import celery
 from .protective_contract import Membership, QualifiedPolicy
 from .protective_math import Calibration
+from .protective_research import exact_membership_units
 from .protective_models import ProtectiveLevelRevision, ProtectivePosition
 from .protective_monitor import Target, run_cycle
-from .protective_runtime import uid, utc
+from .protective_runtime import mark_unverified, uid, utc
 from .protective_sources import SessionReceipt
 
 log = logging.getLogger(__name__)
@@ -49,6 +50,7 @@ def target_from_level(pos, level):
 
 async def admitted_targets(db, now):
     from .risk_service import CAPTURE_MODELS, capture_key, valid_capture
+    from .exit_read import saved_roster
     rows = (await db.execute(select(ProtectivePosition, ProtectiveLevelRevision).join(
         ProtectiveLevelRevision, and_(ProtectiveLevelRevision.position_id == ProtectivePosition.id,
                                     ProtectiveLevelRevision.revision == ProtectivePosition.active_revision)).where(
@@ -58,6 +60,7 @@ async def admitted_targets(db, now):
         log.error("Protective target capacity exceeded; no partial roster treated as complete")
         return []
     captures = {}
+    rosters = {}
     targets = []
     for pos, level in rows:
         target = target_from_level(pos, level)
@@ -74,6 +77,16 @@ async def admitted_targets(db, now):
         if (current is None or not valid_capture(current, pos.market)
                 or capture_key(current, pos.market) != pos.capture_key
                 or utc(current.captured_at) != utc(pos.captured_at)):
+            await mark_unverified(db, target.membership, now, "Current saved membership capture requires renewal")
+            continue
+        if key not in rosters:
+            holdings, gaps, _ = await saved_roster(db, pos.user_id, pos.market, current)
+            rosters[key] = holdings, gaps
+        holdings, gaps = rosters[key]
+        if not exact_membership_units(holdings, gaps, target.membership):
+            log.warning("Protective membership rejected for stored position %s: listing, identity or units differ",
+                        pos.id)
+            await mark_unverified(db, target.membership, now, "Current saved listing, identity or units require reconciliation")
             continue
         targets.append(target)
     return targets
@@ -95,6 +108,7 @@ async def check_once():
             return {"status": "Busy"}
         async with AsyncSessionLocal() as db:
             targets = await admitted_targets(db, datetime.now(UTC))
+            await db.commit()
         return await run_cycle(AsyncSessionLocal, targets, allowed=True)
     finally:
         if acquired:

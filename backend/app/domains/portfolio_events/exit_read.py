@@ -1,5 +1,9 @@
 """Read-only current saved holdings coverage; never refresh a provider or order."""
+import asyncio
 import json
+import logging
+
+from sqlalchemy.exc import SQLAlchemyError
 
 from sqlalchemy import select
 
@@ -13,6 +17,9 @@ from .protective_read import add_technical_runtime
 from .risk_evidence import snapshot_holdings_with_gaps
 from .risk_models import PortfolioRiskSnapshot
 from .risk_service import CAPTURE_MODELS, capture_key, valid_capture
+from .protective_research import VERSION as RESEARCH_VERSION, TICK_MAX_AGE, research_grid
+
+log = logging.getLogger(__name__)
 
 
 async def saved_us_registry(db, owner, snapshot, records):
@@ -123,7 +130,89 @@ async def add_current_shadow(db, owner, market, snapshot, projection):
         }
     projection["shadow_coverage"] = {"exact_matches": exact, "evidence_gaps": gaps,
                                      "total_rows": len(projection["rows"])}
+    research = await storage.by_key(db, "protective_shadow", RESEARCH_VERSION,
+                                    workflow_id=document.workflow_id, revision_id=document.id)
+    if research and research.data.get("capture_key") == projection["capture_key"]:
+        rows = research.data.get("rows", [])
+        for row in projection["rows"]:
+            matches = [item for item in rows if (item["listing"], item["identity"], item["units"])
+                       == (row["listing"], row["identity"], row["units"])]
+            if len(matches) == 1 and row.get("shadow_proposals"):
+                row["shadow_proposals"] = {**row["shadow_proposals"], "proposals": matches[0]["proposals"],
+                                           "research_receipt_id": research.id}
+        projection["shadow_research"] = {"receipt_id": research.id, **research.data["coverage"]}
     return projection
+
+
+async def saved_roster(db, owner, market, snapshot):
+    key = capture_key(snapshot, market)
+    records = (await db.scalars(select(PortfolioRiskSnapshot).where(
+        PortfolioRiskSnapshot.user_id == owner, PortfolioRiskSnapshot.market == market,
+        PortfolioRiskSnapshot.capture_key == key, PortfolioRiskSnapshot.captured_at == snapshot.captured_at,
+    ).order_by(PortfolioRiskSnapshot.cutoff.desc(), PortfolioRiskSnapshot.version).limit(10))).all()
+    directory = await saved_us_registry(db, owner, snapshot, records) if market == "us" else None
+    holdings, gaps = snapshot_holdings_with_gaps(snapshot, market, directory)
+    return holdings, gaps, records
+
+
+async def build_research(db, owner, market, snapshot, document, manifest):
+    """Separate receipt, exact saved roster, bounded archive-only tick lookup."""
+    from .protective_setups import CARDS, missing
+    existing = await storage.by_key(db, "protective_shadow", RESEARCH_VERSION,
+                                     workflow_id=document.workflow_id, revision_id=document.id)
+    if existing:
+        return existing, True
+    holdings, gaps, records = await saved_roster(db, owner, market, snapshot)
+    projection = project_exit_coverage(market=market, capture_key=capture_key(snapshot, market),
+        captured_at=snapshot.captured_at, holdings=holdings, gaps=gaps,
+        expected=snapshot.holdings_count, records=records, capture_valid=True)
+    projection = await add_current_shadow(db, owner, market, snapshot, projection)
+    cutoff = manifest.get("as_of")
+    master = {}
+    if market == "india" and market_archive.timestamp(cutoff):
+        try:
+            async with db.begin_nested():
+                async with asyncio.timeout(3):
+                    master = await market_archive.read_india_identities(
+                        db, {row["listing"] for row in projection["rows"] if row["identity"]},
+                        cutoff, int(TICK_MAX_AGE.total_seconds()))
+        except (SQLAlchemyError, TimeoutError, OSError, ValueError, TypeError, KeyError):
+            log.warning("Protective research tick archive unavailable", exc_info=True)
+    # Only recover exact held listings missing from the original input. This
+    # is a current saved-baseline hypothesis, not a reconstruction of entry.
+    from app.domains.scorecards.protective_shadow import freeze_shadow
+    recovered = {}
+    missing_stocks = [{"listing": row["listing"], "isin" if market == "india" else "identity": row["identity"]}
+                      for row in projection["rows"] if row["identity"]
+                      and (row.get("shadow_proposals") or {}).get("projection_only")]
+    if missing_stocks:
+        for stock in await freeze_shadow(db, {**manifest, "stocks": missing_stocks}):
+            recovered[stock["listing"]] = stock["protective_setup_proposals"]["proposals"]
+    rows = []
+    for row in projection["rows"]:
+        original = recovered.get(row["listing"]) or (row.get("shadow_proposals") or {}).get("proposals", {})
+        proposals = {}
+        for card in CARDS:
+            proposal = original.get(card) or missing(card, row["listing"], row["identity"],
+                                                     "No exact saved scorecard setup.")
+            research = research_grid(proposal, market=market, listing=row["listing"], identity=row["identity"],
+                                     cutoff=cutoff, master=master.get(row["listing"]),
+                                     master_source=market_archive.INDIA_MASTER if market == "india" else None)
+            proposals[card] = {**proposal, "research": research,
+                               **({"research_baseline": "Exact held-listing archive recovery at saved cutoff; not entry thesis."}
+                                  if row["listing"] in recovered else {})}
+        rows.append({"listing": row["listing"], "identity": row["identity"], "units": row["units"],
+                     "proposals": proposals})
+    coverage = {"total_rows": len(rows), "expected_holdings": projection["expected_holdings"],
+                "reconciled_holdings": projection["reconciled_holdings"],
+                "rounded_holdings": sum(any(card["research"]["status"] == "Shadow scenarios"
+                                            for card in row["proposals"].values()) for row in rows),
+                "arithmetic_holdings": sum(any(card["research"]["scenarios"]
+                                                for card in row["proposals"].values()) for row in rows)}
+    receipt = await storage.append(db, document.workflow_id, "protective_shadow", RESEARCH_VERSION,
+        {"capture_key": projection["capture_key"], "review_only": True, "rows": rows,
+         "coverage": coverage, "input_cutoff": cutoff}, revision_id=document.id)
+    return receipt, False
 
 
 async def build_current_shadow(db, owner, market):
@@ -148,17 +237,20 @@ async def build_current_shadow(db, owner, market):
                                                   Workflow.user_id == owner).with_for_update())
     if parent is None:
         raise HTTPException(404, "Owned workflow unavailable.")
-    if any(stock.get("protective_setup_proposals") for stock in manifest.get("stocks", [])):
-        return {"receipt_id": document.id, "revision_id": document.id, "reused": True}
-    receipt = await storage.by_key(db, "protective_shadow", VERSION,
-                                   workflow_id=parent.id, revision_id=document.id)
-    if receipt:
-        return {"receipt_id": receipt.id, "revision_id": document.id, "reused": True}
-    stocks = await freeze_shadow(db, manifest)
-    receipt = await storage.append(db, parent.id, "protective_shadow", VERSION,
-                                   {"stocks": stocks, "review_only": True}, revision_id=document.id)
-    await db.commit()
-    return {"receipt_id": receipt.id, "revision_id": document.id, "reused": False}
+    base_id = document.id
+    if not any(stock.get("protective_setup_proposals") for stock in manifest.get("stocks", [])):
+        base = await storage.by_key(db, "protective_shadow", VERSION,
+                                    workflow_id=parent.id, revision_id=document.id)
+        if not base:
+            stocks = await freeze_shadow(db, manifest)
+            base = await storage.append(db, parent.id, "protective_shadow", VERSION,
+                                 {"stocks": stocks, "review_only": True}, revision_id=document.id)
+        base_id = base.id
+    receipt, reused = await build_research(db, owner, market, snapshot, document, manifest)
+    if not reused:
+        await db.commit()
+    return {"receipt_id": base_id, "research_receipt_id": receipt.id,
+            "revision_id": document.id, "reused": reused}
 
 
 async def current_exit_coverage(db, owner, market):
@@ -171,12 +263,7 @@ async def current_exit_coverage(db, owner, market):
         return await add_technical_runtime(db, owner=owner, market=market, projection=projection)
     key = capture_key(snapshot, market)
     valid = valid_capture(snapshot, market)
-    records = (await db.scalars(select(PortfolioRiskSnapshot).where(
-        PortfolioRiskSnapshot.user_id == owner, PortfolioRiskSnapshot.market == market,
-        PortfolioRiskSnapshot.capture_key == key, PortfolioRiskSnapshot.captured_at == snapshot.captured_at,
-    ).order_by(PortfolioRiskSnapshot.cutoff.desc(), PortfolioRiskSnapshot.version).limit(10))).all() if valid else []
-    directory = await saved_us_registry(db, owner, snapshot, records) if valid and market == "us" else None
-    holdings, gaps = snapshot_holdings_with_gaps(snapshot, market, directory) if valid else ([], [])
+    holdings, gaps, records = await saved_roster(db, owner, market, snapshot) if valid else ([], [], [])
     projection = project_exit_coverage(market=market, capture_key=key, captured_at=snapshot.captured_at,
                                        holdings=holdings, gaps=gaps, expected=snapshot.holdings_count,
                                        records=records, capture_valid=valid)

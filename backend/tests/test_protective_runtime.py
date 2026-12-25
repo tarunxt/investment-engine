@@ -349,3 +349,41 @@ def test_reviewed_calendar_halfday_holiday_and_timezone():
                       {"opens":opens-timedelta(minutes=30)},{"known_at":opens+timedelta(minutes=1)},
                       {"now":closes}):
             assert session_from_reviewed_schedule(**{**args,**patch}) is None
+
+
+def test_shadow_research_grid_exact_tick_and_no_active_selection():
+    from app.domains.portfolio_events.protective_research import research_grid
+    m,p,props=fixture()
+    row = {**props["csv"], "bar_revision": "fixture-bar"}
+    cutoff = m.captured_at.isoformat()
+    tick = {"isin":m.identity,"tick":".05","observed_at":cutoff}
+    result = research_grid(row, market=m.market, listing=m.listing, identity=m.identity,
+                           cutoff=cutoff, master=tick, master_source="https://example.invalid/test")
+    assert result["status"] == "Shadow scenarios"
+    assert [D(s["rounded_shadow"]) for s in result["scenarios"]] == [D(99),D(98),D(97),D(96)]
+    assert "active_level" not in result and "proposed_stop" not in result
+    for wrong in [None, {**tick,"isin":"another"}, {**tick,"observed_at":AT.isoformat()},
+                  {**tick,"observed_at":(m.captured_at-timedelta(days=2)).isoformat()}]:
+        result = research_grid(row, market=m.market, listing=m.listing, identity=m.identity,
+                               cutoff=cutoff, master=wrong, master_source="https://example.invalid/test")
+        assert result["status"] == "Unrounded sensitivity only"
+        assert all(s["rounded_shadow"] is None for s in result["scenarios"])
+    for wrong in [{**row,"listing":"BSE:FIXTURE"}, {**row,"received_at":AT.isoformat()},
+                  {**row,"atr14":"NaN"}, {**row,"currency":"USD"}]:
+        result = research_grid(wrong, market=m.market, listing=m.listing, identity=m.identity,
+                               cutoff=cutoff, master=tick, master_source="https://example.invalid/test")
+        assert not result["scenarios"]
+
+
+def test_current_capture_exact_lifecycle_membership_units():
+    from types import SimpleNamespace
+    from app.domains.portfolio_events.protective_research import exact_membership_units
+    for market in ("india","us"):
+        m,_,_=fixture(market)
+        row=SimpleNamespace(listing=m.listing,identity=m.identity,units=10.0)
+        assert exact_membership_units([row],[],m)
+        assert not exact_membership_units([row,row],[],m)
+        assert not exact_membership_units([],[],m)
+        assert not exact_membership_units([row],[{"listing":m.listing}],m)
+        assert not exact_membership_units([row],[],replace(m,units=D("9")))
+        assert not exact_membership_units([row],[],replace(m,identity="another"))

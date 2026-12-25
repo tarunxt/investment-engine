@@ -363,13 +363,15 @@ def test_shadow_output_full_universe_even_if_numeric_rows_omitted():
 
 
 @pytest.mark.asyncio
-async def test_shadow_receipt_exact_owner_capture_identity_only():
+async def test_shadow_receipt_exact_owner_capture_identity_only(monkeypatch):
     from app.domains.portfolio_events.exit_read import add_current_shadow
+    from app.domains.scorecards import storage
+    monkeypatch.setattr(storage, "by_key", AsyncMock(return_value=None))
 
     at = stamp("2026-12-10T22:00:00Z")
     snapshot = SimpleNamespace(id=42, captured_at=at)
     def document(owner=1, capture=at):
-        return SimpleNamespace(id=17, summary_json={"manifest":{"owner_id":owner,"market":"india","snapshot_at":capture.isoformat(),
+        return SimpleNamespace(id=17, workflow_id=12, summary_json={"manifest":{"owner_id":owner,"market":"india","snapshot_at":capture.isoformat(),
             "stocks":[{"listing":"NSE:ABC","isin":"INABCDEFGHI1","origin":"both",
                        "protective_setup_proposals":{"review_only":True, "active_level":None, "proposals":{}}}]}})
     projection = {"rows":[{"listing":"NSE:ABC","identity":"INABCDEFGHI1"},
@@ -404,15 +406,28 @@ async def test_manual_shadow_receipt_is_idempotent_and_never_mutates_input(monke
     original = {"market":"india","stocks":[{"listing":"NSE:A","isin":"INABCDEFGHI1"}]}
     db = SimpleNamespace(scalar=AsyncMock(side_effect=[snapshot,parent,snapshot,parent]), commit=AsyncMock())
     monkeypatch.setattr(exit_read, "matching_current_manifest", AsyncMock(return_value=(doc,manifest)))
-    receipt = SimpleNamespace(id=17)
-    monkeypatch.setattr(storage, "by_key", AsyncMock(side_effect=[None,receipt]))
-    monkeypatch.setattr(storage, "append", AsyncMock(return_value=receipt))
+    from app.domains.portfolio_events.protective_research import VERSION as research_version
+    from app.domains.portfolio_events.protective_setups import VERSION as base_version
+    ledger = {}
+    async def append(db, workflow_id, kind, key, payload, *, revision_id):
+        row = SimpleNamespace(id=17 if key == base_version else 18, data=payload)
+        ledger[key] = row
+        return row
+    async def by_key(db, kind, key, **kwargs):
+        return ledger.get(key)
+    monkeypatch.setattr(storage, "by_key", AsyncMock(side_effect=by_key))
+    monkeypatch.setattr(storage, "append", AsyncMock(side_effect=append))
     monkeypatch.setattr(protective_shadow, "freeze_shadow", AsyncMock(return_value=[{"listing":"NSE:A","protective_setup_proposals":{"active_level":None}}]))
+    monkeypatch.setattr(exit_read, "saved_roster", AsyncMock(return_value=([],[],[])))
+    monkeypatch.setattr(exit_read, "capture_key", lambda *args: "fixture")
+    snapshot.captured_at = stamp("2026-12-10T22:00:00Z")
     first = await exit_read.build_current_shadow(db, 1, "india")
     repeat = await exit_read.build_current_shadow(db, 1, "india")
-    assert first == {"receipt_id":17,"revision_id":15,"reused":False}
-    assert repeat == {"receipt_id":17,"revision_id":15,"reused":True}
+    assert first == {"receipt_id":17,"research_receipt_id":18,"revision_id":15,"reused":False}
+    assert repeat == {"receipt_id":17,"research_receipt_id":18,"revision_id":15,"reused":True}
     assert manifest == original
-    storage.append.assert_awaited_once()
+    assert storage.append.await_count == 2
+    assert ledger[research_version].data["capture_key"] == "fixture"
+    assert ledger[research_version].data["coverage"]["total_rows"] == 0
     protective_shadow.freeze_shadow.assert_awaited_once()
     db.commit.assert_awaited_once()
