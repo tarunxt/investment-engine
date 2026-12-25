@@ -14,6 +14,28 @@ from .protective_shadow import freeze_shadow
 VERSION = "protective-history-recovery-v1"
 
 
+async def capture_witnesses(db, revision):
+    from .protective_history_us import CAPTURE_POLICY
+    documents = (await db.scalars(select(Stage).where(
+        Stage.workflow_id == revision.row.workflow_id, storage.of_kind("protective_shadow",revision.id),
+        Stage.summary_json["policy"].as_string() == CAPTURE_POLICY,
+    ).order_by(Stage.id.desc()).limit(8))).all()
+    return [witness for row in documents if row.summary_json.get("input_digest") == revision.digest
+            for witness in row.summary_json.get("witnesses", [])]
+
+
+async def retain_capture_witnesses(db, revision, witnesses):
+    from .protective_history_us import CAPTURE_POLICY
+    if not witnesses:
+        return None
+    key = CAPTURE_POLICY+":"+market_archive.version([revision.digest,witnesses])
+    existing = await storage.by_key(db,"protective_shadow",key,
+                                    workflow_id=revision.row.workflow_id,revision_id=revision.id)
+    return existing or await storage.append(db,revision.row.workflow_id,"protective_shadow",key,
+        {"policy":CAPTURE_POLICY,"input_digest":revision.digest,"witnesses":witnesses,"review_only":True},
+        revision_id=revision.id)
+
+
 async def latest(db, workflow_id, revision_id):
     row = await db.scalar(select(Stage).where(
         Stage.workflow_id == workflow_id, storage.of_kind("protective_shadow", revision_id),
@@ -58,7 +80,8 @@ async def recover(db, *, owner, portfolio, revision_id, known_at=None):
         raise ValueError("Aware research boundary must follow original input cutoff")
     # Prioritize held rows while retaining every candidate and the frozen order.
     ordered = sorted(stocks, key=lambda row: row.get("origin") not in ("holding", "both"))
-    derived = await freeze_shadow(db, {**manifest, "stocks": ordered}, known_at=at)
+    witnesses = await capture_witnesses(db,revision) if expected_market == "us" else []
+    derived = await freeze_shadow(db, {**manifest, "stocks": ordered}, known_at=at, us_witnesses=witnesses)
     masters = (await market_archive.read_india_identities(db, set(dict(roster)), at,
                   int(TICK_MAX_AGE.total_seconds())) if expected_market == "india" else {})
     for stock in derived:

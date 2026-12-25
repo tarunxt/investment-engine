@@ -6,6 +6,49 @@ from sqlalchemy import and_, exists, func, select, tuple_
 from . import market_archive
 from .market_archive_models import MarketDailyBar
 
+CAPTURE_POLICY = "protective-history-capture-v1"
+
+
+async def witnessed_captures(db, identities, schedule, cutoff, known_at, witnesses):
+    """Later research only, with an exact archived validator receipt per bar.
+
+    The trusted collector validates exact venue/currency and rejects any
+    provider split after the frozen cutoff before issuing these witnesses.
+    Never infer a witness from a later bar's presence in the shared archive.
+    """
+    result = {}
+    for witness in witnesses:
+        listing, identity = witness.get("listing"), witness.get("identity")
+        received = market_archive.timestamp(witness.get("received_at"))
+        versions = witness.get("versions", [])
+        if (identities.get(listing) != identity or witness.get("validator") != "us_market.chart_records/v1"
+                or market_archive.timestamp(witness.get("input_cutoff")) != market_archive.timestamp(cutoff)
+                or not received or not market_archive.timestamp(cutoff) < received <= market_archive.timestamp(known_at)
+                or not 60 <= len(versions) <= 80 or len(set(versions)) != len(versions)):
+            continue
+        column = MarketDailyBar.__table__.c
+        records = (await db.execute(select(MarketDailyBar.__table__).where(
+            column.version.in_(versions), column.market == "us", column.listing == listing,
+            column.security_identity == identity, column.received_at == received,
+            column.basis == "provider-split-adjusted", column.feed == "yahoo-venue-chart",
+            column.known_at <= market_archive.timestamp(known_at),
+        ))).all()
+        if {row.version for row in records} != set(versions):
+            continue
+        history = {}
+        for row in records:
+            day = row.session.isoformat()
+            if day not in schedule or market_archive.utc_stamp(row.close_at) != market_archive.timestamp(schedule[day]):
+                break
+            restored = market_archive.restored_bar(row, schedule[day])
+            if day in history:
+                history[day] = None
+            else:
+                history[day] = restored
+        else:
+            result.setdefault(listing, []).append(history)
+    return result
+
 
 async def read_captures(db, identities, schedule, known_at):
     """Read at most four exact captures having both 60-session endpoints.

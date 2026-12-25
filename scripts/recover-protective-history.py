@@ -28,6 +28,7 @@ async def run(args):
         identities = {row["listing"]:manifest_identity(row, manifest["market"]) for row in stocks}
         repair = (await protective_history_repair.repair(db, manifest["market"], identities, manifest["as_of"])
                   if args.repair else {"requests":[],"archive_only":True})
+        await protective_recovery.retain_capture_witnesses(db,revision,repair.get("capture_witnesses", []))
         receipt, reused = await protective_recovery.recover(db, owner=args.owner_id, portfolio=args.portfolio,
                                                            revision_id=args.revision_id)
         await db.commit()

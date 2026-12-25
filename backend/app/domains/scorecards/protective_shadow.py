@@ -12,7 +12,7 @@ from .protective_history import read_history
 log = logging.getLogger(__name__)
 
 
-async def freeze_shadow(db, manifest, *, known_at=None):
+async def freeze_shadow(db, manifest, *, known_at=None, us_witnesses=()):
     market = manifest["market"]
     cutoff = market_archive.timestamp(manifest.get("as_of"))
     stocks = manifest.get("stocks", [])
@@ -22,7 +22,8 @@ async def freeze_shadow(db, manifest, *, known_at=None):
         try:
             async with db.begin_nested():
                 async with asyncio.timeout(5):
-                    evidence, diagnostics = await read_history(db, market, identities, cutoff, known_at or cutoff)
+                    evidence, diagnostics = await read_history(db, market, identities, cutoff, known_at or cutoff,
+                                                               us_witnesses=us_witnesses)
         except (SQLAlchemyError, TimeoutError, OSError, ValueError, TypeError, KeyError):
             log.warning("Shadow protection archive read unavailable for run %s",
                         manifest.get("sequence"), exc_info=True)

@@ -12,7 +12,7 @@ HISTORY_SESSIONS = 80
 VERSION = "protective-history-v2"
 
 
-async def read_history(db, market, identities, cutoff, known_at, *, schedules=None):
+async def read_history(db, market, identities, cutoff, known_at, *, schedules=None, us_witnesses=()):
     decision, observed = map(market_archive.timestamp, (cutoff, known_at))
     if not decision or not observed or observed < decision:
         raise ValueError("Aware input cutoff and later observation boundary required")
@@ -38,8 +38,11 @@ async def read_history(db, market, identities, cutoff, known_at, *, schedules=No
         archive = (await india_tight_base_identity.read_bars(db, exact, schedule, observed, splits)
                    if market == "india" else await market_archive.read_bars(db, market, exact, schedule, archive_known))
         if market == "us":
-            from .protective_history_us import read_captures
+            from .protective_history_us import read_captures, witnessed_captures
             captures = await read_captures(db, exact, schedule, archive_known)
+            witnessed = await witnessed_captures(db, exact, schedule, decision, observed, us_witnesses)
+            for key, histories in witnessed.items():
+                captures.setdefault(key, []).extend(histories)
         else:
             captures = {}
         windows = {}
@@ -112,6 +115,9 @@ async def read_history(db, market, identities, cutoff, known_at, *, schedules=No
                           basis=used[-1]["basis"], feed=used[-1].get("feed"),
                           received_at=latest_receipt.isoformat(), action_sources=ledger.get("sources", []),
                           archive_revision=market_archive.version(list(used)))
+            if market == "us" and latest_receipt > decision:
+                detail.update(archive_known_at=observed.isoformat(), retrospective_only=True,
+                              capture_policy="protective-history-capture-v1")
             observations[listing] = {
                 "bars": adjusted, "source": used[-1]["url"], "session": adjusted[-1][0],
                 "decision_at": schedule[adjusted[-1][0]], "known_at": observed.isoformat(),

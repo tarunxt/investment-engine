@@ -185,6 +185,31 @@ async def test_us_later_adjusted_vintage_cannot_rewrite_decision_basis(db):
 
 
 @pytest.mark.asyncio
+async def test_later_research_requires_exact_complete_archived_capture_witness(db):
+    later=CUTOFF+timedelta(hours=1)
+    known=CUTOFF+timedelta(hours=2)
+    values=bars("NASDAQ:TEST",US_ID,received=later)
+    await seed(db,"NASDAQ:TEST",US_ID,values=values)
+    witness={"listing":"NASDAQ:TEST","identity":US_ID,"input_cutoff":CUTOFF.isoformat(),
+             "received_at":later.isoformat(),"validator":"us_market.chart_records/v1",
+             "versions":[archive.normalized_bar("us","NASDAQ:TEST",US_ID,day,row)["version"]
+                         for day,row in values.items()]}
+    async def witnessed(proof):
+        return await history.read_history(db,"us",{"NASDAQ:TEST":US_ID},CUTOFF,known,
+                    schedules={"NASDAQ":SCHEDULE},us_witnesses=[proof])
+    observed,detail=await witnessed(witness)
+    assert len(observed["NASDAQ:TEST"]["bars"])==80
+    assert detail["NASDAQ:TEST"]["retrospective_only"] is True
+    assert observed["NASDAQ:TEST"]["received_at"]==later.isoformat()
+    for change in ({"listing":"NYSE:TEST"},{"identity":"wrong"},{"validator":"unverified"},
+                   {"input_cutoff":(CUTOFF-timedelta(days=1)).isoformat()},
+                   {"received_at":(known+timedelta(hours=1)).isoformat()},
+                   {"versions":witness["versions"][:59]},
+                   {"versions":[*witness["versions"][:-1],"f"*64]}):
+        assert (await witnessed({**witness,**change}))[0]=={}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("portfolio,market,listing,identity", [
     ("india","india","NSE:TEST",ISIN),("indmoney_us","us","NASDAQ:TEST",US_ID)])
 async def test_research_receipt_preserves_original_scores_and_deduplicates(monkeypatch, portfolio, market, listing, identity):
@@ -199,6 +224,7 @@ async def test_research_receipt_preserves_original_scores_and_deduplicates(monke
     source = SimpleNamespace(id=18,summary_json={"result":{"rows":[{"score":72.34,"listing":listing}]}})
     frozen_original = deepcopy((manifest,source.summary_json))
     monkeypatch.setattr(storage,"lookup",AsyncMock(return_value=document))
+    monkeypatch.setattr(recovery,"capture_witnesses",AsyncMock(return_value=[]))
     proposals = {card:{**missing(card,listing,identity,"No setup"),"market":market,"currency":"INR" if market=="india" else "USD",
                        "holding_status":"Held","observation_cutoff":CUTOFF.isoformat()} for card in CARDS}
     monkeypatch.setattr(recovery,"freeze_shadow",AsyncMock(return_value=[{**manifest["stocks"][0],

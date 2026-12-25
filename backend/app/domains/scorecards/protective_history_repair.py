@@ -28,7 +28,7 @@ async def repair(db, market, identities, cutoff, *, max_requests=MAX_REQUESTS):
     observations, diagnostics = await read_history(db, market, identities, decision, at, schedules=schedules)
     pending = {key: identity for key, identity in identities.items()
                if key not in observations and market_archive.identity_matches(market, key, identity)}
-    report = {"requests": [], "max_requests": max_requests, "pending": sorted(pending)}
+    report = {"requests": [], "max_requests": max_requests, "pending": sorted(pending), "capture_witnesses": []}
     if not pending:
         return report
     async with redis_client() as cache, httpx.AsyncClient(timeout=5, follow_redirects=False,
@@ -69,6 +69,12 @@ async def repair(db, market, identities, cutoff, *, max_requests=MAX_REQUESTS):
                 normalized = {day:{**row,"received_at":observed.isoformat(),"security_identity":identity}
                               for day,row in rows.items()}
                 written = await market_archive.store_bars(db, "us", {listing:identity}, {listing:normalized})
+                versions = [bar["version"] for day,row in normalized.items()
+                            if (bar := market_archive.normalized_bar("us",listing,identity,day,row))]
+                if 60 <= len(versions) <= 80:
+                    report["capture_witnesses"].append({"listing":listing,"identity":identity,
+                        "input_cutoff":decision.isoformat(),"received_at":observed.isoformat(),
+                        "validator":"us_market.chart_records/v1","versions":sorted(versions)})
                 report["requests"].append({"listing":listing,"identity":identity,"observed_at":observed.isoformat(),
                     "bars_written":written,"telemetry":dict(telemetry)})
     return report
