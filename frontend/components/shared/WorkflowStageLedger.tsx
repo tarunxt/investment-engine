@@ -7,6 +7,7 @@ import type { RankedListing } from "@/lib/workflowScorecardRanking";
 import { StageDurationBreakdownDialog } from "@/app/console/dashboard/_components/StageDurationBreakdownDialog";
 import { TileRunSelection } from "./TileRunSelection";
 import { WorkflowBasketButton } from "./WorkflowBasketButton";
+import { NativeThreatStage } from "./NativeThreatStage";
 import { WorkflowTileGroup } from "./WorkflowTileGroup";
 import { WorkflowTileHeader, stageMenuActions, type StageDestination, type TileAction, type TileRemoval } from "./WorkflowTileMenu";
 import { compactAiTileRows } from "./aiTileMetrics";
@@ -311,12 +312,7 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
             </div>
             {parametersLink && parameterStage && <RunParametersTile info={parameterStage.info} sequence={workflowSequence} now={parameterStage.now} destination={parametersLink} />}
           </>}
-          {lane.title === "Scorecards" && market && <section aria-label="Threat Analysis" className="mt-4 rounded-lg border-t-2 border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
-            <h4 className="font-semibold">Threat Analysis / Exit Analysis</h4>
-            <p>Blocked · independent assessment not activated</p>
-            <p className="text-xs">Run {workflowSequence ?? "Unavailable"} · verified cost admission and publication pending; ordinary scorecards remain independent.</p>
-            <Link className="underline" href={market === "zerodha" ? "/console/zerodha#exit-scans" : "/console/indmoney-us#exit-scans"}>View Exit Scans</Link>
-          </section>}
+          {lane.title === "Scorecards" && market && <NativeThreatStage market={market === "zerodha" ? "india" : "us"} sequence={workflowSequence} />}
           {lane.title === "Scorecards" && market && <Link href={market === "zerodha" ? libraryPath : usLibraryPath} className={control+" self-start"}>Add Scorecard</Link>}
         </section>;
       })}

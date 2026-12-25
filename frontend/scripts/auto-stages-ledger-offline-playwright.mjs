@@ -93,9 +93,21 @@ try {
  await page.goto(origin+'?board=1');
  const board=page.getByLabel('Rebalance workflow');
  await board.waitFor();
+ async function verifyThreatTile(portfolio){
+   const card=board.getByRole('article',{name:'Threat Analysis',exact:true});
+   assert.equal(await card.count(),1);
+   const heading=card.getByRole('heading',{level:4});
+   assert.equal(await heading.getByRole('link').getAttribute('href'),
+     '/console/'+portfolio+'?threat_run=215#exit-scans');
+   assert.deepEqual(await card.locator('dt').allTextContents(),[
+     'Last Run','LLM Used','Stocks Analyzed','Score Quality','Duration',
+   ]);
+ }
+ await verifyThreatTile('zerodha');
  const expandTiles=board.getByRole('button',{name:/^Expand .+ details$/});
  const tileNames=await expandTiles.evaluateAll(buttons=>buttons.map(button=>button.getAttribute('aria-label')));
- assert.equal(tileNames.length,9);
+ assert.equal(tileNames.length,10);
+ assert.ok(tileNames.includes('Expand Threat Analysis / Exit Analysis details'));
  for(const name of tileNames){
    const toggle=board.getByRole('button',{name,exact:true});
    const region=page.locator('[id="'+await toggle.getAttribute('aria-controls')+'"]');
@@ -140,7 +152,7 @@ try {
  await page.getByRole('button',{name:'Run',exact:true}).waitFor();
  assert.deepEqual(await page.evaluate(()=>window.actions),['connect','connect']);
  assert.equal(await board.locator(':scope > section').count(),4);
- assert.equal(await board.getByRole('button',{name:/ actions$/}).count(),9);
+ assert.equal(await board.getByRole('button',{name:/ actions$/}).count(),10);
  assert.equal(await page.getByRole('menuitem').count(),0);
  for (const tile of await board.locator('article').all()) {
    const title = tile.getByRole('heading',{level:4}).getByRole('button');
@@ -181,6 +193,7 @@ try {
  assert.equal(await page.evaluate(()=>window.actions.at(-1)),'order:India');
  await page.getByRole('button',{name:'US stage ledger',exact:true}).click();
  await verifyParameterBreakdown(2690,46);
+ await verifyThreatTile('indmoney-us');
  await board.getByRole('button',{name:'Actionables actions'}).click();
  assert.equal(await page.getByRole('menuitem',{name:'Final Order',exact:true}).count(),0);
  await page.keyboard.press('Escape');

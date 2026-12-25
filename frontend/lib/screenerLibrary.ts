@@ -80,6 +80,20 @@ export function bulkScreenerHref(market: "india" | "us", strategy: Strategy, opt
   return url.split("?")[0] + (params.size ? "?" + params.toString() : "");
 }
 
+export type DirectoryProvenance = {
+  status: "live" | "cached-current" | "last-known-good" | "failed";
+  observed_at?: string;
+  requested_at?: string;
+  attempted_at?: string;
+  roster_size?: number;
+  sha256?: string;
+  coverage?: Record<string, { nasdaq_rows: number; sec_identities: number; eligible_exact_matches: number }>;
+  sources?: Record<string, { attempt: number; status: string; duration_ms?: number }[]>;
+  validation_error?: string;
+  cache_error?: string;
+  live_skip?: string;
+};
+
 export type PriceHistoryCheck = {
   attempt: number;
   market_as_of: string | null;
@@ -116,7 +130,7 @@ export type WorkflowScreens = Record<string, ClosingStatus & {
   checking_setup_charts?: boolean; chart_evidence_id?: number; chart_coverage_missing?: number;
   setup_coverage?: { unverified: number }; tight_base_coverage?: { unverified: number };
   chart_recovery?: { checked_at: string; qualified: number; unverified: number; query_unverified: number; revision: number | null };
-  native_capture?: boolean; price_recovery?: PriceHistoryCheck;
+  native_capture?: boolean; price_recovery?: PriceHistoryCheck; directory_provenance?: DirectoryProvenance;
   selection?: CandidateSelection; unassessed_listings?: number; universe_size?: number;
 }>;
 
