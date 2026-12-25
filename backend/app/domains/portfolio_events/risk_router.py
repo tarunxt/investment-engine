@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime
 from typing import Generic, Literal, TypeVar
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -124,6 +124,33 @@ async def generate_current_exit_shadow(
 
     response.headers["Cache-Control"] = "private, no-store"
     return await build_current_shadow(db, user.id, market)
+
+class ConfirmProtectiveMailTest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirmation: Literal["Send one non-trading test email"]
+
+
+@router.get("/portfolio-exit-scans/mail-test/receipt")
+async def read_protective_mail_test(
+    response: Response, db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
+):
+    from .protective_mail_test import read_test
+    response.headers["Cache-Control"] = "private, no-store"
+    return await read_test(db, owner=user.id, settings=settings, now=datetime.now(UTC))
+
+
+@router.post("/portfolio-exit-scans/mail-test/receipt")
+async def send_protective_mail_test(
+    request: ConfirmProtectiveMailTest, response: Response, background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
+):
+    from .protective_mail_test import enqueue_test, dispatch_test_background
+    response.headers["Cache-Control"] = "private, no-store"
+    receipt = await enqueue_test(db, owner=user.id, settings=settings, now=datetime.now(UTC))
+    if receipt["can_attempt"]:
+        background_tasks.add_task(dispatch_test_background, user.id)
+    return receipt
+
 
 class ResolveProtectiveEvent(BaseModel):
     model_config = ConfigDict(extra="forbid")

@@ -11,7 +11,7 @@ from app.infrastructure.database.base import Base
 from app.domains.portfolio_events.protective_contract import Membership, QualifiedPolicy, TradeReceipt, plan_from_shadow
 from app.domains.portfolio_events.protective_math import Calibration
 from app.domains.portfolio_events.protective_models import (
-    ProtectivePosition, ProtectiveLevelRevision, ProtectiveEvent, ProtectiveEventUpdate, ProtectiveMail)
+    ProtectivePosition, ProtectiveLevelRevision, ProtectiveEvent, ProtectiveEventUpdate, ProtectiveMail, ProtectiveMailTest)
 from app.domains.portfolio_events.protective_runtime import activate, evaluate_trade, acknowledge, resolve
 from app.domains.portfolio_events.protective_read import add_technical_runtime
 from app.domains.portfolio_events.protective_mail import claim_one, finish, Delivery, message_for
@@ -19,7 +19,7 @@ from app.domains.portfolio_events.protective_mail import claim_one, finish, Deli
 AT = datetime(2026, 11, 30, 15, 0, tzinfo=UTC)
 # All values, users, feeds and receipts are explicitly synthetic test fixtures.
 TABLES = [ProtectivePosition.__table__, ProtectiveLevelRevision.__table__, ProtectiveEvent.__table__,
-          ProtectiveEventUpdate.__table__, ProtectiveMail.__table__]
+          ProtectiveEventUpdate.__table__, ProtectiveMail.__table__, ProtectiveMailTest.__table__]
 
 
 def fixture(market="india", feed=None):
@@ -387,3 +387,90 @@ def test_current_capture_exact_lifecycle_membership_units():
         assert not exact_membership_units([row],[{"listing":m.listing}],m)
         assert not exact_membership_units([row],[],replace(m,units=D("9")))
         assert not exact_membership_units([row],[],replace(m,identity="another"))
+
+
+def test_non_incident_mail_test_one_shot_owner_bound_and_retry():
+    from types import SimpleNamespace
+    from app.domains.portfolio_events.protective_mail_test import run_test, read_test, enqueue_test, APPROVAL_UNTIL
+    async def run():
+        engine,factory=await setup()
+        at=datetime(2026,12,25,5,tzinfo=UTC)
+        settings=SimpleNamespace(protective_mail_owner_id=1,protective_mail_recipient="fixture@example.invalid",
+            smtp_host="fixture.example.invalid",smtp_port=587,smtp_user=None,smtp_password=None,
+            smtp_from_email="sender@example.invalid")
+        sent=[]
+        def transport(msg):
+            sent.append(msg)
+            assert "TEST ONLY" in msg["Subject"]
+            assert "No sell recommendation" in msg.get_body(("plain",)).get_content()
+            return Delivery("Pending","SMTP_PRE_SEND_FAILURE") if len(sent)==1 else Delivery("Accepted","SMTP_ACCEPTED")
+        try:
+            async with factory() as db:
+                r=await run_test(db,owner=2,settings=settings,now=at,transport=transport,clock=lambda:at)
+                assert r["status"]=="Blocked" and not sent
+            async with factory() as db:
+                enqueued=await enqueue_test(db,owner=1,settings=settings,now=at)
+                assert enqueued["status"]=="Pending" and enqueued["attempts"]==0 and not sent
+            async with factory() as db:
+                r=await run_test(db,owner=1,settings=settings,now=at,transport=transport,clock=lambda:at)
+                assert r["test_id"]==enqueued["test_id"]
+                assert r["status"]=="Pending" and r["attempts"]==1 and len(sent)==1
+                assert [x["state"] for x in r["history"]]==["Pending","Sending","Pending"]
+                test_id=r["test_id"]
+            async with factory() as db:
+                r=await run_test(db,owner=1,settings=settings,now=at+timedelta(seconds=5),transport=transport)
+                assert r["test_id"]==test_id and len(sent)==1
+            async with factory() as db:
+                n=at+timedelta(seconds=31)
+                r=await run_test(db,owner=1,settings=settings,now=n,transport=transport,clock=lambda:n)
+                assert r["status"]=="Accepted" and r["attempts"]==2 and len(sent)==2
+                assert sent[0]["Message-ID"]==sent[1]["Message-ID"]
+                assert r["mailbox_delivery"].startswith("Unverified")
+            async with factory() as db:
+                r=await run_test(db,owner=1,settings=settings,now=at+timedelta(minutes=2),transport=transport)
+                assert r["status"]=="Accepted" and len(sent)==2
+                assert await db.scalar(select(func.count()).select_from(ProtectiveEvent))==0
+                assert await db.scalar(select(func.count()).select_from(ProtectiveMail))==0
+                r=await read_test(db,owner=1,settings=settings,now=APPROVAL_UNTIL)
+                assert not r["can_attempt"] and "authorization window" in r["blocker"]
+        finally: await engine.dispose()
+    asyncio.run(run())
+
+
+def test_recovery_mail_test_exact_narrow_route(monkeypatch):
+    from app.core import recovery
+    from app.core.recovery import recovery_http_allowed
+    monkeypatch.setattr(recovery, "mail_test_authorized", lambda: True)
+    assert recovery_http_allowed("GET","/portfolio-exit-scans/mail-test/receipt")
+    assert recovery_http_allowed("POST","/portfolio-exit-scans/mail-test/receipt")
+    assert not recovery_http_allowed("POST","/portfolio-exit-scans/mail-test/receipt/other")
+    assert not recovery_http_allowed("PUT","/portfolio-exit-scans/mail-test/receipt")
+    assert not recovery_http_allowed("POST","/portfolio-exit-scans/mail-test")
+    monkeypatch.setattr(recovery, "mail_test_authorized", lambda: False)
+    assert not recovery_http_allowed("POST","/portfolio-exit-scans/mail-test/receipt")
+    assert recovery_http_allowed("GET","/portfolio-exit-scans/mail-test/receipt")
+
+
+def test_non_incident_mail_test_designated_owner_when_unconfigured(monkeypatch):
+    from types import SimpleNamespace
+    from app.domains.portfolio_events import protective_mail_test as service
+    monkeypatch.setattr(service, "OWNER_EMAIL", "fixture@example.invalid")
+    async def run():
+        engine, factory = await setup()
+        settings = SimpleNamespace(protective_mail_owner_id=None, protective_mail_recipient=None,
+            smtp_host="fixture.example.invalid", smtp_port=587, smtp_user=None, smtp_password=None,
+            smtp_from_email="sender@example.invalid")
+        try:
+            async with factory() as db:
+                recipient, blocker = await service.approved_user(db, owner=1, settings=settings)
+                assert recipient == "fixture@example.invalid" and blocker is None
+                assert (await service.approved_user(db, owner=2, settings=settings))[0] is None
+                settings.protective_mail_owner_id = 1  # partial configuration fails closed
+                assert (await service.approved_user(db, owner=1, settings=settings))[0] is None
+                settings.protective_mail_owner_id = None
+                users = Base.metadata.tables["users"]
+                await db.execute(users.update().where(users.c.id == 1).values(is_verified=False))
+                assert (await service.approved_user(db, owner=1, settings=settings))[0] is None
+        finally:
+            await engine.dispose()
+    asyncio.run(run())

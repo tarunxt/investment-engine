@@ -120,6 +120,54 @@ function StateHeader({track, total}: {track: Track; total: number}) {
   </div>;
 }
 
+type MailTest = {status: string; can_attempt: boolean; blocker?: string | null; test_id?: string | null;
+  attempts: number; code?: string | null; enqueued_at?: string | null; accepted_at?: string | null;
+  next_attempt_at?: string | null; mailbox_delivery?: string};
+
+function ProtectiveMailTestPanel() {
+  const userId = useContext(AuthContext)?.user?.id;
+  const [record, setRecord] = useState<{owner: number | string; data: MailTest} | null>(null);
+  const [read, setRead] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const data = record?.owner === userId ? record?.data : null;
+  useEffect(() => {
+    if (!userId) return;
+    const controller = new AbortController();
+    void apiService.get<MailTest>(URLs.dashboard.protectiveMailTest(), {signal: controller.signal})
+      .then(data => {if (!controller.signal.aborted) setRecord({owner: userId, data});})
+      .catch(() => {if (!controller.signal.aborted) setError("Test receipt could not be read.");});
+    return () => controller.abort();
+  }, [userId, read]);
+  useEffect(() => {
+    if (data?.status !== "Sending" && data?.status !== "Pending") return;
+    const timer = setTimeout(()=>setRead(n=>n+1), 5000);
+    return () => clearTimeout(timer);
+  }, [read, data?.status]);
+  async function send() {
+    if (!data?.can_attempt || !userId) return;
+    setBusy(true); setError(null);
+    try {
+      const result = await apiService.post<MailTest>(URLs.dashboard.protectiveMailTest(),
+        {confirmation: "Send one non-trading test email"});
+      setRecord({owner: userId, data: result});
+    } catch {
+      setError("Test response unavailable. Read the saved receipt before considering a retry; do not assume failure.");
+    } finally {setBusy(false); setRead(n=>n+1);}
+  }
+  return <details className="rounded border border-slate-300 p-3 text-sm">
+    <summary className="cursor-pointer font-medium">Private email delivery test (non-trading)</summary>
+    <p className="text-xs">One shared India/US receipt. Uses only the configured verified private mailbox. No risk event, trade or live alert activation.</p>
+    {data && <><p role="status">{data.status} · attempts {data.attempts} {data.code ? `· ${data.code}` : ""}</p>
+      {data.blocker && <p className="text-amber-800">{data.blocker}</p>}
+      {data.test_id && <p className="break-all text-xs">Test receipt {data.test_id} · queued {time(data.enqueued_at)} · SMTP accepted {time(data.accepted_at)} · {data.mailbox_delivery}</p>}
+      {data.can_attempt && <button type="button" disabled={busy} onClick={send} className="rounded border px-3 py-2">{busy ? "Testing delivery…" : data.attempts ? "Retry eligible test" : "Send one non-trading test email"}</button>}
+    </>}
+    {error && <p role="alert" className="text-amber-800">{error}</p>}
+    <button type="button" disabled={busy} onClick={()=>{setError(null);setRead(n=>n+1);}} className="ml-2 text-xs underline">Read saved test receipt</button>
+  </details>;
+}
+
 export function ExitScans({market}: {market: ExitMarket}) {
   const [refresh, setRefresh] = useState(0);
   const [building, setBuilding] = useState(false);
@@ -148,6 +196,7 @@ export function ExitScans({market}: {market: ExitMarket}) {
       <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
         <h3 className="text-lg font-semibold">Live Technical Stop-Loss Monitor</h3>
         <StateHeader track={data.technical} total={data.expected_holdings}/>
+        <ProtectiveMailTestPanel/>
         {data.shadow_input_revision && <div className="flex flex-wrap items-center gap-2 text-sm"><button type="button" disabled={building} onClick={build} className="rounded border border-slate-400 px-3 py-2 font-medium">{building ? "Reading archive…" : "Build / read shadow from saved input"}</button><span>Input revision #{data.shadow_input_revision} · no provider calls or active stop</span></div>}
         {receiptMessage && <p role="status" className="text-xs">{receiptMessage}</p>}
         {data.shadow_research && <p className="text-xs">Research receipt #{data.shadow_research.receipt_id} · {data.shadow_research.total_rows}/{data.shadow_research.expected_holdings} saved holding rows · {data.shadow_research.arithmetic_holdings} with sensitivity arithmetic · {data.shadow_research.rounded_holdings} with archived tick-rounded scenarios. None is active.</p>}

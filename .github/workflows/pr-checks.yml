@@ -126,6 +126,7 @@ jobs:
           backend/tests/test_portfolio_events.py
           backend/tests/test_portfolio_risk.py
           backend/tests/test_protective_math.py backend/tests/test_protective_runtime.py
+          backend/tests/test_google_signin.py
           backend/tests/test_workflow_policy_schema_readiness.py
           backend/tests/test_rebalance_side_effect_policy.py
           backend/tests/test_rebalance_side_effect_policy_migration.py
