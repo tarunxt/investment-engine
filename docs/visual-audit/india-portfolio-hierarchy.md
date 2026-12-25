@@ -47,3 +47,9 @@ execution are deliberately unexercised. Database/query behavior is unchanged.
 Integration conflict surface: the Zerodha page, its PortfolioSnapshotsPanel and
 ZerodhaConnectionGuide. New CSS is scoped to this route. Do not merge/deploy
 independently of the twenty-task coordinator.
+
+**Navigation prevention (25 Dec 2026):** Apply the existing [portfolio top
+navigation regression criterion](../auto-rebalance-audit.md#portfolio-top-navigation-regression-criterion-both-markets)
+to all six current portfolio destinations on mobile and desktop, including
+standalone trade/analytics routes and browser history. Keep this criterion
+separate from mobile-only PR #1948 and do not exercise live trade/scan controls.

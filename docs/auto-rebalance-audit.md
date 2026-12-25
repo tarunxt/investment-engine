@@ -816,3 +816,38 @@ Shadow setup output: verify each frozen parameter revision contains a separate f
 
 ### Independent protective review runtime — additive ledger (technical follow-on)
 See [protective runtime acceptance](audits/protective-exit-runtime.md) and [frozen protective matrix](audits/protective-exit-acceptance.md). Persisted review events and mail acceptance are separate from live risk coverage. Never treat an empty ledger, IEX-only above-level observation, nonqualified membership, or stopped producer as green. Validate both markets, owner scope, level history, first gap/equality, duplicate and conflicting trades, resolve/recovery rearm, SMTP pre-send retries versus ambiguous acceptance, event ID across both baskets and inbox, and the exact served SHA. No uncalibrated active stop, new paid calls, schedule activation or broker order is authorized.
+
+## Portfolio top navigation regression criterion (both markets)
+
+25 Dec 2026: the authenticated portfolio entrypoints displayed six tabs, but
+the standalone Executed trades and Strategy Analytics routes mounted their
+own content without the market navigation. The user reproduced India trades
+and US analytics; the read-only browser independently confirmed both.
+
+For every release affecting either portfolio console, verify the six
+destinations from the actual India and US entrypoints
+(`/console/zerodha#india-workflow` and `/console/indmoney-us#us-workflow`):
+Rebalance, My broker Portfolio, Executed trades, Strategy Analytics, Exit
+Scans and Others. Require exactly one market-specific top navigation row
+with all six correct destinations, one active link (visual underline and
+`aria-current="page"`), and Strategies/Add strategy only on Rebalance.
+Click through the standalone trades/analytics pages and return to the
+existing fragment views; direct visits, reload, browser back/forward,
+keyboard activation, the existing CSV output and strategy deep links, and
+both light/dark mobile and desktop must retain context. At narrow widths
+the active link must be reachable in the contained navigation strip, without
+page-level overflow or covering the content. Keep the sidebar and access
+controls, native fragment/query behavior, and broker/workflow behavior unchanged.
+
+Offline guard:
+`CHROMIUM_PATH=/path/to/chromium node scripts/broker-portfolio-navigation-playwright.mjs`
+(from frontend). It renders the actual root tab component, shared bar,
+strategy menu and four standalone route entrypoints with inert saved-data
+panels, using real native links, direct route visits and real browser history.
+It does not establish production authentication, saved-data correctness or
+deployment acceptance. No live writes, settings, scans, paid analysis or
+broker actions may be used for the audit. Hold merge/deployment while any
+rebalance is active unless a safe non-disruptive release window is independently
+established, and verify the exact served build and repeat the navigation check
+on authenticated production after release. This is an independent navigation
+bug fix, not an exception to the separate mobile-only PR #1948 desktop freeze.
