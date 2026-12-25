@@ -502,11 +502,13 @@ async def test_periodic_mail_uses_one_authorized_relay_and_publication_accounts_
 @pytest.mark.anyio
 async def test_missing_and_reported_failure_have_distinct_receipts(native, monkeypatch):
     _, _, client = native
+    monkeypatch.setattr(relay.settings, "native_threat_scheduler_identity", SCHEDULER)
     response = await client.post("/portfolio-threat-relay/claim", json={"trigger": "periodic"})
     india, us = response.json()["requests"]
     india_route = f"/portfolio-threat-relay/requests/{india['request_id']}"
     failed = await client.post(india_route + "/publish", json={**publication(india), "failure": "plan_limit"})
     assert failed.json()["status"] == "failed" and failed.json()["published_at"] and "usage limits" in failed.json()["detail"]
+    assert failed.json()["scheduler_identity"] == SCHEDULER
 
     class LateClock(datetime):
         @classmethod
@@ -517,4 +519,5 @@ async def test_missing_and_reported_failure_have_distinct_receipts(native, monke
     us_route = f"/portfolio-threat-relay/requests/{us['request_id']}"
     missing = (await client.get(us_route + "/receipt")).json()
     assert missing["status"] == "failed" and missing["published_at"] is None and missing["holdings_quality"] is None
+    assert missing["scheduler_identity"] is None
     assert (await client.post(us_route + "/publish", json=publication(us))).status_code == 409

@@ -211,7 +211,7 @@ async def publish(request_id: UUID, body: Publication, response: Response,
                                   archived=await relay.archived_evidence(db, request))
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    if body.rows and settings.native_threat_scheduler_identity:
+    if settings.native_threat_scheduler_identity:
         result["scheduler_identity"] = settings.native_threat_scheduler_identity
     request.status, request.result, request.result_digest = status, result, result_digest
     request.detail = relay.FAILURES.get(body.failure)
