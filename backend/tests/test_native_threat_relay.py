@@ -12,8 +12,9 @@ from sqlalchemy import func, select
 
 from app.core.recovery import recovery_http_allowed, recovery_tasks
 from app.domains.auth.models import User
-from app.domains.portfolio_events import exit_read, native_threat as relay, native_threat_router as routes, native_threat_tasks
-from app.domains.portfolio_events.native_threat_evidence import SCORE_VERSION
+from app.domains.portfolio_events import exit_read, native_threat as relay, native_threat_read
+from app.domains.portfolio_events import native_threat_router as routes, native_threat_tasks
+from app.domains.portfolio_events.native_threat_evidence import SCORE_VERSION, Assessment, evaluate_row
 from app.domains.portfolio_events.native_threat_model import NativeThreatRequest as Request
 from app.domains.portfolio_events.native_threat_read import add_native_assessment, stage3_status
 from app.domains.portfolio_events.native_threat_tasks import TASK, wake_message
@@ -39,6 +40,7 @@ async def native(audit_db, monkeypatch):
     monkeypatch.setenv("CREDX_RECOVERY_MODE", "0")
     monkeypatch.setattr(relay, "datetime", Clock)
     monkeypatch.setattr(routes, "datetime", Clock)
+    monkeypatch.setattr(native_threat_read, "datetime", Clock)
     monkeypatch.setattr(relay.settings, "native_threat_enabled", True)
     monkeypatch.setattr(relay.settings, "native_threat_owner_id", 7)
     monkeypatch.setattr(relay.settings, "native_threat_relay_secret", SecretStr(SECRET))
@@ -104,6 +106,58 @@ def test_single_ist_schedule_and_recovery_boundary(monkeypatch):
     assert not recovery_http_allowed("POST", "/portfolio-threat-relay/requests/example/ready")
     assert TASK not in recovery_tasks()
     assert recovery_http_allowed("GET", "/portfolio-exit-scans/us")
+
+
+@pytest.mark.parametrize(("market", "listing", "identity", "host"), [
+    ("india", "NSE:ABC", ISIN, "www.nseindia.com"),
+    ("us", "NASDAQ:ABC", US_IDENTITY, "www.sec.gov"),
+])
+def test_critical_review_preserves_the_archived_citation_with_a_conflicting_report(
+    market, listing, identity, host,
+):
+    row = {"row_id": "1", "listing": listing, "identity": identity, "held": True}
+    url = f"https://{host}/fixture/suspension"
+    published_at = NOW - timedelta(hours=1)
+    received_at = published_at + timedelta(minutes=1)
+    notice = {"source_url": url, "reason": "Suspension of trading in the fixture issuer.",
+              "published_at": published_at.isoformat(), "received_at": received_at.isoformat()}
+    report = Assessment.model_validate(submitted({"rows": [row]}, source={
+        "url": url, "published_at": (published_at + timedelta(minutes=5)).isoformat(),
+        "checked_at": NOW.isoformat(), "fact": "The task supplied an inconsistent notice timestamp.",
+    }))
+
+    result = evaluate_row(row, report, market=market, cutoff=NOW, now=NOW, archived={url: notice})
+
+    assert result["recommendation"] == "Urgent Exit Review"
+    assert result["score"] is None
+    assert result["alert"]["source_url"] == url
+    assert result["sources"] == [{
+        "url": url, "fact": notice["reason"], "published_at": notice["published_at"],
+        "checked_at": notice["received_at"], "primary": True, "archive_match": True,
+    }]
+
+
+@pytest.mark.parametrize(("market", "listing", "identity", "host"), [
+    ("india", "NSE:ABC", ISIN, "www.nseindia.com"),
+    ("us", "NASDAQ:ABC", US_IDENTITY, "www.sec.gov"),
+])
+def test_duplicate_source_does_not_inherit_another_publication_timestamp_match(
+    market, listing, identity, host,
+):
+    row = {"row_id": "1", "listing": listing, "identity": identity, "held": True}
+    url = f"https://{host}/fixture/outlook"
+    published_at = NOW - timedelta(hours=1)
+    notice = {"reason": "Outlook reduction for the fixture issuer.", "published_at": published_at.isoformat()}
+    source = {"url": url, "checked_at": NOW.isoformat(), "fact": notice["reason"],
+              "published_at": published_at.isoformat()}
+    report = submitted({"rows": [row]}, recommendation="Monitor", source=source)
+    report["sources"].append({**source, "published_at": (published_at + timedelta(minutes=5)).isoformat()})
+
+    result = evaluate_row(row, Assessment.model_validate(report), market=market, cutoff=NOW, now=NOW,
+                          archived={url: notice})
+
+    assert result["score"] == 64
+    assert [source["archive_match"] for source in result["sources"]] == [True, False]
 
 
 @pytest.mark.anyio
@@ -200,7 +254,7 @@ async def test_periodic_uses_saved_holdings_on_closed_day_with_no_stage2_and_fen
 
 
 @pytest.mark.anyio
-async def test_partial_coverage_and_private_alert_uses_exact_archived_primary_notice(native, monkeypatch):
+async def test_partial_coverage_and_private_alert_uses_exact_archived_primary_notice(native):
     sessions, captures, client = native
     india = captures["india"]
     due = NOW - timedelta(minutes=30)
@@ -222,7 +276,6 @@ async def test_partial_coverage_and_private_alert_uses_exact_archived_primary_no
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "partial" and response.json()["assessed"] == 1
     assert response.json()["holdings_quality"] == {"complete": 0, "provisional": 1, "unassessed": 1}
-    monkeypatch.setattr("app.domains.portfolio_events.native_threat_read.datetime", Clock)
     async with sessions() as db:
         saved = await db.get(Request, packet["request_id"])
         assert [row["recommendation"] for row in saved.result["rows"]] == ["Urgent Exit Review", "Unverified"]
