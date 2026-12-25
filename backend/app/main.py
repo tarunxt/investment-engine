@@ -39,6 +39,7 @@ from app.domains.cost_drivers.router import router as cost_drivers_router
 from app.domains.dashboard.router import router as dashboard_router
 from app.domains.google_sheets.router import router as google_sheets_router
 from app.domains.portfolio_events.risk_router import router as portfolio_risk_router
+from app.domains.portfolio_events.native_threat_router import router as native_threat_router
 from app.domains.indmoney_us.events_router import router as indmoney_us_events_router
 from app.domains.indmoney_us.router import router as indmoney_us_router
 from app.domains.indmoney_us.threats_router import router as indmoney_us_threats_router
@@ -394,6 +395,7 @@ app.include_router(dashboard_preferences_router)
 app.include_router(dashboard_router)
 app.include_router(google_sheets_router)
 app.include_router(portfolio_risk_router)
+app.include_router(native_threat_router)
 app.include_router(indmoney_us_events_router)
 app.include_router(indmoney_us_router)
 app.include_router(indmoney_us_threats_router)
