@@ -261,15 +261,21 @@ def capture(query, listings, values, close, now, missing_venues, evidence=None, 
             "csv": {"source": SOURCE, "columns": columns, "data_as_of": close, "uploaded_at": now.isoformat()}}
 
 
-async def read_universe(now, *, limit=UNIVERSE_LIMIT, refresh_venues=()):
+async def read_universe(now, *, limit=UNIVERSE_LIMIT, refresh_venues=(), receipt=None):
     async with redis_client() as cache, httpx.AsyncClient(timeout=7, headers=REQUEST_HEADERS) as client:
         kwargs = {"refresh_venues": refresh_venues} if refresh_venues else {}
-        return await current_universe(client, cache, now.astimezone(NEW_YORK).date(), limit=limit, **kwargs)
+        from .us_market_sessions import completed_sessions
+
+        days, _ = completed_sessions(now, 1)
+        return await current_universe(client, cache, now.astimezone(NEW_YORK).date(), limit=limit,
+                                      earliest=days[-1], cutoff=now,
+                                      receipt=receipt if receipt is not None else {}, **kwargs)
 
 
 async def execute(owner, queries, *, relaxed_queries=None, tight_base_policy=None, setup_policy=None):
     now = datetime.now(timezone.utc)
-    listings, missing_venues = await read_universe(now)
+    directory_receipt = {}
+    listings, missing_venues = await read_universe(now, receipt=directory_receipt)
     evidence = {}
     relaxed_queries = relaxed_queries or {}
     channel = tight_base_policy == TIGHT_BASE_CHANNEL_POLICY and TIGHT_BASE in queries
@@ -281,7 +287,7 @@ async def execute(owner, queries, *, relaxed_queries=None, tight_base_policy=Non
                              setup=scan if scan in setups else None)
                for scan, query in queries.items()}
     return {"status": "failed" if all(result["status"] == "failed" for result in results.values()) else "completed",
-            "market_as_of": close, "report": {"scans": results}}
+            "market_as_of": close, "report": {"scans": results}, "directory_provenance": directory_receipt}
 
 
 def stage_output(row, data, captured):
@@ -291,10 +297,11 @@ def stage_output(row, data, captured):
                 error=None if active else captured.get("error") or data.get("error"),
                 started_at=data.get("started_at") or utc(row.created_at).isoformat(),
                 finished_at=data.get("finished_at"), last_run_at=data.get("finished_at"),
-                parameters=len(schema.US_INPUTS), native_capture=bool(captured) and not active,
+                parameters=len(schema.US_INPUTS), native_capture=bool(captured or (data["status"] == "failed" and data.get("error"))) and not active,
                 **({key: captured[key] for key in ("selection", "unassessed_listings", "universe_size")
                     if key in captured} if not active else {}),
-                **({"price_recovery": data["recovery"]} if data.get("recovery") else {}))
+                **({"price_recovery": data["recovery"]} if data.get("recovery") else {}),
+                **({"directory_provenance": data["directory_provenance"]} if data.get("directory_provenance") else {}))
 
 
 def refresh_status(row):
@@ -358,6 +365,12 @@ async def saved_capture(scan: screener_queries.ScanId, record: int | None = Quer
     for entry in entries:
         data = json.loads(entry.details)
         if not (result := (data.get("report") or {}).get("scans", {}).get(scan)):
+            # An explicitly selected failed capture must never display an older
+            # successful result, nor present its missing count as zero.
+            if record is not None and data.get("status") == "failed" and scan in data.get("us_rule_queries", {}):
+                return {"id": entry.id, "failure": True, "error": data.get("error"),
+                        "market_as_of": data.get("market_as_of"), "started_at": data.get("started_at"),
+                        "finished_at": data.get("finished_at"), "directory_provenance": data.get("directory_provenance")}
             continue
         history.append({"id": entry.id, "status": result["status"], "market_as_of": result["market_as_of"],
                         "count": result["total"]})
@@ -386,4 +399,5 @@ async def saved_capture(scan: screener_queries.ScanId, record: int | None = Quer
             "history_ineligible_listings": result.get("history_ineligible_listings"),
             "listing_coverage": result.get("listing_coverage"),
             "price_history_checks": data.get("price_history_checks", []),
+            **({"directory_provenance": data["directory_provenance"]} if data.get("directory_provenance") else {}),
             "started_at": data.get("started_at"), "finished_at": data["finished_at"], "history": history}

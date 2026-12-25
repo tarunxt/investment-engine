@@ -89,6 +89,7 @@ jobs:
           backend/tests/test_us_equity_archive_readiness.py
           backend/tests/test_stage2_screener_library.py
           backend/tests/test_us_og_rule_capture.py
+          backend/tests/test_us_rule_directory.py
           backend/tests/test_stage3_scorecard_board.py::test_final_chart_evidence_uses_the_selected_attempt_without_inferred_qualification
           backend/tests/test_og_setup_gate.py
           backend/tests/test_og_chart_advice.py
