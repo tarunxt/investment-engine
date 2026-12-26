@@ -47,17 +47,17 @@ failed_llms portfolio_stock_count recommended_stocks common_stocks cancelled_job
 search_result_count tariff_estimated_cost_usd token_cost cost_paise row_count source_rows source_count
 batch_index batch_count total_rows assessed schema_version details_omitted fields_omitted
 session_files_checked session_files_waiting session_files_no_match cached_session_files
-missing_bars completed required multiplier line valid_rows rejected_rows duplicate_rows identity_conflicts duration_seconds source_row private_cached_action_windows""".split())
+missing_bars completed required multiplier sizing_version line valid_rows rejected_rows duplicate_rows identity_conflicts duration_seconds source_row private_cached_action_windows""".split())
 _CODES = frozenset("""status previous_status reason error_type error_code phase source stage screener_id
 requested_provider actual_provider requested_model actual_model provider venue cache session market_as_of
 started_at finished_at checked_at capture_at received_at retry_at next_retry_at requested_at uploaded_at
 chart_checked_at csv_as_of session_start session_end snapshot_at snapshot_date market strategy policy_mode
-listing reported_listing isin previous_isin identity provider_issue basis feed series action_kind attempt_id parent_attempt_id retry_of_attempt_id duplicate_of_attempt_id trace_id task_id
+listing reported_listing isin previous_isin identity provider_issue action sizing_reason allocation_state currency price_as_of cash_as_of basis feed series action_kind attempt_id parent_attempt_id retry_of_attempt_id duplicate_of_attempt_id trace_id task_id
 first_trade parent_id threat_request_id trigger result_digest file function transaction_status instrumentation_scope finish_reason prompt_hash schema_hash evidence_hash
 content_sha256 manifest_sha256 formula_version tariff_version operation previous_stage""".split())
 _BOOLEANS = frozenset("""directory_failed iex_volume has_diagnostic provisional retry
 available_margin_present cache_hit persisted_with_parent_transaction details_limited
-fallback_used short_rejection too_new""".split())
+fallback_used short_rejection too_new trade_eligible""".split())
 _LISTS = frozenset("""missing_sessions missing_volume_sessions normalization_missing_sessions
 backfilled_sessions missing_fields restored_fields selected scans pending_cards swing_job_ids
 screener_run_ids warnings reason_codes reported_listings fields""".split())

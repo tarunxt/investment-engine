@@ -198,3 +198,24 @@ async def test_rotation_preserves_hot_and_failed_runs_and_search(audit_db, monke
         assert (await restore(db))["restored"] == 2
         await db.commit()
         assert (await restore(db))["restored"] == 0
+
+
+def test_actionable_listing_receipts_log_hold_and_zero_reasons_without_amounts():
+    from app.domains.runs.workflow_events import actionable_listing_receipts
+    from app.domains.runs.log_safety import safe_details
+    raw = [
+        {"listing": "NSE:FIXTURE", "status": "Complete", "action": "Hold", "suggested_units": 0,
+         "sizing_reason": "Hold", "trade_eligible": False,
+         "sizing_plan": {"version": 1, "currency": "INR", "available_cash": 987654321}},
+        {"listing": "NASDAQ:FIXTURE", "status": "Complete", "action": "Buy New", "suggested_units": None,
+         "sizing_reason": "Allocation below the market order minimum after cash and exposure limits",
+         "trade_eligible": False, "sizing_plan": {"version": 1, "currency": "USD", "gross_amount": 123456789}},
+        {"listing": "NYSE:OTHER", "status": "Provisional", "action": None, "sizing_reason": "private token value",
+         "suggested_units": None, "trade_eligible": False},
+    ]
+    result = safe_details({"listing_coverage": actionable_listing_receipts(raw)})
+    india, us, unknown = result["listing_coverage"]
+    assert (india["reason"], india["allocation_state"], india["trade_eligible"]) == ("hold", "zero", False)
+    assert (us["reason"], us["allocation_state"]) == ("allocation_below_minimum", "unavailable")
+    assert unknown["reason"] == "sizing_reason_unclassified"
+    assert all(v not in str(result) for v in ("987654321", "123456789", "private token"))

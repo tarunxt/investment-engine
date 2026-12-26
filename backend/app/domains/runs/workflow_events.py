@@ -91,6 +91,73 @@ def stage_facts(stage):
     }
 
 
+# Exact deterministic reasons from final.calculate_final/rebalance_sizing.
+# Never persist a raw payload or arbitrary exception/message in this receipt.
+_SIZING_CODES = {
+    "Hold": "hold", "Subject to broker order checks": "broker_order_checks_pending",
+    "Technical evidence incomplete or execution constrained": "technical_evidence_constrained",
+    "Incomplete positive-weight scores": "incomplete_positive_weight_scores",
+    "Position unavailable": "position_unavailable",
+    "No position to sell": "no_position_to_sell",
+    "Rebalance buy sizing unavailable": "rebalance_buy_sizing_unavailable",
+    "Suggested quantity unavailable": "suggested_quantity_unavailable",
+    "Reversal entry needs a qualified support setup and breakout": "reversal_setup_unqualified",
+    "Incomplete scorecard evidence": "incomplete_scorecard_evidence",
+    "Incomplete core scorecard evidence": "incomplete_core_scorecard_evidence",
+    "Unknown market sizing policy": "unknown_market_sizing_policy",
+    "Portfolio totals do not reconcile; refresh the complete INDmoney snapshot before trade sizing.": "us_snapshot_not_reconciled",
+    "Existing US holding identities are not fully reconciled; review-only output.": "us_holding_identity_unresolved",
+    "Verified decision-session price unavailable": "verified_price_unavailable",
+    "Position currency differs from the verified decision-session price": "currency_mismatch",
+    "Settled holdings unavailable": "settled_holdings_unavailable",
+    "Full exit needs settled holdings at the market precision": "full_exit_unsettled",
+    "Review settled holdings by broker venue before selling": "broker_venue_review_required",
+    "Below the market quantity increment": "quantity_below_increment",
+    "No eligible allocation action": "no_eligible_action",
+    "Verified spendable cash unavailable": "verified_cash_unavailable",
+    "Verified portfolio valuation unavailable": "verified_valuation_unavailable",
+    "Issuer already assigned to a higher-ranked listing": "issuer_already_assigned",
+    "Issuer exposure cap reached": "issuer_cap_reached",
+    "Market order minimum exceeds issuer exposure headroom": "minimum_exceeds_issuer_headroom",
+    "Positive allocation weight unavailable": "allocation_weight_unavailable",
+    "Allocation below the market order minimum after cash and exposure limits": "allocation_below_minimum",
+}
+
+
+def actionable_listing_receipts(rows):
+    """Only saved rule outcomes and provenance timestamps, never personal amounts."""
+    import math
+
+    result = []
+    for row in rows:
+        if not isinstance(row.get("listing"), str):
+            continue
+        reason = row.get("sizing_reason")
+        code = _SIZING_CODES.get(reason) if isinstance(reason, str) else None
+        if code is None and isinstance(reason, str):
+            if reason.startswith("Missing Stage 3 inputs: "):
+                code = "missing_stage3_inputs"
+            elif reason.startswith("Technical alias already represented by "):
+                code = "technical_alias_already_represented"
+        value = row.get("suggested_units")
+        allocation = ("zero" if value == 0 else "positive") if (
+            type(value) in (int, float) and 0 <= value <= 10**15 and math.isfinite(value)) else "unavailable"
+        plan = row.get("sizing_plan") or {}
+        if not isinstance(plan, dict):
+            plan = {}
+        result.append({
+            "listing": row["listing"], "status": row.get("status") if row.get("status") in ("Complete", "Provisional", "Unassessed") else None,
+            "action": row.get("action") if row.get("action") in ("Hold", "Buy New", "Add more", "Trim", "Sell All") else None,
+            "allocation_state": allocation,
+            "trade_eligible": row.get("trade_eligible") is True,
+            "reason": (code or "sizing_reason_unclassified") if reason else "sizing_reason_unavailable",
+            **({"sizing_reason": reason} if code in _SIZING_CODES.values() else {}),
+            "sizing_version": plan.get("version"), "currency": plan.get("currency"),
+            "price_as_of": plan.get("price_as_of"), "cash_as_of": plan.get("cash_as_of"),
+        })
+    return result
+
+
 def record_artifact(db, row, kind: str):
     """Reference existing immutable inputs and outputs without duplicating their contents."""
     data = row.summary_json
@@ -133,6 +200,8 @@ def record_artifact(db, row, kind: str):
                holds=sum(str(row.get("action") or "").lower() == "hold" for row in rows),
                coverage=dict(Counter(row.get("status") or "unavailable" for row in rows)),
                actions=dict(Counter(row.get("action") or "unavailable" for row in rows)))
+        record_listing_batches(db, row.workflow_id, "actionables.listing_outcome", "actionables",
+            record_id=row.id, revision_id=parent, listings=actionable_listing_receipts(rows))
     else:
         event_type, stage = {
             "attempt": ("scorecard.attempt_created", data.get("card")),
