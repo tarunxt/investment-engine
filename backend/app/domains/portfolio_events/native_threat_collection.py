@@ -188,16 +188,105 @@ def failure_reason(error):
 # Exact identity registry, not a search result or user-supplied network URL.
 # Additional issuer archives require separately verified identity, domain and
 # parser. An issuer calendar date cannot prove exchange dissemination time.
-ISSUER_ARCHIVES = {"INE257A01026": "https://www.bhel.com/announcements?page=0"}
+BPCL_ARCHIVE = ("https://www.bharatpetroleum.in/bharat-petroleum-for/investors/"
+                "disclosure-under-regulation-46-and-62-of-sebi-lodr-regulations/"
+                "stock-exchange-filings/corporate-announcement")
+# BPCL identifies both listings/ISIN and its own website in the exchange-hosted
+# BRSR. The exchange filing also links its corporate announcement archive.
+# https://nsearchives.nseindia.com/corporate/BPCL22_03082026194130_stexintimatoinbrsrintimation3826s.pdf
+ISSUER_ARCHIVES = {"INE257A01026": "https://www.bhel.com/announcements?page=0",
+                   "INE029A01011": BPCL_ARCHIVE}
+
+
+def bpcl_document_url(href):
+    if not isinstance(href, str) or not re.fullmatch(
+            r"(?:https://www\.bharatpetroleum\.in)?/images/files/[A-Za-z0-9][A-Za-z0-9_.-]*\.pdf", href, re.I):
+        return None
+    target = urljoin(BPCL_ARCHIVE, href)
+    parsed = urlsplit(target)
+    return target if parsed.scheme == "https" and parsed.netloc == "www.bharatpetroleum.in" else None
+
+
+async def get_document_bytes(client, item):
+    """Follow only the observed BPCL same-file case-normalization redirect."""
+    original = item["source_url"]
+    try:
+        return await get_bytes(client, original)
+    except httpx.HTTPStatusError as error:
+        if (item.get("identity") != "INE029A01011" or item.get("listing") not in {"NSE:BPCL", "BSE:BPCL"}
+                or item.get("channel") != "Issuer IR" or item.get("index_url") != BPCL_ARCHIVE
+                or error.response.status_code not in {301, 302, 307, 308}
+                or bpcl_document_url(original) != original):
+            raise
+        target = bpcl_document_url(error.response.headers.get("Location"))
+        if not target or target == original or urlsplit(target).path.casefold() != urlsplit(original).path.casefold():
+            raise
+        data = await get_bytes(client, target)
+        item["archive_source_url"] = original
+        item["source_url"] = target
+        return data
+
+
+def bpcl_context(row, root, url, checked, cutoff):
+    """Retain date-labelled issuer documents, not exchange-time evidence."""
+    if (row["identity"] != "INE029A01011" or row["listing"] not in {"NSE:BPCL", "BSE:BPCL"}
+            or url != BPCL_ARCHIVE):
+        return []
+    first = (cutoff - LOOKBACK).astimezone(INDIA).date()
+    last = cutoff.astimezone(INDIA).date()
+    result, seen = [], set()
+    for label in root.xpath("//p[contains(concat(' ',normalize-space(@class),' '),' date ')]"):
+        raw_date = " ".join(" ".join(label.itertext()).split())
+        match = re.fullmatch(r"(\d{1,2})(?:st|nd|rd|th) ([A-Za-z]+) (\d{4})", raw_date, re.I)
+        if not match:
+            continue
+        try:
+            day = datetime.strptime(" ".join(match.groups()), "%d %B %Y").date()
+        except ValueError:
+            continue
+        if not first - timedelta(days=1) <= day < last:
+            continue
+        # The observed archive pairs a date element with its immediately
+        # following single-link paragraph. Do not guess across intervening
+        # elements or assign a date to several unrelated links.
+        paragraph = label.getnext()
+        if paragraph is None or paragraph.tag != "p" or "date" in paragraph.get("class", "").split():
+            continue
+        links = paragraph.xpath(".//a[@href]")
+        if len(links) != 1:
+            continue
+        link = links[0]
+        href = link.get("href") or ""
+        # Validate before URL resolution, including the relative path itself.
+        target = bpcl_document_url(href)
+        if not target:
+            continue
+        title = " ".join(" ".join(link.itertext()).split())
+        if not title or (target, day) in seen:
+            continue
+        seen.add((target, day))
+        result.append({"listing": row["listing"], "identity": row["identity"], "source_url": target,
+                       "index_url": url, "channel": "Issuer IR", "published_at": None,
+                       "publication_date": day.isoformat(), "received_at": checked.isoformat(),
+                       "reason": title[:600], "critical_eligible": False,
+                       "exclusion": ("Before frozen assessment window; issuer publication date only; context only"
+                                     if day < first else "Issuer publication date only; precise dissemination time unverified")})
+    # A bounded archive may contain thousands of older documents. Preserve
+    # distinct date/source records newest first, with no absolute timestamp.
+    return sorted(result, key=lambda item: item["publication_date"], reverse=True)[:MAX_DOCUMENTS]
 
 
 def issuer_context(row, raw, url, checked, cutoff):
     from lxml import html, etree
-    if ISSUER_ARCHIVES.get(row["identity"]) != url or row["listing"] not in {"NSE:BHEL", "BSE:BHEL"}:
+    if ISSUER_ARCHIVES.get(row["identity"]) != url:
         return []
     try:
         root = html.fromstring(raw)
     except (etree.ParserError, ValueError):
+        return []
+    if url == BPCL_ARCHIVE:
+        return bpcl_context(row, root, url, checked, cutoff)
+    if row["listing"] not in {"NSE:BHEL", "BSE:BHEL"}:
         return []
     result = []
     for link in root.xpath("//a[@href]"):
@@ -336,6 +425,19 @@ async def read_index_documents(receipt, document):
     return receipt
 
 
+async def read_context_documents(records, document, *, timeout=8):
+    """Preserve verified context and explicit omissions on an issuer timeout."""
+    try:
+        async with asyncio.timeout(timeout):
+            for item in records:
+                await document(item)
+    except TimeoutError:
+        for item in records:
+            if not item.get("document_sha256"):
+                item.setdefault("document_error", "Not verified before bounded issuer document deadline")
+    return sum(bool(item.get("document_sha256")) for item in records)
+
+
 async def collect(market, rows, cutoff):
     """Collect fixed official indices, preserve gaps and verified publication metadata.
 
@@ -414,22 +516,28 @@ async def collect(market, rows, cutoff):
 
             async def document(item):
                 try:
-                    raw = await get_bytes(client, item["source_url"])
+                    raw = await get_document_bytes(client, item)
                     if market == "us":
                         from app.domains.scorecards.us_market import filing_excerpt
                         excerpt = await asyncio.to_thread(filing_excerpt, raw)
                     else:
-                        from app.domains.scorecards.threat_sources import document_passages
-                        extracted = await asyncio.to_thread(document_passages, raw, item["reason"])
-                        excerpt = extracted.get("excerpt")
+                        if raw.startswith(b"%PDF-"):
+                            from .native_threat_pdf import extract_pdf_text
+                            from app.domains.scorecards.threat_passages import passages
+                            words = await asyncio.to_thread(extract_pdf_text, raw)
+                            excerpt = passages(words, item["reason"]).get("excerpt") if words else None
+                        else:
+                            from app.domains.scorecards.threat_sources import document_passages
+                            extracted = await asyncio.to_thread(document_passages, raw, item["reason"])
+                            excerpt = extracted.get("excerpt")
                     item["document_checked_at"] = datetime.now(UTC).isoformat()
-                    item["document_sha256"] = sha256(raw).hexdigest()
+                    item["retrieved_sha256"] = sha256(raw).hexdigest()
                     if isinstance(excerpt, str) and excerpt.strip():
                         item["excerpt"] = excerpt[:1500]
+                        item["document_sha256"] = item["retrieved_sha256"]
                     else:
                         item["document_error"] = "No readable factual excerpt"
                         # Do not imply verified document coverage from bytes alone.
-                        item.pop("document_sha256")
                 except (httpx.HTTPError, OSError, ValueError, TypeError, RuntimeError) as error:
                     item["document_error"] = failure_reason(error)
 
@@ -490,13 +598,18 @@ async def collect(market, rows, cutoff):
                         async with asyncio.timeout(8), gate:
                             raw = await get_bytes(client, url)
                             checked = datetime.now(UTC)
-                            found = issuer_context(row, raw, url, checked, cutoff)
-                            context.extend(found)
-                            for item in found:
+                        found = issuer_context(row, raw, url, checked, cutoff)
+                        context.extend(found)
+                        # Retain the successful issuer index even if a later
+                        # attachment times out, and preserve every omission.
+                        check = {"source_url": url, "checked_at": checked.isoformat(),
+                                 "response_sha256": sha256(raw).hexdigest(),
+                                 "reason": "Issuer archive; date-only context: " + str(len(found))}
+                        context_checks.append(check)
+                        async def context_document(item):
+                            async with gate:
                                 await document(item)
-                            context_checks.append({"source_url": url, "checked_at": checked.isoformat(),
-                                                   "response_sha256": sha256(raw).hexdigest(),
-                                                   "reason": "Issuer archive; date-only context: " + str(len(found))})
+                        check["documents_verified"] = await read_context_documents(found, context_document)
                     except (httpx.HTTPError, OSError, ValueError, TypeError, TimeoutError) as error:
                         context_checks.append({"source_url": url, "checked_at": datetime.now(UTC).isoformat(),
                                                "reason": failure_reason(error)})
