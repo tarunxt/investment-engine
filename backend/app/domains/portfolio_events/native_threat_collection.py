@@ -21,6 +21,9 @@ BSE = "https://api.bseindia.com/BseIndiaAPI/api/AnnSubCategoryGetData/w"
 SEC = "https://data.sec.gov/submissions/"
 SEC_DIRECTORY = "https://www.sec.gov/files/company_tickers_exchange.json"
 MAX_RECORDS = 30
+# Assessment.sources is bounded to 12 entries. Read up to that real citation
+# capacity rather than silently stopping after three official filings.
+MAX_DOCUMENTS = 12
 MAX_BYTES = 2_000_000
 
 
@@ -322,6 +325,17 @@ async def sec_identity_rows(requested):
     return list(results.values())
 
 
+async def read_index_documents(receipt, document):
+    """Attempt bounded official-document coverage and explicitly retain omissions."""
+    records = receipt["records"]
+    for item in records[:MAX_DOCUMENTS]:
+        await document(item)
+    for item in records[MAX_DOCUMENTS:]:
+        item["document_error"] = "Not retrieved: official document limit (12 per index)"
+    receipt["documents_complete"] = all(item.get("document_sha256") for item in records)
+    return receipt
+
+
 async def collect(market, rows, cutoff):
     """Collect fixed official indices, preserve gaps and verified publication metadata.
 
@@ -420,22 +434,34 @@ async def collect(market, rows, cutoff):
                     item["document_error"] = failure_reason(error)
 
             async def read(channel, url, identifier):
-                async with gate:
-                    try:
+                try:
+                    # Release the shared gate between documents so a busy
+                    # issuer cannot block other issuers' initial index reads.
+                    async with gate:
                         payload, fingerprint = await get_index(client, url)
                         checked = datetime.now(UTC)
-                        receipt = sec_index(row, payload, identifier, checked, cutoff) if market == "us" else india_index(
-                            row, payload, channel, identifier, url, checked, cutoff)
-                        receipt["response_sha256"] = fingerprint
-                        # Bound document reads. An incomplete publication index or
-                        # unreadable attachment must not masquerade as full review.
-                        for item in receipt["records"][:3]:
+                    receipt = sec_index(row, payload, identifier, checked, cutoff) if market == "us" else india_index(
+                        row, payload, channel, identifier, url, checked, cutoff)
+                    receipt["response_sha256"] = fingerprint
+
+                    async def gated_document(item):
+                        async with gate:
                             await document(item)
-                        receipt["documents_complete"] = all(item.get("document_sha256") for item in receipt["records"])
+
+                    # Keep partial receipts rather than losing the index and
+                    # completed documents if the per-index document budget expires.
+                    try:
+                        async with asyncio.timeout(30):
+                            return await read_index_documents(receipt, gated_document)
+                    except TimeoutError:
+                        for item in receipt["records"]:
+                            if not item.get("document_sha256"):
+                                item.setdefault("document_error", "Not verified before bounded document deadline")
+                        receipt["documents_complete"] = False
                         return receipt
-                    except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError) as error:
-                        return index_result(row, channel, url, datetime.now(UTC), cutoff, [], complete=False,
-                                            reason="Primary index unavailable: " + failure_reason(error))
+                except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+                    return index_result(row, channel, url, datetime.now(UTC), cutoff, [], complete=False,
+                                        reason="Primary index unavailable: " + failure_reason(error))
             indices = await asyncio.gather(*(read(*item) for item in listings))
             context, context_checks = [], []
             if market == "india" and (not indices or not all(i.get("complete") and i.get("documents_complete") for i in indices)):
