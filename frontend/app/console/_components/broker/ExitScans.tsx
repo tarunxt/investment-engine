@@ -5,7 +5,7 @@ import { AuthContext } from "@/hooks/useAuth";
 import { URLs } from "@/lib/urls";
 import { apiService } from "@/services/api";
 import { ProtectiveShadow } from "@/components/scorecards/ProtectiveShadow";
-import { NativeThreatRun, type NativeThreatReceipt } from "@/components/shared/NativeThreatStage";
+import { NativeThreatRun, ThreatEvidenceContext, type ThreatContextRecord, type ThreatContextCheck, type NativeThreatReceipt } from "@/components/shared/NativeThreatStage";
 import type { ProtectiveShadowProposal } from "@/lib/independentScorecards";
 
 export type ExitMarket = "india" | "us";
@@ -31,8 +31,10 @@ type NativeAssessment = {
   analysis: string; recorded_at: string; request_id: string;
   quality?: "complete" | "provisional" | "unassessed";
   coverage_gap?: string;
+  coverage_context?: ThreatContextRecord[];
+  coverage_context_checks?: ThreatContextCheck[];
   coverage_indices?: {channel: string; source_url: string; checked_at: string; complete: boolean; documents_complete?: boolean; reason: string}[];
-  sources: {url: string | null; published_at: string; checked_at: string; fact: string; archive_match: boolean; rejection?: string}[];
+  sources: {url: string | null; published_at: string; checked_at: string; fact: string; archive_match: boolean; rejection?: string; excerpt?: string | null}[];
 };
 export type ExitCoverageRow = {
   listing: string; identity: string | null; units: number | null; holding_status: string;
@@ -259,15 +261,14 @@ export function ExitScans({market}: {market: ExitMarket}) {
             <td className="p-2"><strong>{row.listing}</strong><small className="block">{row.identity ?? row.identity_reason}</small></td>
             <td className="p-2">{row.threat_score ?? "Unavailable"}</td><td className="p-2 text-amber-800">{row.native_threat_alert ? "Urgent Exit Review" : row.threat_status}</td>
             <td className="p-2 space-y-2">
-              {row.threat_assessment && <details><summary>Native ChatGPT assessment · {time(row.threat_assessment.recorded_at)}</summary>
-                <p>{row.threat_assessment.analysis}</p>
+              {row.threat_assessment && <div><p className="text-xs">{row.threat_assessment.analysis}</p><details><summary>Native ChatGPT assessment · {time(row.threat_assessment.recorded_at)}</summary>
                 {row.threat_assessment.coverage_gap && <p>{row.threat_assessment.coverage_gap}</p>}
                 {row.threat_assessment.coverage_indices?.map((index, i) => <p key={i}>{index.channel} · {index.complete && index.documents_complete ? "Covered" : "Limited"} · {index.reason} · Checked {time(index.checked_at)} {index.source_url?.startsWith("https://") && <a className="underline" href={index.source_url} target="_blank" rel="noreferrer">Index</a>}</p>)}
                 {row.threat_assessment.severity && <p>{row.threat_assessment.severity} severity · {row.threat_assessment.confidence} confidence</p>}
                 {row.threat_assessment.sources.map((source, index) => <p key={`${source.url}:${index}`}>
-                  {source.fact} · {time(source.published_at)} · Checked {time(source.checked_at)} · {source.url?.startsWith("https://") && <a href={source.url} target="_blank" rel="noreferrer" className="underline">{source.archive_match ? "Archived primary evidence" : "Unqualified research source"}</a>}{source.rejection && <span> · {source.rejection}</span>}
+                  {source.fact}{source.excerpt && <span className="block">{source.excerpt}</span>} · {time(source.published_at)} · Checked {time(source.checked_at)} · {source.url?.startsWith("https://") && <a href={source.url} target="_blank" rel="noreferrer" className="underline">{source.archive_match ? "Archived primary evidence" : "Unqualified research source"}</a>}{source.rejection && <span> · {source.rejection}</span>}
                 </p>)}
-              </details>}
+              </details><ThreatEvidenceContext records={row.threat_assessment.coverage_context} checks={row.threat_assessment.coverage_context_checks}/></div>}
               {row.filings.length > 0 && <details><summary>{row.filings.length} historical notices</summary>{row.filings.map((evidence, j) => <EvidenceDetails key={j} evidence={evidence}/>)}</details>}
               {!row.threat_assessment && !row.filings.length && "No matching saved evidence"}
             </td>
