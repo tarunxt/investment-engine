@@ -6856,13 +6856,44 @@ ${zerodhaExecutionMode === "direct_market"
   const technicalReadScope = useRef<Partial<Record<WorkflowPortfolio, { sequence: number; resultGeneration: number }>>>({});
   const loadLatestIdleStageInfo = useCallback(async () => {
     const generation = ++savedStageReadGeneration.current;
-    const historyReads = {
-      zerodha: apiService.getAutoRebalanceHistory("india", { limit: 1 }),
-      indmoneyUs: apiService.getAutoRebalanceHistory("indmoney_us", { limit: 1 }),
-    };
     const latestHistory = (items: AutoRebalanceHistoryItemResponse[]) =>
       items.reduce<AutoRebalanceHistoryItemResponse | null>(
         (latest, item) => !latest || item.sequence > latest.sequence ? item : latest, null);
+    const currentRead = () => isCurrentWorkflowOwner(runtimeOwner) && generation === savedStageReadGeneration.current;
+    // Run controls need the authoritative latest workflow, not the slower
+    // portfolio, threat, recent-run and coverage evidence used by the tiles.
+    // Publish each market independently; a slow opposite-market read cannot
+    // hold up Run/Pause/Kill. Preserve the owner and pre-start generation fence.
+    const publishHistoryStatus = async (portfolio: WorkflowPortfolio, read: ReturnType<typeof apiService.getAutoRebalanceHistory>) => {
+      const setReady = portfolio === "zerodha" ? setIndiaHistoryReady : setUsHistoryReady;
+      const setLatest = portfolio === "zerodha" ? setLatestIndiaWorkflow : setLatestUsWorkflow;
+      try {
+        const result = await read;
+        if (currentRead()) {
+          setLatest(latestHistory(result.items));
+          setReady(true);
+        }
+        return result;
+      } catch (error) {
+        if (currentRead()) {
+          // Do not authorize a new run from a failed status read or erase the
+          // last confirmed active workflow's pause/kill controls.
+          setReady(false);
+          const detail = normalizeError(error).replace(/(?:^|\s+)Please retry[.!]?$/i, "");
+          setWorkflowHistoryError(detail ? `Saved workflow history unavailable: ${detail}` : "Saved workflow history unavailable.");
+        }
+        throw error;
+      }
+    };
+    const historyReads = {
+      zerodha: publishHistoryStatus("zerodha", apiService.getAutoRebalanceHistory("india", { limit: 1 })),
+      indmoneyUs: publishHistoryStatus("indmoneyUs", apiService.getAutoRebalanceHistory("indmoney_us", { limit: 1 })),
+    };
+    // Clear a previous read error only when both authoritative reads succeed.
+    // Do not wait for unrelated evidence, and do not clear it on a failed poll.
+    void Promise.allSettled([historyReads.zerodha, historyReads.indmoneyUs]).then(results => {
+      if (currentRead() && results.every(result => result.status === "fulfilled")) setWorkflowHistoryError(null);
+    });
     const technicalPatch = (sequence: number, revision: number | null, output: AvailableOutput): Partial<StageInfo> => {
       const counts = output.technical_counts;
       const complete = !output.preview && output.expected > 0 &&
@@ -6953,13 +6984,6 @@ ${zerodhaExecutionMode === "direct_market"
         ? indmoneyThreatResult.value
         : null;
     const runs = runsResult.status === "fulfilled" ? runsResult.value : [];
-    const failedHistory = [zerodhaHistoryResult, indmoneyHistoryResult].find(result => result.status === "rejected");
-    if (failedHistory) {
-      const detail = normalizeError(failedHistory.reason).replace(/(?:^|\s+)Please retry[.!]?$/i, "");
-      setWorkflowHistoryError(detail ? `Saved workflow history unavailable: ${detail}` : "Saved workflow history unavailable.");
-    } else {
-      setWorkflowHistoryError(null);
-    }
     // A failed history read cannot establish a newer stage result. The other
     // portfolio may still refresh, and the latest holdings count is independent.
     const historyByPortfolio: Record<
@@ -6977,15 +7001,7 @@ ${zerodhaExecutionMode === "direct_market"
     };
 
     const latestIndia = latestHistory(historyByPortfolio.zerodha);
-    if (zerodhaHistoryResult.status === "fulfilled") {
-      setLatestIndiaWorkflow(latestIndia);
-      setIndiaHistoryReady(true);
-    }
     const latestUs = latestHistory(historyByPortfolio.indmoneyUs);
-    if (indmoneyHistoryResult.status === "fulfilled") {
-      setLatestUsWorkflow(latestUs);
-      setUsHistoryReady(true);
-    }
     setSavedRunCosts(current => {
       const next = { ...current };
       for (const portfolio of ["zerodha", "indmoneyUs"] as const) {

@@ -436,11 +436,12 @@ async def run_claimed(sessions, job):
 
 async def serve(sessions, wake):
     from .tight_base_refresh import serve as refresh_tight_base
-    from .us_rule_recovery import serve as prepare_us_closes
+    from .us_rule_recovery import serve as prepare_us_closes, serve_directory
 
     async with asyncio.TaskGroup() as active:
         active.create_task(refresh_tight_base(sessions))
         active.create_task(prepare_us_closes(sessions, wake))
+        active.create_task(serve_directory(sessions))
         while True:
             try:
                 wake.clear()
