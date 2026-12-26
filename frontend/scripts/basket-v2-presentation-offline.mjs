@@ -22,11 +22,11 @@ try {
  const currency=new URL(location.href).searchParams.get('currency')==='USD'?'USD':'INR';
  const divisor=currency==='USD'?100:1;
  const market=currency==='USD'?'us':'india';
- const holdingsExpected=market==='us'?25:31;
+ const holdingsExpected=market==='us'?3:4;
  const receipt={status:'partial',sequence:null,revision_id:null,
    published_at:'2026-10-28T12:08:09Z',claimed_at:'2026-10-28T12:00:00Z',
    scheduler_identity:'ChatGPT Scheduled Tasks / Cred-X Threat Analysis',
-   holdings_expected:holdingsExpected,holdings_quality:{complete:0,provisional:13,unassessed:holdingsExpected-13}};
+   holdings_expected:holdingsExpected,holdings_quality:{complete:0,provisional:2,unassessed:holdingsExpected-2}};
  function App(){
    const [view,setView]=useState<'v1'|'v2'>('v1'),[tab,setTab]=useState<'orders'|'blocked'|'portfolio'|'allocation'|'audit'>('orders'),[compact,setCompact]=useState(true);
    const [selected,setSelected]=useState(false),[units,setUnits]=useState(2),[calls,setCalls]=useState(0),[pending,setPending]=useState(false);
@@ -101,8 +101,8 @@ try {
    await page.emulateMedia({colorScheme:'light'});await page.evaluate(()=>document.documentElement.classList.remove('dark'));
    async function assertNativeReceipt() {
      assert.equal(await page.getByText('LLM Used: ChatGPT Scheduled Tasks / Cred-X Threat Analysis · Duration: 00:08:09',{exact:true}).isVisible(),true);
-     const coverage=currency==='USD'?'/ 25':'/ 31';
-     assert.equal(await page.getByText(new RegExp('Native holdings coverage: 0 complete · 13 provisional · .* '+coverage+'$')).isVisible(),true);
+     const coverage=currency==='USD'?'/ 3':'/ 4';
+     assert.equal(await page.getByText(new RegExp('Native holdings coverage: 0 complete · 2 provisional · .* '+coverage+'$')).isVisible(),true);
    }
    for(const selected of [false,true]) {
      await assertNativeReceipt();
