@@ -91,6 +91,7 @@ Recurring mandatory checks (every US rule capture and each release):
   acceptance green until deployed SHA, both markets and live preview evidence
   are verified and no active production workflow was interrupted.
 
+
 ## 26 December 2026 — chart coverage and run-log investigation (OPEN)
 
 Read-only saved India #360 evidence: Trend & Pullback capture 6515, partial
@@ -194,3 +195,16 @@ Actual candidate parser executed against the official public response bytes on t
 - Release #2733 / `6307e51aa50c92073949ea16c5a81fa9a9437626` activated the directory prefetch and preserved the missing-cap block. Live SSM `d410af69-49a2-4070-8fdf-a9e9ee7655c5` found the official text endpoint returning HTTP 406 because the inherited client advertises JSON. A single corrected-media-type GET (SSM `f810dcb3-faf1-4cfa-bbe5-59b29597aaf9`) returned valid official bytes (24 Dec 18:01 ET, 7,718 rows, 307 non-test/non-ETF American rows). The separate Nasdaq cap endpoint still timed out.
 - The official text request must explicitly accept `text/plain, */*;q=0.1`; JSON source requests remain unchanged. The fixture returns 406 for the inherited JSON header and requires the successful text response; exercise both full roster and unavailable-cap paths. Never waive venue, session, cap, class, or receipt validation. No historical or full source closure claim.
 
+### 26 Dec 2026 CAP1 — qualify any alternate US market-cap provider before activation
+
+Frozen acceptance (all conditions apply; no new spend, paid-job replay, orders, or security changes):
+
+1. Confirm documented automated private-use rights and owner eligibility, actual zero-cost tier, credential via existing authorized secret path, and no pro/overage charges. Neither a public dataset nor a free trial is sufficient.
+2. Record raw snapshot receipt, market/session timestamps and point-in-time availability, provider schema, page counts and source hash; exact USD market-cap semantics, security class, CIK/MIC and identifier reconciliation. Missing/stale/ambiguous caps cannot silently be filled, and listing metadata or share counts alone are not cap. Full eligible-universe comparable ranking, venue completeness and current-session guard remain required; minimum coverage is not alone proof of completeness.
+3. Test observed source omission and exchange collapse (positive cap rows only 235 NYQ/24 ASE, both below existing venue minima of 250/25), share-count-only payload, stale/backdated data, changing pages/duplicates, rate-limited retry and no paid replay. Preserve exact existing India source route and shared failure semantics.
+4. Prove actual quota and end-to-end latency on the full eligible universe, bounded retries/single-flight and scheduler deadline. Do not reset throttle or create a new cron. Never activate a credential or alter production source until the rights, cost, fresh complete data and timing are proved.
+5. Release acceptance: exact served commit and service/scheduler health; authenticated US saved rule-only continuation with fresh immutable roster, all three successful screens, merge, all scorecards, Final and preview persistence; India parity after refresh. A true zero requires complete input. Old terminal captures remain immutable.
+
+AWS Core production evidence (26 Dec): SSM `a435495c-d25b-4af4-9843-6730d8ec8236` confirms two timeouts per Nasdaq venue and a separate 25-stock NYSE page ReadTimeout after 16.14s. `1b581858-c6f8-4810-b36e-6276af5ccdbe`: official identity-based pre-cap universe 3,401 Nasdaq / 2,105 NYSE / 265 NYSE American = 5,771. `c244a3bc-21c8-4672-a864-023107b9e27d`: TickerAtlas CSV 14,021 rows, 4,010 positive market caps, insufficient positive NYQ/ASE rows and no independently verified close/session; EZMarketCap 3,555 shares-only rows, no verified cap, incomplete classes. Both rejected. Massive Basic documented $0 and 5 calls/min; at least 19h14m for 5,771 single-ticker requests before retry overhead; requires licensing/credential confirmation and a proven timely bulk or incremental path. No credential/API probe or source activation. Do not equate filing period with public availability.
+
+Current verified runtime: prior #1969, release #2735, backend `5bf203ee89702f4ebb89cd50a3c118338f79c2ba`; exact issuer/venue reconciliation and safe bounded scheduler, but no trusted cap roster. Full alternate source, successful US workflow and downstream release acceptance remain OPEN/BLOCKED. CAP1 prevention is not a production recovery assertion.

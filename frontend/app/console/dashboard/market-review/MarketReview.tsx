@@ -4,11 +4,13 @@ import { useDashboardPreference } from "../preferences";
 import { useEffect, useState } from "react";
 import { URLs } from "@/lib/urls";
 import { apiService } from "@/services/api";
+import { PortfolioReview, USReview, type Portfolios, type USMarket } from "./CombinedReview";
 import styles from "./review.module.css";
 
 type Row = { cells: string[]; sources: number[] };
 type Source = { title: string; url: string; publisher: string; as_of: string };
 type Edition = {
+  version: 1;
   date: string;
   session: string;
   cutoff: string;
@@ -32,7 +34,11 @@ type Detail = {
   published_at: string;
   columns: Record<string, string[]>;
 };
-type Entry = { date: string; bias: string; character: string };
+type Slot = "daily" | "early" | "morning" | "evening";
+const slotNames = {daily:"Morning (legacy)", early:"Early", morning:"Morning", evening:"Evening"};
+type Combined = {version: 2; date: string; cutoff: string; slot: Slot; portfolios: Portfolios; india: Edition; us: USMarket};
+type Saved = Omit<Detail,"edition"> & {edition: Combined | Edition};
+type Entry = { slot: Slot; date: string; bias: string; character: string };
 const titles: Record<string, string> = {
   indices: "Previous session",
   flows: "Institutional flows",
@@ -377,7 +383,8 @@ export default function MarketReview() {
   const [query, setQuery] = useDashboardPreference<string>("archiveSearch", ""),
     [entries, setEntries] = useState<Entry[]>([]),
     [matches, setMatches] = useState<Entry[]>([]);
-  const [detail, setDetail] = useState<Detail | null>(null),
+  const [slot, setSlot] = useState<Slot | "">("");
+  const [detail, setDetail] = useState<Saved | null>(null),
     [error, setError] = useState(""),
     [loading, setLoading] = useState(true);
   const [searchError, setSearchError] = useState(false),
@@ -387,7 +394,9 @@ export default function MarketReview() {
   useEffect(() => {
     const read = () => {
       const date = new URLSearchParams(location.search).get("date") || "";
-      if (new URLSearchParams(location.search).has("date"))
+      const selected = new URLSearchParams(location.search).get("slot");
+      setSlot(selected && Object.prototype.hasOwnProperty.call(slotNames, selected) ? selected as Slot : "");
+      if (date || location.search.includes("tab=market-review"))
         setChosen(/^\d{4}-\d{2}-\d{2}$/.test(date) ? date : "");
     };
     read();
@@ -407,11 +416,12 @@ export default function MarketReview() {
       if (!active) return;
       setLoading(true);
       setError("");
-      const list = await apiService.get<Entry[]>(base, { cache: "no-store" });
+      const list = await apiService.get<Entry[]>(base + "/archive", { cache: "no-store" });
       if (!active) return;
       setEntries(list);
-      const saved = list.some((r) => r.date === day)
-        ? await apiService.get<Detail>(base + "/" + day, { cache: "no-store" })
+      const entry = list.find(r => r.date === day && (!slot || r.slot === slot));
+      const saved = entry
+        ? await apiService.get<Saved>(base + "/" + day + "?slot=" + entry.slot, { cache: "no-store" })
         : null;
       if (active) setDetail(saved);
     };
@@ -426,7 +436,7 @@ export default function MarketReview() {
     return () => {
       active = false;
     };
-  }, [base, day, retry]);
+  }, [base, day, slot, retry]);
   useEffect(() => {
     let active = true;
     if (!query.trim()) return;
@@ -434,7 +444,7 @@ export default function MarketReview() {
       setSearchError(false);
       setMatches([]);
       apiService
-        .get<Entry[]>(base + "?q=" + encodeURIComponent(query.trim()), {
+        .get<Entry[]>(base + "/archive?q=" + encodeURIComponent(query.trim()), {
           cache: "no-store",
         })
         .then((list) => {
@@ -449,12 +459,16 @@ export default function MarketReview() {
       clearTimeout(timer);
     };
   }, [query, entries, base]);
-  function choose(date: string) {
+  function choose(date: string, selected: Slot | "" = "") {
+    setDetail(null);
+    setSlot(selected);
     setChosen(date === today ? "" : date);
     setHistory(false);
     setError("");
     const url = new URL(location.href);
     url.searchParams.set("tab", "market-review");
+    if (selected) url.searchParams.set("slot", selected);
+    else url.searchParams.delete("slot");
     if (date === today) url.searchParams.delete("date");
     else url.searchParams.set("date", date);
     window.history.pushState(window.history.state, "", url);
@@ -486,8 +500,12 @@ export default function MarketReview() {
           <button aria-pressed={history} onClick={() => setHistory(!history)}>
             Report history
           </button>
+          <label>Edition{" "}<select value={slot || entries.find(r => r.date === day)?.slot || ""} onChange={ev=>choose(day, ev.target.value as Slot)}>
+            {!slot && !entries.some(r=>r.date === day) && <option value="">Select</option>}
+            {(["morning","evening","daily","early"] as const).filter(s=>s==="morning" || s==="evening" || entries.some(r=>r.date===day && r.slot===s)).map(s=><option value={s} key={s}>{slotNames[s]}</option>)}
+          </select></label>
           <label>
-            Edition{" "}
+            Date{" "}
             <input
               type="date"
               value={day}
@@ -519,21 +537,28 @@ export default function MarketReview() {
           ) : (
             <ul>
               {(query.trim() ? matches : entries).map((r) => (
-                <li key={r.date}>
-                  <button onClick={() => choose(r.date)}>
-                    {dayLabel(r.date)}
+                <li key={r.date + r.slot}>
+                  <button onClick={() => choose(r.date, r.slot)}>
+                    {dayLabel(r.date)} · {slotNames[r.slot]}
                   </button>{" "}
                   <span className={tone(r.bias)}>{r.bias}</span> {r.character}
                 </li>
               ))}
             </ul>
           )}
-          {!loading && !matches.length && !searchError && (
+          {!loading && !(query.trim() ? matches : entries).length && !searchError && (
             <p>No matching editions.</p>
           )}
         </section>
       ) : detail?.edition.date === day ? (
-        <Report key={day} data={detail} />
+        detail.edition.version === 2 ? <>
+          <PortfolioReview portfolios={detail.edition.portfolios}/>
+          <section className={styles.reviewSection}><h2>General Today’s Market Review</h2><h3>India</h3>
+            <small>Latest completed cash session · {dayLabel(detail.edition.india.session)}</small>
+            <Report data={{...detail, edition:detail.edition.india}}/>
+            <USReview market={detail.edition.us}/>
+          </section>
+        </> : <Report key={day} data={{...detail, edition:detail.edition}} />
       ) : loading ? (
         <p role="status">Loading edition…</p>
       ) : (
@@ -545,7 +570,7 @@ export default function MarketReview() {
           </h3>
           <p>
             {day === today
-              ? "Research starts at 06:00 IST. The report appears here after publication."
+              ? "The selected edition appears here after publication."
               : dayLabel(day)}
           </p>
           <button onClick={() => setHistory(true)}>
