@@ -369,6 +369,9 @@ async def save_capture(db, base, filename, raw, as_of, rows, *, waiting_only=Fal
         from .protective_shadow import freeze_shadow
 
         manifest["stocks"] = await freeze_shadow(db, manifest)
+        from .og_sizing_price import freeze_prices
+
+        manifest["stocks"] = await freeze_prices(db, manifest)
     return await storage.append(db, base.row.workflow_id, "revision", f"parameters-{base.id}-{content_hash}", {
         "manifest": manifest, "digest": digest(manifest), "parameters_base_revision_id": base.id,
     })
