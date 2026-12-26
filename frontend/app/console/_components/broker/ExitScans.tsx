@@ -29,7 +29,10 @@ type NativeThreatAlert = {
 type NativeAssessment = {
   recommendation: string; score: number | null; severity: string | null; confidence: string | null;
   analysis: string; recorded_at: string; request_id: string;
-  sources: {url: string; published_at: string; checked_at: string; fact: string; archive_match: boolean}[];
+  quality?: "complete" | "provisional" | "unassessed";
+  coverage_gap?: string;
+  coverage_indices?: {channel: string; source_url: string; checked_at: string; complete: boolean; documents_complete?: boolean; reason: string}[];
+  sources: {url: string | null; published_at: string; checked_at: string; fact: string; archive_match: boolean; rejection?: string}[];
 };
 export type ExitCoverageRow = {
   listing: string; identity: string | null; units: number | null; holding_status: string;
@@ -108,6 +111,7 @@ export function ExitRiskBanner({state, market}: {state: ReturnType<typeof useExi
   const receipt = state?.data?.threat.receipt;
   return <div className={`mb-3 rounded-lg border p-3 text-sm ${urgent ? "border-red-300 bg-red-50 text-red-950" : "border-amber-300 bg-amber-50 text-amber-950"}`}>
     <strong>Independent Risk Exit</strong> · {urgent ? "Urgent manual review" : `Threat Analysis ${state?.data?.threat.status ?? "unverified"}`} {receipt?.published_at && `· ${time(receipt.published_at)}`} <a className="underline" href={exitScansHref(market)}>Exit Scans</a>
+    {receipt?.holdings_quality && <p>Native holdings coverage: {receipt.holdings_quality.complete} complete · {receipt.holdings_quality.provisional} provisional · {receipt.holdings_quality.unassessed} unassessed / {receipt.holdings_expected}</p>}
     {active.length > 0 && <ul>{active.map(event => <li key={event.id}><strong>{event.listing}</strong> · {event.state} · observed {event.trigger.currency} {event.trigger.price} / level {event.trigger.level} · {event.id}</li>)}</ul>}
     {notices.length > 0 && <ul>{notices.map(event => <li key={event.id}><strong>{event.listing}</strong> · {event.title} · {time(event.published_at)}</li>)}</ul>}
   </div>;
@@ -120,6 +124,7 @@ export function ExitRiskCell({state, listing, identity, market}: {state: ReturnT
   return <div className="max-w-[15rem] text-xs">
     <a href={exitScansHref(market)} className={`inline-block rounded-md px-2 py-1 font-semibold underline ${urgent ? "bg-red-100 text-red-900" : "bg-amber-100 text-amber-900"}`}>{status}</a>
     <p>Technical: {row?.technical_status ?? "Unverified"} · Threat: {row?.threat_status ?? "Unverified"}</p>
+    {row?.threat_assessment?.quality && <p className="capitalize">{row.threat_assessment.quality} evidence</p>}
     {row?.threat_assessment && <p>Threat receipt {time(row.threat_assessment.recorded_at)}</p>}
     {row?.native_threat_alert && <p>{row.native_threat_alert.title} · {time(row.native_threat_alert.published_at)}</p>}
     {row?.active_level != null && <p>Level: {price(row.active_level, market)} · LTP: {price(row.verified_ltp, market)} · {row.distance_percent == null ? "Distance unavailable" : row.distance_percent.toFixed(2) + "%"}</p>}
@@ -137,6 +142,8 @@ function StateHeader({track, total}: {track: Track; total: number}) {
     {track.receipt?.published_at && <p className="text-xs">Native publication {time(track.receipt.published_at)}
       {track.receipt.scheduled_for && <> · Scheduled slot {time(track.receipt.scheduled_for)}</>}
       {" · Receipt "}{track.receipt.request_id}</p>}
+    {track.receipt?.holdings_quality && <p className="text-xs">Native report: {track.receipt.holdings_quality.complete} complete · {track.receipt.holdings_quality.provisional} provisional · {track.receipt.holdings_quality.unassessed} unassessed · {track.receipt.evidence_rows ?? 0}/{track.receipt.expected ?? "—"} evidence checkpoints</p>}
+    {track.receipt?.scheduler_identity && <p className="text-xs">LLM Used: {track.receipt.scheduler_identity}</p>}
     <p className="text-xs">Last legacy check: {time(track.legacy_checked_at)}</p>
   </div>;
 }
@@ -254,9 +261,11 @@ export function ExitScans({market}: {market: ExitMarket}) {
             <td className="p-2 space-y-2">
               {row.threat_assessment && <details><summary>Native ChatGPT assessment · {time(row.threat_assessment.recorded_at)}</summary>
                 <p>{row.threat_assessment.analysis}</p>
+                {row.threat_assessment.coverage_gap && <p>{row.threat_assessment.coverage_gap}</p>}
+                {row.threat_assessment.coverage_indices?.map((index, i) => <p key={i}>{index.channel} · {index.complete && index.documents_complete ? "Covered" : "Limited"} · {index.reason} · Checked {time(index.checked_at)} {index.source_url?.startsWith("https://") && <a className="underline" href={index.source_url} target="_blank" rel="noreferrer">Index</a>}</p>)}
                 {row.threat_assessment.severity && <p>{row.threat_assessment.severity} severity · {row.threat_assessment.confidence} confidence</p>}
                 {row.threat_assessment.sources.map((source, index) => <p key={`${source.url}:${index}`}>
-                  {source.fact} · {time(source.published_at)} · Checked {time(source.checked_at)} · <a href={source.url} target="_blank" rel="noreferrer" className="underline">{source.archive_match ? "Archived primary evidence" : "Research source"}</a>
+                  {source.fact} · {time(source.published_at)} · Checked {time(source.checked_at)} · {source.url?.startsWith("https://") && <a href={source.url} target="_blank" rel="noreferrer" className="underline">{source.archive_match ? "Archived primary evidence" : "Unqualified research source"}</a>}{source.rejection && <span> · {source.rejection}</span>}
                 </p>)}
               </details>}
               {row.filings.length > 0 && <details><summary>{row.filings.length} historical notices</summary>{row.filings.map((evidence, j) => <EvidenceDetails key={j} evidence={evidence}/>)}</details>}
@@ -341,3 +350,4 @@ export function ExitNotifications() {
     </section>)}
   </section>;
 }
+

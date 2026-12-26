@@ -226,6 +226,12 @@ def evaluate(roster, publication, *, cutoff, now, archived, evidence=None):
         packet = (evidence or {}).get(row["row_id"], {})
         if packet.get("digest"):
             row.setdefault("coverage_digest", packet["digest"])
+            row["coverage_indices"] = [{key: index.get(key) for key in
+                                        ("channel", "source_url", "checked_at", "window_start", "window_end",
+                                         "complete", "documents_complete", "reason", "response_sha256")}
+                                       for index in packet.get("indices", [])]
+            if packet.get("gap"):
+                row["coverage_gap"] = packet["gap"]
         row.setdefault("quality", "unassessed" if row["recommendation"] == "Unverified" else
                        "complete" if row.get("score") is not None else "provisional")
     quality = coverage_counts(rows)
