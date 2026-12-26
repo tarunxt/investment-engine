@@ -41,6 +41,8 @@ async def latest_output(db, owner, card):
         async for row, sequence in stream:
             item = storage.Document(row)
             result = item.result_json or {}
+            if result.get("analysis_only"):
+                continue
             if any(usable_card_row(card, row, result) for row in result.get("rows", ())):
                 return item, sequence
     finally:
@@ -49,6 +51,10 @@ async def latest_output(db, owner, card):
 
 
 async def latest_basket(db, owner, selected, *, reuse_final=True):
+    latest = await storage.latest_final(db, owner, "india")
+    if latest and (latest.result_json or {}).get("analysis_only"):
+        # Do not silently replace the latest degraded result with old full-run scorecards.
+        return await final_response(db, latest, owner, "india")
     current = await board.read_board(db, owner)
     rollout = threat_stage4("india", owner)
     assigned_weights = {card: current["weights"].get(card, 0) for card in current["enabled"] if card in selected}
@@ -286,6 +292,8 @@ async def recovered_basket_preview(db, pinned, owner, portfolio):
     from .final_recovery import recovered_outputs
 
     result = pinned.result_json or {}
+    if result.get("analysis_only"):
+        return None
     attempt_ids = result.get("attempts") or {}
     revision_id = pinned.data.get("revision_id")
     technical_id = attempt_ids.get("technical")

@@ -1,0 +1,202 @@
+"""Degraded merge safety contract; no live broker calls or paid model dispatch."""
+from types import SimpleNamespace
+
+import pytest
+
+from app.domains.scorecards.degraded_stage2 import admit_identities
+from app.domains.scorecards.degraded_stage2_policy import BLOCKER, classify, fence_rows
+
+
+def source(status, id=5, count=4):
+    return {"status": status, "id": id, "count": count, "error": "timeout" if status == "failed" else None}
+
+
+@pytest.mark.parametrize("market", ["india", "us"])
+def test_all_fail_and_missing_terminal_are_blocked(market):
+    with pytest.raises(ValueError, match="All Stage 2"):
+        classify(["one", "two"], {"one": source("failed"), "two": source("failed", id=6)})
+    with pytest.raises(ValueError, match="terminal same-run"):
+        classify(["one", "two"], {"one": source("failed"), "two": source("running")})
+    with pytest.raises(ValueError, match="exact receipt ID"):
+        classify(["one", "two"], {"one": source("failed"), "two": source("completed", id=None)})
+
+
+@pytest.mark.parametrize("market", ["india", "us"])
+def test_partial_and_full_recovery_are_distinct(market):
+    failed = source("failed", count=12)
+    success = source("completed", id=6, count=0)
+    receipt = classify(["one", "two"], {"one": failed, "two": success})
+    assert receipt["one"]["status"] == "failed" and receipt["one"]["count"] is None
+    assert receipt["two"]["status"] == "completed" and receipt["two"]["count"] == 0
+    assert failed["count"] == 12  # source failure history was not rewritten
+    with pytest.raises(ValueError, match="standard verified merge"):
+        classify(["one", "two"], {"one": source("completed"), "two": success})
+    assert receipt["one"]["status"] == "failed"
+
+
+@pytest.mark.parametrize("market", ["india", "us"])
+def test_three_rule_timeouts_can_use_only_a_successful_same_run_swing(market):
+    swing = {"id": 19, "status": "partial", "count": 20, "job_ids": [1, 5]}
+    result = classify(["one", "two", "three"], {name: source("failed", id=6+i)
+                      for i, name in enumerate(["one", "two", "three"])}, swing)
+    assert result["swing"] == swing
+    assert all(result[name]["count"] is None for name in ["one", "two", "three"])
+    assert len([row for row in result.values() if row["status"] == "failed"]) == 3
+
+
+def stock(market, name, identity, *, held=False):
+    venue = "NSE" if market == "india" else "NASDAQ"
+    return {"listing": f"{venue}:{name}", "exchange": venue, "symbol": name,
+            "origin": "holding" if held else "contender", "units": 1 if held else 0,
+            "settled": 1 if held else 0, "isin" if market == "india" else "identity": identity,
+            "sources": [] if held else [25]}
+
+
+@pytest.mark.parametrize("market", ["india", "us"])
+def test_exact_identity_and_duplicate_exclusion_preserve_same_run_evidence(market):
+    ids = ("IN0000000001", "IN0000000002") if market == "india" else (
+        'us:["one","XNAS","common"]', 'us:["two","XNAS","common"]')
+    held, good, duplicate, no_id = (
+        stock(market, "HELD", ids[0], held=True),
+        stock(market, "GOOD", ids[1]), stock(market, "DUP", ids[0]), stock(market, "BAD", None),
+    )
+    manifest = {"market": market, "stocks": [held, no_id, good, duplicate], "unresolved": [],
+                "evidence": [{"listing": no_id["listing"], "job_id": 25},
+                             {"listing": good["listing"], "job_id": 25}]}
+    counts = admit_identities(manifest, 1)
+    assert counts["holdings"] == 1 and counts["contenders"] == 1
+    assert counts["exclusions"] == 2
+    assert [row["listing"] for row in manifest["stocks"]] == sorted([held["listing"], good["listing"]])
+    assert manifest["excluded_swing_evidence"] == [{"listing": no_id["listing"], "job_id": 25}]
+    assert manifest["evidence"] == [{"listing": good["listing"], "job_id": 25}]
+
+
+@pytest.mark.parametrize("market", ["india", "us"])
+def test_unresolved_same_run_holdings_block_partial_publication(market):
+    held = stock(market, "HELD", None, held=True)
+    with pytest.raises(ValueError, match="identity"):
+        admit_identities({"market": market, "stocks": [held], "unresolved": []}, 1)
+    with pytest.raises(ValueError, match="did not reconcile"):
+        admit_identities({"market": market, "stocks": [], "unresolved": []}, 1)
+
+
+@pytest.mark.parametrize("market", ["india", "us"])
+def test_analysis_rows_cannot_retain_executable_quantity_or_active_plan(market):
+    rows = [{"listing": "X:Y", "action": "Buy New", "suggested_units": 10, "trade_eligible": True,
+             "sizing_plan": {"gross_amount": 500}, "final": 90, "status": "Complete"},
+            {"listing": "X:Z", "action": "Sell All", "suggested_units": 8, "trade_eligible": True,
+             "sizing_plan": {}, "final": 10, "status": "Complete"}]
+    assert fence_rows(rows) is rows
+    assert all(row["action"] is None and row["suggested_units"] is None and not row["trade_eligible"]
+               and row["sizing_reason"] == BLOCKER and row["status"] == "Provisional"
+               and "sizing_plan" not in row for row in rows)
+    assert [row["final"] for row in rows] == [90, 10]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
+async def test_stale_partial_final_cannot_pass_order_guard(monkeypatch, portfolio):
+    from app.domains.portfolio_trades import anti_churning_service as service
+
+    async def lookup(*args, **kwargs):
+        return SimpleNamespace(result_json={"analysis_only": True, "revision_id": 1, "rows": []})
+
+    monkeypatch.setattr(service.storage, "lookup", lookup)
+    with pytest.raises(ValueError, match="ANALYSIS-ONLY"):
+        await service.guard_saved_final(None, 7, portfolio, 11, [("X:Y", "BUY", 1, 100)])
+
+
+# Real SQLite persistence and owned snapshot selection, with only the captured
+# source response stubbed. The fixture prohibits any outbound network.
+from test_auto_rebalance_audit_durability import anyio_backend, audit_db
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
+async def test_partial_revision_persists_own_source_and_never_promotes_failed_workflow(audit_db, monkeypatch, portfolio):
+    from datetime import datetime, timedelta, timezone
+    import json
+    from unittest.mock import AsyncMock
+    from app.domains.auth.models import ActivityLog
+    from app.domains.runs.models import AutoRebalanceWorkflow, AutoRebalanceWorkflowStage
+    from app.domains.scorecards import board, csv_imports, csv_scorecard, degraded_stage2, storage, universe
+    from app.domains.scorecards.screener_library import CSV_SCREENER, UPSTOX_SCREENER
+    from app.domains.scorecards.screener_parameters import measures, units_for
+    from app.domains.scorecards.screener_runs import FINISHED
+    from app.domains.scorecards.us_rule_screeners import RESOURCE
+    from app.domains.scorecards.workflow_screeners import BATCH
+    from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
+    from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
+
+    india = portfolio == "india"
+    market = "india" if india else "us"
+    now = datetime.now(timezone.utc)
+    sync_at = now - timedelta(minutes=4)
+    capture_at = now - timedelta(minutes=2)
+    model = ZerodhaPortfolioSnapshot if india else IndMoneyUsPortfolioSnapshot
+    async with audit_db.engine.begin() as conn:
+        await conn.run_sync(model.__table__.create)
+    identity = {"instrument": "NASDAQ:HELD", "symbol": "HELD", "listing_mic": "XNAS",
+                "security_id": "SEC:1:HELD", "share_class": "common"}
+    new_identity = {**identity, "instrument": "NASDAQ:NEW", "symbol": "NEW", "security_id": "SEC:2:NEW"}
+    monkeypatch.setattr(universe, "read_verified_listings", lambda _: {"listings": [identity]})
+    # No external identity recovery or active broker sync may be reached.
+    monkeypatch.setattr(universe, "add_us_input_directory", AsyncMock(side_effect=AssertionError("network identity lookup")))
+    monkeypatch.setattr(board, "read_board", AsyncMock(return_value={"version": 1, "enabled": [csv_scorecard.CARD]}))
+    venue = "NSE" if india else "NASDAQ"
+    columns = [{"name": header} for _, header, _ in measures(market)]
+    units = [sorted(units_for(measure, market))[0] for _, _, measure in measures(market)]
+    values = [55 if key == "rsi" else 100 for key, _, _ in measures(market)]
+    imported = {"reported_listing": f"{venue}:NEW", "as_of": capture_at.isoformat(),
+                "line": 2, "values": values, "units": units}
+    csv = {"source": "Synthetic verified same-run capture", "columns": columns,
+           "uploaded_at": capture_at.isoformat(), "data_as_of": capture_at.isoformat()}
+    candidate = {"exchange": venue, "symbol": "NEW", "name": "New equity", "csv": imported,
+                 **({"isin": "IN0000000002"} if india else {"identity": new_identity})}
+    async with audit_db.sessions() as db:
+        parent = AutoRebalanceWorkflow(user_id=7, portfolio=portfolio, sequence=99,
+                                      label="Partial #99", status="failed", completed_at=now)
+        holdings = ([{"exchange": "NSE", "tradingsymbol": "HELD", "isin": "IN0000000001", "quantity": 1,
+                      "t1_quantity": 0, "last_price": 100, "average_price": 90}] if india else
+                    [{"symbol": "NASDAQ:HELD", "quantity": 1, "market_price": 100,
+                      "current_value": 100, "average_price": 90}])
+        snapshot = model(user_id=7, snapshot_date=sync_at.date(), captured_at=sync_at, holdings_count=1,
+                         holdings=holdings, **({} if india else {"raw_text": "Test snapshot"}))
+        db.add_all([parent, snapshot])
+        await db.flush()
+        db.add(AutoRebalanceWorkflowStage(workflow_id=parent.id, stage="sync", status="completed",
+               summary_json={"final_inputs": {"snapshot_at": sync_at.isoformat(), "snapshot_id": snapshot.id}}))
+        if india:
+            capture_id = 41
+            monkeypatch.setattr(csv_imports, "output", AsyncMock(return_value={"rows": [candidate],
+                "jobs": [], "csv": csv, "unmatched": []}))
+            batch = {"screen_ids": [CSV_SCREENER, UPSTOX_SCREENER],
+                     "csv_import": {"id": capture_id, "started_at": (sync_at+timedelta(seconds=1)).isoformat(),
+                                     "valid": 1, "unmatched": 0, "data_as_of": capture_at.isoformat()}}
+            failed = ActivityLog(user_id=7, resource_id=parent.id, resource_type=UPSTOX_SCREENER,
+                                action=FINISHED, details=json.dumps({"status": "failed", "error": "timeout"}))
+        else:
+            batch = {"screen_ids": ["trend-pullback", "tight-base"], "us_og_rule_capture": True}
+            failed = ActivityLog(user_id=7, resource_id=parent.id, resource_type=RESOURCE, action=FINISHED,
+                details=json.dumps({"status": "partial", "directory_provenance": {"status": "live", "observed_at": capture_at.isoformat(), "sha256": "a"*64}, "us_rule_queries": {"trend-pullback": "q", "tight-base": "q"},
+                    "report": {"scans": {"trend-pullback": {"status": "completed", "total": 1, "rows": [candidate], "csv": csv},
+                                          "tight-base": {"status": "failed", "error": "timeout"}}}}))
+        db.add_all([ActivityLog(user_id=7, resource_id=parent.id, action=BATCH, details=json.dumps(batch)), failed])
+        await db.commit()
+        source_hash = failed.details
+        first = await degraded_stage2.recover(db, SimpleNamespace(id=7), parent)
+        second = await degraded_stage2.recover(db, SimpleNamespace(id=7), parent)
+        assert first == second
+        assert parent.status == "failed" and failed.details == source_hash
+        revision = await storage.lookup(db, 7, portfolio, "revision", first["revision_id"])
+        final = await storage.lookup(db, 7, portfolio, "final", first["final_id"])
+        assert revision.manifest["snapshot_id"] == snapshot.id and revision.manifest["sequence"] == 99
+        assert revision.manifest["analysis_only"] and final.row.status == "partial"
+        assert revision.manifest["stage2_coverage"]["failed"] == 1
+        assert revision.manifest["stage2_coverage"]["admitted"] == 2
+        assert len(final.result_json["rows"]) == 2
+        assert final.result_json["analysis_only"]
+        assert any(row["final"] is not None for row in final.result_json["rows"])
+        assert all(row["suggested_units"] is None and not row["trade_eligible"]
+                   and row["status"] != "Complete" for row in final.result_json["rows"])
+        assert await storage.lookup(db, 8, portfolio, "revision", first["revision_id"]) is None

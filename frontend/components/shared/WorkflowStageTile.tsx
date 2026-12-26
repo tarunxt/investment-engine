@@ -77,6 +77,7 @@ export type StageInfo = StageCost & {
     { status: "accepted"; revision: number; listingBreakdown?: ParameterReadiness["listing_breakdown"] }
   );
   sourceListingCount?: number;
+  stage2Partial?: import("@/lib/independentScorecards").Stage2PartialCoverage;
   finalInputs?: Record<string, unknown>;
   published?: import("@/lib/independentScorecards").AvailableOutput;
   evidenceCoverage?: string;

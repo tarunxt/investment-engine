@@ -250,6 +250,10 @@ def calculate_final(manifest, attempts, config, *, pairwise_replay=None):
                        status="Provisional" if row["final"] is not None else "Unassessed")
             if row.get("sizing_plan"):
                 row["sizing_plan"].update(reason=BLOCKER, gross_amount=None, fee_buffer=None)
+    if manifest.get("analysis_only"):
+        from .degraded_stage2_policy import fence_rows
+
+        fence_rows(rows)
     ranks={}
     for row in rows:
         status=row["status"]

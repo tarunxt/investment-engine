@@ -181,6 +181,8 @@ async def request_run(portfolio: Portfolio, revision_id: Sequence, response: Res
     revision = await storage.lookup(db, user.id, portfolio, "revision", revision_id)
     if revision is None:
         raise HTTPException(404, "This Stage 2 revision is unavailable.")
+    if revision.manifest.get("analysis_only"):
+        raise HTTPException(409, "Partial Stage 2 is analysis-only; no new parameter request.")
     sequence = revision.manifest["sequence"]
     parent = await workflow(db, user.id, portfolio, sequence)
     base = await base_revision(db, user.id, portfolio, sequence)
@@ -284,6 +286,8 @@ async def publish_run(portfolio: Portfolio, sequence: Sequence, body: Capture, r
     filename, raw = decode_upload(body)
     parent = await workflow(db, user.id, portfolio, sequence)
     base = await base_revision(db, user.id, portfolio, sequence)
+    if base.manifest.get("analysis_only"):
+        raise HTTPException(409, "Partial Stage 2 is analysis-only; no parameter publication.")
     if body.base_revision_id != base.id:
         raise HTTPException(409, "The merged Stage 2 inputs changed. Reload this run before publishing.")
     request = await find_request(db, base)

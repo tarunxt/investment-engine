@@ -136,7 +136,7 @@ export function WorkflowStageLedgerViews({ market, view, onChange, portfolioOnly
 const control = "inline-flex min-h-9 items-center rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2";
 
 /** Presentation adapter: the workflow continues to own every value and callback. */
-export function WorkflowStageLedger({ workflowSequence, children, enabled, view = "ledger", historyHref, onStockFlowClick, onManageSource, onManageCard, onOpenStage, market, active = false, basketReady = false, board = false, scorecardBoard, renderScorecards, swingAssigned, swingRemoval, scorecardRemoval }: {
+export function WorkflowStageLedger({ workflowSequence, children, enabled, view = "ledger", historyHref, onStockFlowClick, onManageSource, onManageCard, onOpenStage, market, active = false, basketReady = false, board = false, scorecardBoard, renderScorecards, swingAssigned, swingRemoval, scorecardRemoval, recoverPartial }: {
   workflowSequence?: number | null;
   children: ReactElement<Stage>[];
   enabled: boolean;
@@ -146,6 +146,7 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
   swingAssigned?: boolean;
   swingRemoval?: TileRemoval;
   scorecardRemoval?: (id: CardKey) => TileRemoval;
+  recoverPartial?: () => Promise<void>;
   renderScorecards?: (tiles: ReactNode) => ReactNode;
   active?: boolean;
   view?: WorkflowLedgerView;
@@ -157,6 +158,8 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
   onManageCard?: (card: CardKey) => void;
 }) {
   const [selectedStage, setSelectedStage] = useState("sync");
+  const [partialRecovering, setPartialRecovering] = useState(false);
+  const [partialError, setPartialError] = useState<string|null>(null);
   const [durationStage, setDurationStage] = useState<Stage | null>(null);
   const [expandedTiles, setExpandedTiles] = useState<Record<string, boolean>>({});
   const detailId = useId();
@@ -213,10 +216,11 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
     const parameterStage = children.find(child => child.props.stage === "swing")?.props;
     const mergeInfo = active && workflowSequence != null && parameterStage?.info.workflowSequence === workflowSequence
       ? parameterStage.info : swing?.info;
+    const partial = mergeInfo?.stage2Partial;
     const merged = mergeInfo?.sourceRevision != null;
     const mergeBlocked = !active && !merged && mergeInfo && workflowSequence != null &&
       mergeInfo.workflowSequence === workflowSequence && getStageOutcome(mergeInfo) === "failed";
-    const mergeState = merged ? "completed" : mergeBlocked ? "failed" : "idle";
+    const mergeState = partial ? "idle" : merged ? "completed" : mergeBlocked ? "failed" : "idle";
     const parametersLink = market
       ? { href: screenerParametersHref(market === "zerodha" ? "india" : "us", workflowSequence) } : undefined;
     const lanes = [
@@ -302,11 +306,14 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
               active={active || swing.info.state === "running"}
               waitingState={stages.some(stage => stage.stage === "sync" && stage.info.state === "running")
                 ? swing.info.state === "queued" ? "queued" : "idle" : undefined}/>}
-            <div className={`mt-4 rounded-lg border-t-2 p-3 text-sm ${mergeState === "idle" ? "border-indigo-300 bg-indigo-50" : getStageClasses(mergeState)}`}>
-              <p className={`mb-1 text-xs font-semibold ${merged ? "text-emerald-800" : mergeBlocked ? "text-red-800" : "text-indigo-700"}`}>Stage 2 output</p>
-              {tileHeader("merge", "Merge contenders", [...(onManageSource ? [{label:"Manage Stage 2 inputs",onSelect:onManageSource}] : []), ...(parametersLink ? [{label:"Get Technical and Fundamental parameters", ...parametersLink}] : []), { label: "Stock Flow", onSelect: onStockFlowClick }, { label: "History", href: historyHref }], { state: mergeState }, onManageSource ? { onSelect: onManageSource } : undefined)}
+            <div className={`mt-4 rounded-lg border-t-2 p-3 text-sm ${partial ? "border-amber-400 bg-amber-50 dark:bg-amber-950/40" : mergeState === "idle" ? "border-indigo-300 bg-indigo-50" : getStageClasses(mergeState)}`}>
+              <p className={`mb-1 text-xs font-semibold ${partial ? "text-amber-800 dark:text-amber-200" : merged ? "text-emerald-800" : mergeBlocked ? "text-red-800" : "text-indigo-700"}`}>Stage 2 output</p>
+              {tileHeader("merge", partial ? "Merge contenders · PARTIAL / ANALYSIS-ONLY" : "Merge contenders", [...(onManageSource ? [{label:"Manage Stage 2 inputs",onSelect:onManageSource}] : []), ...(parametersLink ? [{label:"Get Technical and Fundamental parameters", ...parametersLink}] : []), { label: "Stock Flow", onSelect: onStockFlowClick }, { label: "History", href: historyHref }], { state: mergeState }, onManageSource ? { onSelect: onManageSource } : undefined)}
               <div id={`${detailId}-merge`}>
-                <p>{mergeBlocked ? "Merge blocked by Swing Scan" : mergeSummary(mergeInfo, true, Boolean(expandedTiles.merge))}</p>
+                <p>{partial ? `${partial.admitted} verified listings · ${partial.successful}/${partial.selected} sources usable · ${partial.failed} failed · 0 executable orders` : mergeBlocked ? "Merge blocked by Swing Scan" : mergeSummary(mergeInfo, true, Boolean(expandedTiles.merge))}</p>
+                {partial && <details className="mt-2 text-xs"><summary>Same-run source coverage and exclusions ({partial.exclusions})</summary><ul>{Object.entries(partial.sources).map(([key, source]) => <li key={key}>{key}: {source.status} · {source.count == null ? "not available" : source.count} rows{source.error ? " · " + source.error : ""}</li>)}</ul></details>}
+                {!partial && recoverPartial && <button type="button" disabled={partialRecovering} className={control+" mt-2"} onClick={async () => {setPartialRecovering(true);setPartialError(null);try {await recoverPartial();} catch (error) {setPartialError(error instanceof Error ? error.message : "Partial recovery unavailable");} finally {setPartialRecovering(false);}}}>{partialRecovering ? "Checking saved sources…" : "Recover saved sources (analysis only)"}</button>}
+                {partialError && <p role="alert" className="mt-2 text-xs text-red-700">{partialError}</p>}
                 {expandedTiles.merge && <p className="text-xs">Swing listings · {mergeInfo.recommendedStocks ?? "Not available"}</p>}
               </div>
             </div>

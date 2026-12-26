@@ -89,6 +89,7 @@ jobs:
           backend/tests/test_us_bottom_evidence_coverage.py
           backend/tests/test_us_equity_archive_readiness.py
           backend/tests/test_stage2_screener_library.py
+          backend/tests/test_degraded_stage2.py
           backend/tests/test_us_og_rule_capture.py
           backend/tests/test_us_rule_directory.py
           backend/tests/test_us_alternate_cap_admission.py
