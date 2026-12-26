@@ -792,6 +792,70 @@ test("a terminal US Technical recovery still polls for the newly saved evidence"
   assert.equal(tick,undefined);
 });
 
+
+test("authoritative workflow status is ready per market before slow evidence and rejects stale or unavailable reads", async () => {
+  const callbacks=extract("  const savedStageReadGeneration =", "  useEffect(() => {\n    const refreshSavedEvidence");
+  for (const firstMarket of ["india", "indmoney_us"]) {
+    const otherMarket=firstMarket==="india"?"indmoney_us":"india";
+    let resolveFirst, rejectOther, resolveOverview;
+    const first=new Promise(resolve=>{resolveFirst=resolve;});
+    const other=new Promise((_resolve,reject)=>{rejectOther=reject;});
+    const overview=new Promise(resolve=>{resolveOverview=resolve;});
+    const ready={india:false,indmoney_us:true};
+    ready[firstMarket]=false;
+    ready[otherMarket]=true;
+    const previous={sequence:3,status:"running",stages:[]};
+    const latest={india:previous,indmoney_us:previous};
+    let error=null;
+    const refs=[];
+    const bindings={
+      useCallback:fn=>fn,useRef:current=>{const ref={current};refs.push(ref);return ref;},
+      runtimeOwner:{id:7},isCurrentWorkflowOwner:owner=>owner.id===7,
+      apiService:{
+        getAutoRebalanceHistory:market=>market===firstMarket?first:other,
+        zerodhaPortfolioOverview:()=>overview,indmoneyUsPortfolioOverview:()=>overview,
+        zerodhaThreatsLatest:async()=>null,indmoneyUsThreatsLatest:async()=>null,
+      },
+      fetchDashboardRecentFullRuns:async()=>[],
+      setWorkflowHistoryError:value=>{error=value;},
+      normalizeError:err=>err.message,
+      setLatestIndiaWorkflow:value=>{latest.india=value;},
+      setLatestUsWorkflow:value=>{latest.indmoney_us=value;},
+      setIndiaHistoryReady:value=>{ready.india=value;},
+      setUsHistoryReady:value=>{ready.indmoney_us=value;},
+      scorecardApi:()=>({technicalCoverage:async()=>({cards:{},revision_id:null})}),
+      usdInrRate:1,runningPortfolios:{},
+    };
+    const load=new Function(...Object.keys(bindings),compile(callbacks+"\nreturn loadLatestIdleStageInfo;"))(...Object.values(bindings));
+    const loading=load();
+    const verified={sequence:9,status:"running",stages:[]};
+    resolveFirst({items:[verified]});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(ready[firstMarket],true,"ready before opposite market or overview");
+    assert.equal(latest[firstMarket],verified,"active status is installed before readiness");
+    assert.equal(latest[otherMarket],previous);
+    rejectOther(new Error("Status read failed"));
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(ready[otherMarket],false);
+    assert.equal(latest[otherMarket],previous,"retain active controls on failure");
+    assert.match(error,/Status read failed/);
+    // Invalidate the aggregate hydration as a Run click would.
+    refs[0].current++;
+    resolveOverview(null);
+    await loading;
+    // A new request invalidated before its already-resolved history callbacks
+    // run must not re-enable the failed market or overwrite the saved status.
+    ready[firstMarket]=false;
+    latest[firstMarket]=previous;
+    const stale=load();
+    refs[0].current++;
+    await stale;
+    assert.equal(ready[firstMarket],false);
+    assert.equal(latest[firstMarket],previous);
+    assert.equal(ready[otherMarket],false);
+  }
+});
+
 test("the dashboard reads both markets' exact saved Technical coverage independently of other cards", async () => {
   const callbacks=extract("  const savedStageReadGeneration =", "  useEffect(() => {\n    const refreshSavedEvidence");
   const historyReads=[], coverageReads=[], technicalReads=[];
