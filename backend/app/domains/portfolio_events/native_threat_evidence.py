@@ -263,6 +263,23 @@ def evaluate(roster, publication, *, cutoff, now, archived, evidence=None, resea
             for row in roster]
     for row in rows:
         packet = (evidence or {}).get(row["row_id"], {})
+        submission = submissions.get(row["row_id"])
+        # Preserve native declarations separately from qualified coverage. This
+        # makes a conservative Unverified result distinguishable from missing
+        # digest, omitted channels and missing exact official citations.
+        if submission:
+            research_row = (research or {}).get(row["row_id"], {})
+            official_urls = {item["source_url"] for index in packet.get("indices", [])
+                             for item in index.get("records", [])}
+            matched_urls = {item["url"] for item in row.get("sources", []) if item.get("archive_match")}
+            row["qualification_diagnostics"] = {
+                "submitted_recommendation": submission.recommendation,
+                "declared_reviewed_channels": submission.reviewed_channels,
+                "coverage_digest_matches": bool(packet.get("digest") and submission.coverage_digest == packet["digest"]),
+                "research_digest_matches": bool(research_row.get("digest") and submission.research_digest == research_row["digest"]),
+                "official_documents": len(official_urls),
+                "official_documents_cited_and_matched": len(official_urls & matched_urls),
+            }
         if packet.get("digest"):
             row.setdefault("coverage_digest", packet["digest"])
             row["coverage_indices"] = [{key: index.get(key) for key in

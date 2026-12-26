@@ -801,3 +801,54 @@ configure_mappers()
         cwd=backend, env=dict(os.environ), capture_output=True, text=True, timeout=45,
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("market", ["india", "us"])
+@pytest.mark.parametrize("count", [0, 4, 9, 11, 12, 13])
+async def test_native_official_documents_use_bounded_citation_capacity(market, count):
+    from app.domains.portfolio_events.native_threat_collection import read_index_documents
+    records = [{"source_url": f"https://example.invalid/{market}/{i}"} for i in range(count)]
+    receipt = {"records": records}
+    async def document(row):
+        row["document_sha256"] = "a" * 64
+    await read_index_documents(receipt, document)
+    assert sum(bool(r.get("document_sha256")) for r in records) == min(12, count)
+    assert receipt["documents_complete"] == (count <= 12)
+    assert all(r.get("document_error") for r in records[12:])
+
+
+@pytest.mark.anyio
+async def test_native_official_document_failure_never_completes_index():
+    from app.domains.portfolio_events.native_threat_collection import read_index_documents
+    receipt = {"records": [{"source_url": "https://example.invalid/filing"}]}
+    async def document(row):
+        row["document_error"] = "HTTP 403"
+    await read_index_documents(receipt, document)
+    assert receipt["documents_complete"] is False
+    assert receipt["records"][0]["document_error"] == "HTTP 403"
+
+
+@pytest.mark.parametrize("market, listing, identity", [
+    ("india", "NSE:ABC", ISIN),
+    ("us", "NASDAQ:ABC", US_IDENTITY),
+])
+def test_native_rejected_review_preserves_diagnostics_without_promoting_score(market, listing, identity):
+    from app.domains.portfolio_events.native_threat_evidence import evaluate
+    row = {"row_id": "1", "listing": listing, "identity": identity, "held": True}
+    data = submitted({"rows": [row]}, recommendation="Unverified")
+    data.update(coverage_digest="a" * 64, reviewed_channels=["issuer_ir"])
+    report = SimpleNamespace(rows=[Assessment.model_validate(data)], market=market, failure=None)
+    packet = {"digest": "a" * 64, "indices": []}
+    status, result = evaluate([row], report, cutoff=NOW, now=NOW, archived={}, evidence={"1": packet})
+    saved = result["rows"][0]
+    assert status == "unverified" and saved["quality"] == "unassessed" and saved["score"] is None
+    assert saved["qualification_diagnostics"] == {
+        "submitted_recommendation": "Unverified",
+        "declared_reviewed_channels": ["issuer_ir"],
+        "coverage_digest_matches": True,
+        "research_digest_matches": False,
+        "official_documents": 0,
+        "official_documents_cited_and_matched": 0,
+    }
+    assert "alert" not in saved and "reviewed_channels" not in saved
