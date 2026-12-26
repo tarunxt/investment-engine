@@ -238,3 +238,27 @@ Production read-only ISIN cohort receipt `a5a88e53-ba28-4105-be26-6f6820982d8c` 
 - TCC INE887D01016 -> INE887D01024, 4 Sep, 5x (NSE Clearing CMPT76138 and NSE CML76157).
 - TDPOWERSYS INE419M01027 -> INE419M01035, 24 Aug, 2x (NSE CML74065 and CML75855).
 Use the existing verified same-venue split transition path to select historical ISIN by session prior to recovery. Existing exact action ledger, contiguous 127-session and normalization/volume gates remain mandatory. Only KAPSTON has full verified chart history in read-only replay; the other seven have a proven root cause and one verified archive-session match, not complete coverage. BSE JOJO official MSE circular MSE/LIST/20236/2026 confirms Dec 11 5:1 split (old INE312M01024, new INE312M01032); additional earlier transition and action chain requires verification and multi-step handling before recovering BSE bars. Do not assume JOJO is newly listed. MILLWORKS listing notice BSE 20260720-7 identifies new issue but says exact listing date will be communicated separately; verify effective date before classifying as history-ineligible.
+
+
+### 26 December — real retained archive and verified new-listing replay
+The original three pinned revisions remain immutable (#6518/#6521/#6524). Exact
+read-only SSM 418cf338-24af-442f-98cd-9c57c258520e re-read the 25 original
+occurrences. Actual 127-session recovery: KAPSTON previously; seven further
+split-affected NSE listings verified in SSM ce965030-a4ba-486e-a419-59fdb773899d.
+87 retained files contributed 299 bars; five first-host ReadTimeouts (21–25
+September) were independently resolved via the alternative official NSE host,
+HTTP 200, matching both BANSALWIRE/GNRL historical ISINs. All eight have 127/127
+contiguous and normalized sessions, KRISHANA Trend and POCL Tight Base Fits;
+other matched original gates rejected. No published corrected revision yet.
+MILLWORKS exact BSE ISIN INE1SRC01010 had 109/127 since genuine listing 21 July
+2026, confirmed by issuer 13 November financial filing and BSE listing notice
+20260720-24. Exclude as history-ineligible, never shorten the 127 gate; retain
+listing date and exact sources in event receipts. The remaining raw cohort's
+cache-only SSM 3735eb44-16b2-4773-a8d0-bcb72427e83a found seven new exact
+GFLLIMITED bars (125/127, remaining 30 Oct and 2 Nov), AGARWALTUF 126/127
+(24 Dec absent, 2024 listing date), ALTIUSINVIT 100, INOVSYNTH 74, INTEGFD 76,
+JOJO 10, MAHALIFE 123. Four separate corporate-action price-basis cases remain.
+Eight full charts verified, one genuine short history, 11 other gaps pending
+before safe corrected publication. Neither new release nor full all-stage log
+acceptance is claimed. No paid API, order, containment change or historical
+rewrite. Exact PR evidence: issue comments 8099282399, 8099407944.

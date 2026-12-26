@@ -52,7 +52,7 @@ _CODES = frozenset("""status previous_status reason error_type error_code phase 
 requested_provider actual_provider requested_model actual_model provider venue cache session market_as_of
 started_at finished_at checked_at capture_at received_at retry_at next_retry_at requested_at uploaded_at
 chart_checked_at csv_as_of session_start session_end snapshot_at snapshot_date market strategy policy_mode
-listing reported_listing isin previous_isin identity provider_issue action sizing_reason allocation_state currency price_as_of cash_as_of basis feed series action_kind attempt_id parent_attempt_id retry_of_attempt_id duplicate_of_attempt_id trace_id task_id
+listing reported_listing isin previous_isin identity listing_date provider_issue action sizing_reason allocation_state currency price_as_of cash_as_of basis feed series action_kind attempt_id parent_attempt_id retry_of_attempt_id duplicate_of_attempt_id trace_id task_id
 first_trade parent_id threat_request_id trigger result_digest file function transaction_status instrumentation_scope finish_reason prompt_hash schema_hash evidence_hash
 content_sha256 manifest_sha256 formula_version tariff_version operation previous_stage""".split())
 _BOOLEANS = frozenset("""directory_failed iex_volume has_diagnostic provisional retry
@@ -63,7 +63,8 @@ backfilled_sessions missing_fields restored_fields selected scans pending_cards 
 screener_run_ids warnings reason_codes reported_listings fields""".split())
 _NESTED = frozenset("""archive_check session_file_receipts attempts listings unverified_listings
 listing_coverage history_wait batch gaps coverage actions effective_weights source_runs provider_stats
-recovery_batch stack_frames session_file_failures normalization_faults action_receipts action_sources""".split())
+recovery_batch stack_frames session_file_failures normalization_faults action_receipts action_sources
+listing_date_receipts listing_sources""".split())
 # Dynamic keys only for code-keyed numeric summary maps, not arbitrary data.
 _COUNTERS = frozenset({"gaps", "coverage", "actions", "effective_weights", "source_runs", "provider_stats", "attempts", "session_file_failures", "normalization_faults"})
 _CODE = re.compile(r"[A-Za-z0-9_.:/+ &()\-]{1,160}\Z")
@@ -94,6 +95,12 @@ def _url(value):
                  or parts.path == "/content/equities/EQUITY_L.csv")
             and not _SECRET.search(parts.path)):
         return f"https://{parts.hostname}{parts.path}"[:300]
+    if (parts.scheme == "https" and not parts.username and not parts.password
+            and (parts.hostname, parts.path) in {
+                ("millworksindia.com", "/wp-content/uploads/2026/11/Financial-Result_30.09.2026.pdf"),
+                ("www.bseindia.com", "/downloads/UploadDocs/Notices/20260720-24/20260720-24.pdf"),
+            }):
+        return f"https://{parts.hostname}{parts.path}"
     if (parts.scheme == "https" and parts.netloc == "nsearchives.nseindia.com"
             and (re.fullmatch(r"/content/circulars/(?:CML|CMPT)\d{4,6}\.pdf", parts.path)
                 or parts.path in {

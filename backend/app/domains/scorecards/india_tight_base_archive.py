@@ -352,10 +352,14 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
         ) as client:
             bar_identities = {key: isin for exact in needed_bars.values() for key, isin in exact.items()}
             dates = await nse_listing_dates(client, cache, bar_identities)
+            verified_starts = india_tight_base_identity.verified_listing_starts(bar_identities)
+            dates.update({key: row["listing_date"] for key, row in verified_starts.items()})
             too_new = {key for key, day in dates.items()
                        if windows[key][0] < day <= min(windows[key][1], first_seen.get(key, day))}
             if too_new:
                 report["history_ineligible"] = sorted(too_new)
+                if receipts := [verified_starts[key] for key in sorted(too_new) if key in verified_starts]:
+                    report["listing_date_receipts"] = receipts
                 for key in too_new:
                     missing_actions.pop(key, None)
                 for item in list(needed_bars):

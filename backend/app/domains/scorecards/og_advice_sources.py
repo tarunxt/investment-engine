@@ -267,6 +267,9 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
                 archive_check = await repair_india_tight_base_archive(db, batch, schedules, master, known_at)
                 for key in archive_check.pop("history_ineligible", ()):
                     state.decisions[key] = {"too_new": True}
+                for receipt in archive_check.get("listing_date_receipts", ()):
+                    gap_details.setdefault(receipt["listing"], {}).update(
+                        listing_date=receipt["listing_date"], listing_sources=receipt["listing_sources"])
                 observed = datetime.now(timezone.utc)
                 if archive_check.get("actions") == "NSE ledger received":
                     # The official response covers the market. Share it with the other pending listings now.
@@ -320,7 +323,8 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
                 "listing": listing, "status": status, "reason_codes": decision.get("reasons", []),
                 **{key: detail[key] for key in ("identity", "required_sessions", "contiguous_sessions",
                                                "normalized_sessions", "session_start", "session_end",
-                                               "action_receipts", "action_sources") if key in detail},
+                                               "action_receipts", "action_sources", "listing_date",
+                                               "listing_sources") if key in detail},
             })
     if private_report or (unresolved and archive_check):
         coverage["archive_check"] = {**archive_check, **private_report}

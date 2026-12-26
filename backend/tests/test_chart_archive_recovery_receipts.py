@@ -134,3 +134,22 @@ def test_verified_transition_requests_pre_split_isin_and_qualifies_no_missing_ba
         list(schedule), a["actions"], "2026-12-24T15:30:00+05:30")
     assert not faults and set(prices) == {"2026-06-24"}
     assert prices["2026-06-24"][3:] == (100 / ratio, 20 * ratio)
+
+
+def test_verified_new_bse_listing_is_exact_and_does_not_qualify_short_history():
+    from app.domains.scorecards.india_tight_base_identity import verified_listing_starts
+    from app.domains.scorecards.india_chart_recovery import ChartRecovery
+    from app.domains.runs.log_safety import safe_details
+
+    key, isin = "BSE:MILLWORKS", "INE1SRC01010"
+    receipt = verified_listing_starts({key: isin})[key]
+    assert receipt["listing_date"] == "2026-07-21"
+    assert len(receipt["listing_sources"]) == 2
+    assert verified_listing_starts({key: "INE1SRC01011", "NSE:MILLWORKS": isin}) == {}
+    recovery = ChartRecovery(decisions={key: {"too_new": True}})
+    charts, coverage, unresolved = recovery.coverage({key: isin}, 0, "trend-pullback")
+    assert not charts and not unresolved
+    assert coverage["qualified"] == 0 and coverage["history_ineligible"] == 1
+    result = safe_details({"listing_date_receipts": [receipt]})
+    assert result["listing_date_receipts"] == [receipt]
+    assert "token=" not in str(safe_details({"url": receipt["listing_sources"][0]["url"] + "?token=secret"}))

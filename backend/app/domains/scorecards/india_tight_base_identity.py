@@ -86,6 +86,24 @@ SPLITS = {
 }
 
 
+# Issuer's 13 November financial filing confirms the BSE SME listing date;
+# BSE listing notice 20260720-24 identifies the same scrip/ISIN. This is
+# admission evidence, not a candle or permission to shorten the gate.
+_VERIFIED_LISTING_STARTS = {
+    "BSE:MILLWORKS": ("INE1SRC01010", "2026-07-21", (
+        "https://millworksindia.com/wp-content/uploads/2026/11/Financial-Result_30.09.2026.pdf",
+        "https://www.bseindia.com/downloads/UploadDocs/Notices/20260720-24/20260720-24.pdf",
+    )),
+}
+
+
+def verified_listing_starts(identities):
+    return {key: {"listing": key, "isin": isin, "listing_date": start,
+                  "listing_sources": [{"url": url} for url in sources]}
+            for key, (isin, start, sources) in _VERIFIED_LISTING_STARTS.items()
+            if identities.get(key) == isin}
+
+
 def split_transitions(identities, schedule):
     if not schedule:
         return {}
