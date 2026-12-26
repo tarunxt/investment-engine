@@ -340,6 +340,7 @@ def receipt(request, now):
             "result_digest": request.result_digest, "external_model_spend_paise": 0,
             "universe_quality": coverage_counts(result["rows"]) if request.published_at and "rows" in result else None,
             "evidence_rows": len(result.get("evidence_packet", {})),
+            "research_rows": len(result.get("research_packet", {})),
             "evidence_digest": digest(result["evidence_packet"]) if result.get("evidence_packet") else None,
             "is_evidence_correction": request.request_key.endswith(":evidence-v2")}
 

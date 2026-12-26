@@ -20,7 +20,7 @@ def timestamp(value):
 SCORE_VERSION = "native-threat-event-v1"
 LOOKBACK = timedelta(days=7)
 PRIMARY = {
-    "india": {"nseindia.com", "nsearchives.nseindia.in", "archives.nseindia.in", "bseindia.com", "sebi.gov.in"},
+    "india": {"nseindia.com", "nsearchives.nseindia.in", "archives.nseindia.in", "www.nseindia.in", "nseindia.in", "www.nse.in", "bseindia.com", "sebi.gov.in"},
     "us": {"sec.gov", "nyse.com", "nasdaqtrader.com", "finra.org"},
 }
 NEWS = {"reuters.com", "apnews.com", "business-standard.com", "thehindubusinessline.com"}
@@ -42,6 +42,24 @@ class Source(RelayModel):
     fact: str = Field(min_length=20, max_length=600)
 
 
+class NativeResearchSource(RelayModel):
+    url: str = Field(min_length=12, max_length=1000)
+    published_at: AwareDatetime | None = None
+    publication_date_text: str | None = Field(default=None, max_length=100)
+    checked_at: AwareDatetime
+    fact: str = Field(min_length=20, max_length=600)
+    # This is a native researcher observation, not a server-verified archive
+    # match. An index URL links the reported dissemination time to its source.
+    index_url: str | None = Field(default=None, max_length=1000)
+
+
+class NativeResearchRow(RelayModel):
+    row_id: str = Field(min_length=1, max_length=12)
+    listing: str = Field(min_length=1, max_length=100)
+    identity: str | None = Field(max_length=512)
+    sources: list[NativeResearchSource] = Field(max_length=12)
+
+
 class Assessment(RelayModel):
     row_id: str = Field(min_length=1, max_length=12)
     listing: str = Field(min_length=1, max_length=100)
@@ -55,6 +73,7 @@ class Assessment(RelayModel):
     changes: str | None = Field(default=None, max_length=400)
     sources: list[Source] = Field(max_length=12)
     coverage_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    research_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     # Native research coverage is an explicit review attestation, not an
     # independent primary source receipt.
     reviewed_channels: list[Literal["issuer_ir", "regulators", "independent_news"]] = Field(default_factory=list, max_length=3)
@@ -88,7 +107,7 @@ def host_group(url, market):
     if (value.scheme != "https" or value.netloc != host or value.fragment or not value.path
             or "\\" in url or any(ord(char) < 33 for char in url)):
         return None
-    return next((root for root in PRIMARY[market] | NEWS if host == root or (not root.endswith(".nseindia.in") and host.endswith("." + root))), None)
+    return next((root for root in PRIMARY[market] | NEWS if host == root or (not root.endswith(".in") and host.endswith("." + root))), None)
 
 
 def unverified(expected, reason, sources=()):
@@ -96,7 +115,7 @@ def unverified(expected, reason, sources=()):
             "confidence": None, "analysis": reason, "sources": list(sources)}
 
 
-def evaluate_row(expected, submitted, *, market, cutoff, now, archived, evidence=None):
+def evaluate_row(expected, submitted, *, market, cutoff, now, archived, evidence=None, research=None):
     if not expected["identity"]:
         return unverified(expected, expected.get("gap") or "Exact listing identity is unavailable.")
     sources = []
@@ -145,8 +164,20 @@ def evaluate_row(expected, submitted, *, market, cutoff, now, archived, evidence
         return result
     if not submitted:
         return unverified(expected, "The native task returned no evidence for this listing.")
+    research = research or {}
+    research_matches = bool(research.get("digest")) and submitted.research_digest == research["digest"]
+    researched_primary = { (s["url"], timestamp(s["published_at"])) for s in research.get("sources", [])
+                          if s.get("eligible_context") and s.get("index_url") and s.get("primary") }
+    cited_primary = {(s["url"], timestamp(s["published_at"])) for s in sources if s.get("primary") and not s.get("rejection")}
     if submitted.recommendation == "Unverified":
         return unverified(expected, submitted.analysis, sources)
+    if research_matches and researched_primary.intersection(cited_primary) and not verified_source_urls:
+        # Preserve useful native research after a server access failure. It
+        # cannot establish numeric risk, absence of risk or critical action.
+        return {**expected, "recommendation": "Monitor", "score": None, "severity": None,
+                "quality": "provisional", "confidence": "low", "sources": sources,
+                "research_digest": research["digest"],
+                "analysis": "Native primary-source observation; independent server corroboration unavailable. " + submitted.analysis}
     reviewed = bool(evidence.get("digest")) and submitted.coverage_digest == evidence["digest"]
     independent_review = set(submitted.reviewed_channels) == {"issuer_ir", "regulators", "independent_news"}
     available_indices = [item for item in packet_indices if item.get("response_sha256")
@@ -209,7 +240,7 @@ def critical_result(expected, market, sources, critical):
     return result
 
 
-def evaluate(roster, publication, *, cutoff, now, archived, evidence=None):
+def evaluate(roster, publication, *, cutoff, now, archived, evidence=None, research=None):
     expected = {row["row_id"]: row for row in roster}
     submissions = {}
     for row in publication.rows:
@@ -220,7 +251,7 @@ def evaluate(roster, publication, *, cutoff, now, archived, evidence=None):
         submissions[row.row_id] = row
     rows = [evaluate_row(row, submissions.get(row["row_id"]), market=publication.market,
                          cutoff=cutoff, now=now, archived=archived.get((row["listing"], row["identity"]), {}),
-                         evidence=(evidence or {}).get(row["row_id"]))
+                         evidence=(evidence or {}).get(row["row_id"]), research=(research or {}).get(row["row_id"]))
             for row in roster]
     for row in rows:
         packet = (evidence or {}).get(row["row_id"], {})
@@ -243,7 +274,7 @@ def evaluate(roster, publication, *, cutoff, now, archived, evidence=None):
     else:
         status = "completed" if quality["complete"] == len(rows) else "partial"
     return status, {"rows": rows, "assessed": assessed, "expected": len(rows), "score_version": SCORE_VERSION,
-                    "evidence_packet": evidence or {}, "quality": quality}
+                    "evidence_packet": evidence or {}, "research_packet": research or {}, "quality": quality}
 
 
 def coverage_counts(rows):

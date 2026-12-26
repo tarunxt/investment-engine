@@ -605,3 +605,22 @@ async def test_evidence_checkpoint_is_fenced_persisted_and_idempotent(native, mo
         saved = await db.get(Request, packet["request_id"])
         assert saved.result["evidence_packet"] == result
         assert saved.result["rows"][0]["quality"] == "unassessed"
+
+
+@pytest.mark.parametrize(("market", "listing", "identity", "url", "index"), [
+    ("india", "NSE:ABC", ISIN, "https://nsearchives.nseindia.in/corporate/fixture.pdf", "https://www.nseindia.in/companies-listing/corporate-filings-announcements"),
+    ("us", "NASDAQ:ABC", US_IDENTITY, "https://www.sec.gov/Archives/edgar/data/123/fixture.htm", "https://data.sec.gov/submissions/CIK0000000123.json"),
+])
+def test_native_research_without_server_match_is_provisional_only(market, listing, identity, url, index):
+    row = {"row_id": "1", "listing": listing, "identity": identity, "held": True}
+    at = (NOW - timedelta(hours=1)).isoformat()
+    citation = {"url": url, "published_at": at, "checked_at": NOW.isoformat(),
+                "fact": "A native-researched adverse event is not a verified critical event."}
+    research = {"digest": "a" * 64, "sources": [{**citation, "index_url": index, "primary": True, "eligible_context": True}]}
+    data = submitted({"rows": [row]}, source=citation)
+    report = Assessment.model_validate({**data, "research_digest": research["digest"]})
+    result = evaluate_row(row, report, market=market, cutoff=NOW, now=NOW, archived={}, research=research)
+    assert result["quality"] == "provisional" and result["score"] is None
+    assert result["recommendation"] == "Monitor" and "alert" not in result
+    invalid = {**research, "sources": [{**research["sources"][0], "eligible_context": False}]}
+    assert evaluate_row(row, report, market=market, cutoff=NOW, now=NOW, archived={}, research=invalid)["recommendation"] == "Unverified"

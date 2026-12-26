@@ -106,6 +106,24 @@ def collect(request_id, attempt, state, report_path):
     return {"request_id": str(request_id), "evidence_rows": len(packet)}
 
 
+def checkpoint(request_id, attempt, state, rows, path):
+    scope = state.get("claim")
+    if not scope or not isinstance(rows, list):
+        raise ValueError("Claim the request and supply a private array of native research rows.")
+    body = {key: scope[key] for key in ("market", "revision_id", "lease", "roster_digest")}
+    digests = {}
+    for offset in range(0, len(rows), 12):
+        batch = rows[offset:offset + 12]
+        keys = {row["row_id"] for row in batch}
+        result = relay_call(request_id, attempt, state["token"], f"/requests/{request_id}/ready",
+                            body={**body, "research_rows": batch})
+        if result.get("request_id") != str(request_id) or set(result.get("research_digests", {})) != keys:
+            raise ValueError("Native evidence checkpoint did not match the claimed rows.")
+        digests.update(result["research_digests"])
+        save(path, digests)
+    return {"request_id": str(request_id), "research_rows": len(digests)}
+
+
 def publish(request_id, attempt, state, report):
     if set(report) - {"rows", "failure"} or not isinstance(report.get("rows"), list):
         raise ValueError("Supply only rows and an optional execution failure.")
@@ -134,7 +152,7 @@ def publish(request_id, attempt, state, report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["prepare", "claim", "collect", "publish", "receipt"])
+    parser.add_argument("mode", choices=["prepare", "claim", "collect", "checkpoint", "publish", "receipt"])
     parser.add_argument("request_id", type=UUID)
     parser.add_argument("--attempt", required=True, type=int, choices=(1, 2, 3))
     parser.add_argument("--work", required=True, type=Path)
@@ -151,6 +169,11 @@ def main():
             # Always keep private source evidence next to the request state,
             # not in a repository, email or standard output.
             result = collect(args.request_id, args.attempt, state, args.work / f"{args.request_id}-{args.attempt}-evidence.json")
+        elif args.mode == "checkpoint":
+            if args.report is None:
+                parser.error("checkpoint requires --report with the research-only rows")
+            result = checkpoint(args.request_id, args.attempt, state, json.loads(args.report.read_text()),
+                                args.work / f"{args.request_id}-{args.attempt}-research-digests.json")
         elif args.mode == "publish":
             if args.report is None:
                 parser.error("publish requires --report")
