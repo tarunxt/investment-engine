@@ -155,3 +155,46 @@ async def test_both_markets_batched_logs_filters_and_sanitized_legacy(audit_db):
             assert not (await list_events(db, 7, market, sequence, None, 100, search="untrusted-marker"))["items"]
             with pytest.raises(HTTPException, match="No saved workflow"):
                 await list_events(db, 8, market, sequence, None, 100)
+
+
+@pytest.mark.anyio
+async def test_rotation_preserves_hot_and_failed_runs_and_search(audit_db, monkeypatch):
+    from app.domains.runs.log_archive import rotate, restore, ENCODING
+    from app.domains.runs.workflow_events import record
+    from app.domains.runs.models import AutoRebalanceWorkflowEvent
+    from sqlalchemy import select
+    monkeypatch.setenv("CREDX_RUN_LOG_HOT_RUNS", "5")
+    monkeypatch.setenv("CREDX_RUN_LOG_ROTATE_BATCH", "100")
+    async with audit_db.sessions() as db:
+        for market, start_id in (("india", 8100), ("indmoney_us", 8200)):
+            for idx in range(8):
+                workflow_id = start_id + idx
+                status = "completed" if idx < 6 else ("failed" if idx == 6 else "running")
+                db.add(AutoRebalanceWorkflow(id=workflow_id, user_id=7, portfolio=market,
+                    sequence=workflow_id, label=f"Rotation {idx}", status=status,
+                    completed_at=START + timedelta(days=idx) if idx < 7 else None))
+                await db.flush()
+                record(db, workflow_id, "chart.listing_coverage", "screeners", status="partial",
+                    provider="fixture", error_code="missing_bars", attempt=2,
+                    listing_coverage=[{"listing": f"FIXTURE:{workflow_id}:{i}",
+                                       "missing_sessions": ["2026-12-24"] * 100} for i in range(12)])
+        await db.commit()
+        result = await rotate(db)
+        assert result["rotated"] == 2
+        assert result["logical_bytes_saved"] > 0
+        await db.commit()
+        for market, start_id in (("india", 8100), ("indmoney_us", 8200)):
+            for idx in range(8):
+                saved = await db.scalar(select(AutoRebalanceWorkflowEvent).where(
+                    AutoRebalanceWorkflowEvent.workflow_id == start_id + idx))
+                assert (saved.details.get("archive_encoding") == ENCODING) == (idx == 0)
+            page = await list_events(db, 7, market, start_id, None, 5,
+                search=f"fixture:{start_id}:11", provider_filter="fixture", retry_only=True, error_code="missing_bars")
+            assert len(page["items"]) == 1
+            assert page["items"][0]["details"]["listing_coverage"][-1]["listing"] == f"FIXTURE:{start_id}:11"
+            assert "archive_payload" not in page["items"][0]["details"]
+            assert not (await list_events(db, 7, market, start_id, None, 5, search="not-present"))["items"]
+        assert (await rotate(db))["rotated"] == 0
+        assert (await restore(db))["restored"] == 2
+        await db.commit()
+        assert (await restore(db))["restored"] == 0

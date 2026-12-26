@@ -15,6 +15,7 @@ from app.domains.runs.models import AutoRebalanceWorkflow as Workflow
 from app.domains.runs.models import AutoRebalanceWorkflowEvent as Event
 from app.domains.runs.models import Run, RunJob
 from app.domains.runs.log_safety import safe_details, severity
+from app.domains.runs.log_archive import ENCODING, matches_search, unpack
 
 
 def record(db, workflow_id: int, event_type: str, stage: str | None = None, *, observation_id=None, **details):
@@ -81,6 +82,8 @@ def stage_facts(stage):
         "started_at": stage.started_at.isoformat() if stage.started_at else None,
         "finished_at": stage.completed_at.isoformat() if stage.completed_at else None,
         "has_diagnostic": bool(stage.error_message),
+        "record_id": stage.id,
+        **({"error_code": "stage_diagnostic_present"} if stage.error_message else {}),
         **{key: summary[key] for key in (
             "portfolio_stock_count", "snapshot_id", "recommended_stocks", "common_stocks",
             "total_llms", "completed_llms", "passed_llms", "partial_llms", "failed_llms",
@@ -200,6 +203,7 @@ async def list_events(db, owner: int, portfolio: str, sequence: int, before: str
     if stage:
         workflow_query = workflow_query.where(Event.stage == stage)
         provider_query = provider_query.where(ProviderEvent.stage == stage)
+    needle = ""
     if search:
         needle = search.strip().lower()
         if needle:
@@ -207,6 +211,7 @@ async def list_events(db, owner: int, portfolio: str, sequence: int, before: str
                 return func.lower(cast(column, String)).contains(needle, autoescape=True)
             workflow_query = workflow_query.where(or_(contains(Event.event_type), contains(Event.stage),
                                                        and_(cast(Event.details["schema_version"].as_string(), String) == "2", contains(Event.details)),
+                                                       Event.details["archive_encoding"].as_string() == ENCODING,
                                                        *(contains(Event.details[field].as_string()) for field in (
                                                            "record_id", "run_id", "job_id", "capture_id", "revision_id",
                                                            "status", "screener_id", "listing", "provider", "error_type"))))
@@ -274,8 +279,12 @@ async def list_events(db, owner: int, portfolio: str, sequence: int, before: str
         last_time, last_source, last_key = _cursor(before)
         query = query.where(or_(time < last_time, and_(time == last_time,
             or_(source < last_source, and_(source == last_source, key < last_key)))))
-    ordered = (await db.execute(query.order_by(time.desc(), source.desc(), key.desc()).limit(limit + 1))).all()
-    page = ordered[:limit]
+    # Archived event details are matched after decompression. Read a bounded
+    # candidate window and return the last scanned cursor even if no hits;
+    # never silently drop a later matching row.
+    scan_limit = max(limit, 100) if needle else limit
+    ordered = (await db.execute(query.order_by(time.desc(), source.desc(), key.desc()).limit(scan_limit + 1))).all()
+    page = ordered[:scan_limit]
     workflow_keys = [int(row.key) for row in page if row.source == "workflow"]
     provider_keys = [row.key for row in page if row.source == "provider"]
     events = {str(row.id): row for row in await db.scalars(select(Event).where(
@@ -285,11 +294,21 @@ async def list_events(db, owner: int, portfolio: str, sequence: int, before: str
         ProviderEvent.user_id == owner, ProviderEvent.event_id.in_(provider_keys),
     ))} if provider_keys else {}
     items = []
+    last_scanned = None
     for row in page:
+        if len(items) >= limit:
+            break
+        last_scanned = row
         item = {"id": row.key, "source": row.source,
                 "occurred_at": row.occurred_at.replace(tzinfo=timezone.utc) if row.occurred_at.tzinfo is None else row.occurred_at}
         if row.source == "workflow" and (event := events.get(row.key)):
-            details = safe_details(event.details)
+            try:
+                if (needle and event.details.get("archive_encoding") == ENCODING
+                        and not matches_search(event.details, event.event_type, event.stage, needle)):
+                    continue
+                details = safe_details(unpack(event.details))
+            except (ValueError, OSError) as exc:
+                raise HTTPException(500, "Archived workflow event failed integrity verification.") from exc
             items.append({**item, "type": event.event_type, "stage": event.stage,
                           "severity": severity(event.event_type, details), "details": details})
         elif row.source == "provider" and (event := provider.get(row.key)):
@@ -297,4 +316,5 @@ async def list_events(db, owner: int, portfolio: str, sequence: int, before: str
             items.append({**item, "type": "provider." + event.event_kind,
                           "stage": event.stage, "severity": severity(event.event_kind, details), "details": details})
     return {"portfolio": portfolio, "sequence": sequence, "workflow_id": workflow_id, "items": items,
-            "next_before": _key(page[-1]) if len(ordered) > limit else None}
+            "next_before": _key(last_scanned) if last_scanned is not None and (
+                len(ordered) > scan_limit or last_scanned != page[-1]) else None}

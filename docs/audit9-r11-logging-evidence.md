@@ -74,3 +74,10 @@ because all three rule screeners lacked a trusted complete listing directory:
 Nasdaq/NASDAQ, NYSE, NYSEAMERICAN timeouts and incomplete SEC directory. These
 are saved live facts, not proof of a corrected chart revision or deployed fix.
 No paid model replay, broker order, or weakening of qualification occurred.
+
+### 26 December continuation — PR #1968 candidate only
+- Reconcile exact main `958a0a19f60287eccc7b36b39989be1cea14e6e7`; preserve Threat evidence and basket changes.
+- The contained recovery service now has opt-in, bounded in-row gzip rotation of verified v2 event details, at most 100 rows per pass and 15-minute cadence. Preserve event IDs, timestamps, original audit artifacts, provider attempts, at least five completed runs **per owner and market**, and all failed/partial/active runs unrotated. A checksum and round-trip are required; no logical event deletion. Older rotated events are decoded for owner-scoped search/export. The candidate only activates rotation with `CREDX_RUN_LOG_ROTATION_ENABLED=1`; before activation prove database tests, actual physical storage, latency, and a bounded reverse-rotation rollback. No new service or fee. Legacy/unprojected details cannot be rotated by this path.
+- Search on compressed history may return a short/empty page with a continuation cursor. Confirm pagination, exact provider/error/retry filters and export on both markets. Confirm that a corruption error is visible, no raw payload is exported, and a repeated pass after restart is idempotent.
+- Chart-source receipts include top-level provider/status/session and per-attempt timing/HTTP error, separately batched exact roster and reason. Capture receipts link immutable owner/request/capture IDs; track reported listing code and policy exclusions rather than exposing raw source CSV. Test more than 100 unverified listings without silent truncation; preserve 127 and 60 gates.
+- This is candidate code, not a release or an all-stage live replay. Rotation activation, physical savings, load, production validation, and the remaining Stage 1–4 instrumentation gates are OPEN. Do not claim or mark closure merely from CI.

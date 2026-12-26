@@ -4,6 +4,8 @@ import asyncio
 import base64
 import json
 import logging
+import os
+from time import monotonic
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
@@ -264,7 +266,18 @@ async def recheck(db, owner, upload, source, *, requested=False):
             for receipt in receipts:
                 record_workflow_event(db, workflow_id, "chart.archive_file_checked", scan,
                     capture_id=upload["id"], revision_id=outcome.get("chart_revision"),
-                    archive_check=receipt)
+                    **{key: receipt[key] for key in ("provider", "venue", "session", "status", "reason", "error_type",
+                                                       "cache", "retry_seconds", "matched", "url") if key in receipt},
+                    archive_check={key: value for key, value in receipt.items() if key != "listings"})
+                for attempt, detail in enumerate(receipt.get("attempts", []), 1):
+                    record_workflow_event(db, workflow_id, "chart.archive_attempt", scan,
+                        capture_id=upload["id"], revision_id=outcome.get("chart_revision"),
+                        provider=receipt.get("provider"), venue=receipt.get("venue"), session=receipt.get("session"),
+                        attempt=attempt, **detail)
+                record_listing_batches(db, workflow_id, "chart.archive_listing", scan,
+                    capture_id=upload["id"], revision_id=outcome.get("chart_revision"),
+                    provider=receipt.get("provider"), venue=receipt.get("venue"), session=receipt.get("session"),
+                    status=receipt.get("status"), listings=receipt.get("listings", []))
             record_listing_batches(db, workflow_id, "chart.listing_coverage", scan,
                 capture_id=upload["id"], revision_id=outcome.get("chart_revision"),
                 status="partial" if coverage["unverified"] else "completed",
@@ -332,7 +345,23 @@ async def retry_recent_capture(sessions):
 
 
 async def serve(sessions):
+    # Reuse the existing contained recovery service; no new scheduler, worker
+    # or cloud resource. Enable only after archive read/rollback acceptance.
+    next_rotation, rotation_cursor = 0.0, 0
     while True:
+        if os.environ.get("CREDX_RUN_LOG_ROTATION_ENABLED") == "1" and monotonic() >= next_rotation:
+            next_rotation = monotonic() + 900
+            try:
+                from app.domains.runs.log_archive import rotate
+
+                async with asyncio.timeout(5), sessions() as db:
+                    rotation = await rotate(db, after_id=rotation_cursor)
+                    await db.commit()
+                    rotation_cursor = rotation["next_after"]
+                    log.info("Run log rotation receipt: %s", rotation)
+            except Exception:
+                log.exception("Run log rotation failed; transaction not completed")
+
         try:
             async with asyncio.timeout(40):
                 processed = await retry_recent_capture(sessions)

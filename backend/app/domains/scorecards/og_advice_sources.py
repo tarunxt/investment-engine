@@ -67,6 +67,10 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                     if schedules is None else schedules.get(venue, {}))
         if gaps is not None and len(schedule) < required_sessions:
             gaps.update(dict.fromkeys(exact, "calendar"))
+            if gap_details is not None:
+                for listing, identity in exact.items():
+                    gap_details[listing] = {"identity": identity, "required_sessions": required_sessions,
+                                            "calendar_sessions": len(schedule)}
             continue
         if not schedule:
             continue
@@ -152,11 +156,14 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
             basis = actions["actions"] if market == "india" else ()
             prices, _ = technical_v3.normalise(raw, days, basis, decision.isoformat())
             session, last = rows[-1]
-            if session not in prices or prices[session][4] == 0:
-                continue
             if gap_details is not None:
                 gap_details[listing]["normalized_sessions"] = len(prices)
                 gap_details[listing]["normalization_missing_sessions"] = sorted(set(days) - prices.keys())
+                gap_details[listing].update(basis=last.get("basis"), feed=last.get("feed"))
+            if session not in prices or prices[session][4] == 0:
+                if gaps is not None and len(rows) >= required_sessions:
+                    gaps[listing] = "basis_or_volume"
+                continue
             adjusted = []
             for day in reversed(days):
                 if day not in prices:
@@ -270,7 +277,7 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
         coverage["unverified_listings"] = [
             {"listing": listing, "reason": reasons[listing], **gap_details.get(listing, {}),
              **({"provider_issue": private_failures[listing]} if listing in private_failures else {})}
-            for listing in sorted(unresolved)[:100]
+            for listing in sorted(unresolved)
         ]
     if private_report or (unresolved and archive_check):
         coverage["archive_check"] = {**archive_check, **private_report}

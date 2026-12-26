@@ -275,9 +275,11 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
     labels = {column["field"]: column["index"] for column in columns if column["kind"] == "identity"}
     name_column = next((labels[key] for key in ("name", "symbol", "nse", "bse", "isin") if key in labels), None)
     listings, directory_warnings, warnings = [], [], []
+    identity_diagnostics = {}
     if name_column is not None and rows:
         await db.rollback()
-        listings, directory_warnings = await directory_for(market, owner, datetime.now(timezone.utc))
+        listings, directory_warnings = await directory_for(market, owner, datetime.now(timezone.utc),
+            **({"identity_diagnostics": identity_diagnostics} if request_id is not None else {}))
     resolutions = await asyncio.to_thread(resolve_rows, columns, rows, listings, market)
     charts = [f"{listing['exchange']}:{listing['symbol']}" if (listing := reported or security) else None
               for security, reported, _ in resolutions]
@@ -359,6 +361,27 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
         **({"tight_base_charts": tight_base_charts} if tight_base_charts is not None else {}),
         **({"setup_charts": setup_charts} if setup_charts is not None else {}),
     }, record.id)
+    if request_id is not None:
+        from sqlalchemy import select
+        from app.domains.runs.models import AutoRebalanceWorkflow, AutoRebalanceWorkflowStage
+        from app.domains.runs.workflow_events import record as log_event, record_listing_batches
+        from .chart_receipts import identity_receipts
+
+        workflow_id = await db.scalar(select(AutoRebalanceWorkflow.id).join(
+            AutoRebalanceWorkflowStage, AutoRebalanceWorkflowStage.workflow_id == AutoRebalanceWorkflow.id
+        ).where(AutoRebalanceWorkflowStage.id == request_id,
+                AutoRebalanceWorkflow.user_id == owner, AutoRebalanceWorkflow.portfolio == "india"))
+        if workflow_id is not None:
+            log_event(db, workflow_id, "screener.capture_saved", scan,
+                request_id=request_id, capture_id=record.id, capture_at=summary.get("data_as_of"),
+                content_sha256=summary.get("content_sha256"), rows=len(rows),
+                resolved=sum(security is not None for security, _, _ in resolutions),
+                unresolved=sum(security is None for security, _, _ in resolutions),
+                status="partial" if any(security is None for security, _, _ in resolutions) else "completed",
+                duration_seconds=summary.get("duration_seconds"))
+            record_listing_batches(db, workflow_id, "screener.identity_receipt", scan,
+                capture_id=record.id, request_id=request_id,
+                listings=list(identity_receipts(rows, resolutions, labels, identity_diagnostics)))
     if pending_charts:
         outcome = tight_base_refresh.result(qualified, coverage, summary["chart_checked_at"])
         tight_base_refresh.save_progress(db, owner, scope, record.id, chart_recovery, outcome, qualified)

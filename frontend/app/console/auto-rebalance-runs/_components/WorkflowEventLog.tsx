@@ -204,10 +204,10 @@ export function WorkflowEventLog({ portfolio, sequence, active }: {
         <Button variant="outline" type="submit" disabled={loading}>Search</Button>
         <Button variant="outline" type="button" disabled={loading} onClick={() => setRequest(previous => ({ ...previous, before: null }))}>Refresh events</Button>
       </form>
-      <Button variant="outline" className="mt-2" disabled={loading} onClick={() => void exportPage()}>Export latest 100 matching events (sanitized)</Button>
+      <Button variant="outline" className="mt-2" disabled={loading} onClick={() => void exportPage()}>Export up to 100 matching events (sanitized)</Button>
       {loading && <p className="my-2 text-sm" role="status">Loading events…</p>}
       {error && <p className="my-2 text-sm text-rose-700" role="alert">{error}</p>}
-      {!loading && !error && items.length === 0 && <p className="my-3 text-sm">No events are recorded for this workflow yet.</p>}
+      {!loading && !error && items.length === 0 && <p className="my-3 text-sm">No matching events in this page. Use the older-events control if more results are available.</p>}
       {items.length > 0 && <p className="mt-2 text-xs text-slate-600" role="status">
         Loaded {items.length} events · {items.filter(item => item.severity === "error").length} errors · {items.filter(item => item.severity === "warning").length} warnings
       </p>}

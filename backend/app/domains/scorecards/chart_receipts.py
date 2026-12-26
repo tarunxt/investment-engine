@@ -50,3 +50,40 @@ def listing_receipt(identities, reasons, found):
                   "matched" if matches else reasons.get(listing, "no_exact_listing_row"))
         rows.append({"listing": listing, "isin": isin, "reason": reason})
     return rows
+
+
+def identity_receipts(rows, resolutions, labels, excluded_series=None):
+    """Log exact reported exchange codes and resolver outcome without raw CSV cells."""
+    for index, ((line, cells), (security, reported, issue)) in enumerate(zip(rows, resolutions, strict=True), 1):
+        stated = []
+        for venue in ("nse", "bse"):
+            col = labels.get(venue)
+            if col is not None and col < len(cells):
+                symbol = cells[col].strip().upper()
+                if re.fullmatch(r"[A-Z0-9&_.-]{1,64}", symbol):
+                    stated.append(f"{venue.upper()}:{symbol}")
+        if issue:
+            code = ("identity_conflict" if "disagree" in issue or "multiple" in issue
+                    else "unsupported_exchange" if "exchange" in issue and "unsupported" in issue
+                    else "identifier_unverified")
+        else:
+            code = "verified" if security else "identifier_unverified"
+        row = {"source_row": index, "reason": code, "status": "completed" if security else "unverified"}
+        if stated:
+            row["reported_listing"] = stated[0]
+            row["reported_listings"] = stated
+        if reported or security:
+            listing = reported or security
+            row["listing"] = f"{listing['exchange']}:{listing['symbol']}"
+            if listing.get("isin"):
+                row["isin"] = listing["isin"]
+        elif stated:
+            row["listing"] = stated[0]
+            # This is instrument-series evidence, not permission to qualify
+            # the issuer or discard a conflicting supplied identifier.
+            if len(stated) == 1 and code == "identifier_unverified":
+                excluded = (excluded_series or {}).get(stated[0])
+                if excluded:
+                    row.update(reason="outside_equity_series", status="excluded",
+                               series=excluded["series"], isin=excluded["isin"])
+        yield row

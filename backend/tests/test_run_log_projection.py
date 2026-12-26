@@ -58,5 +58,37 @@ class LogContract(unittest.TestCase):
         self.assertEqual(severity("threat.published", projected), "info")
 
 
+    def test_archive_round_trip_and_sensitive_legacy_rejected(self):
+        from app.domains.runs.log_archive import pack, unpack, matches_search
+        rows = [{"listing": f"NSE:FIXTURE{i}", "missing_sessions": ["2026-12-24"] * 100}
+                for i in range(12)]
+        safe = safe_details({"listing_coverage": rows, "provider": "fixture", "status": "partial",
+                             "error_code": "missing_bars", "attempt": 2}, workflow_id=360, write=True)
+        packed = pack(safe)
+        self.assertIsNotNone(packed)
+        self.assertEqual(unpack(packed), safe)
+        self.assertEqual(packed["provider"], "fixture")
+        self.assertTrue(matches_search(packed, "chart.coverage", "screeners", "nse:fixture11"))
+        self.assertFalse(matches_search(packed, "chart.coverage", "screeners", "unrelated"))
+        self.assertIsNone(pack({**safe, "access_token": "must-not-archive"}))
+        with self.assertRaises(ValueError):
+            unpack({**packed, "archive_sha256": "0" * 64})
+
+    def test_identity_receipts_preserve_policy_and_conflict(self):
+        from app.domains.scorecards.chart_receipts import identity_receipts
+        rows = [(1, ["TRUST"]), (2, ["CONFLICT"]), (3, ["MISSING"])]
+        resolutions = [(None, None, "A supplied stock identifier could not be verified in this market."),
+                       (None, None, "Stock identifiers disagree or match multiple securities."),
+                       (None, None, "A supplied stock identifier could not be verified in this market.")]
+        receipts = list(identity_receipts(rows, resolutions, {"nse": 0}, {
+            "NSE:TRUST": {"series": "IV", "isin": "INE000000001"},
+            "NSE:CONFLICT": {"series": "RR", "isin": "INE000000002"},
+        }))
+        self.assertEqual([row["reason"] for row in receipts],
+                         ["outside_equity_series", "identity_conflict", "identifier_unverified"])
+        self.assertEqual(receipts[0]["series"], "IV")
+        self.assertNotIn("isin", receipts[1])
+
+
 if __name__ == "__main__":
     unittest.main()

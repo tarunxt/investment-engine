@@ -63,11 +63,19 @@ def us_rows(directory, issuers, today):
     return rows
 
 
-async def directory_for(market, owner, now):
+async def directory_for(market, owner, now, *, identity_diagnostics=None):
     if market == "india":
         try:
             async with asyncio.timeout(18), httpx.AsyncClient(timeout=8) as client:
-                return india_rows(await technical_instruments(client)), []
+                master = await technical_instruments(client)
+                if identity_diagnostics is not None:
+                    identity_diagnostics.update({
+                        listing: {"series": info.get("series"), "isin": info.get("isin")}
+                        for listing, info in master.items()
+                        if listing.startswith("NSE:") and info.get("series") in {"IV", "RR"}
+                        and re.fullmatch(r"IN[A-Z0-9]{10}", info.get("isin") or "")
+                    })
+                return india_rows(master), []
         except (httpx.HTTPError, OSError, ValueError, TimeoutError, RuntimeError):
             logger.warning("CSV India instrument directory unavailable", exc_info=True)
             return [], ["The India listing directory is unavailable. Reapply the mapping to retry verification."]
