@@ -43,3 +43,9 @@ The browser fixture bundles the actual page and components with React and actual
 Evidence directory: `docs/visual-audit/us-snapshot-provenance/` (and generator output `/tmp/us-snapshot-evidence-v2`). Main comparisons are `{1180,390}-{saved-partial,paste-empty,navigation}{,-viewport}.png`; source details, draft retention, stale read failure, loading, empty, failed, recovered, unavailable trend, save failure and explicit fixture import have separate captures.
 
 Limits: independent source-to-rendered pixel comparison belongs to the native reviewer/coordinator. Fixtures do not certify production authentication, infrastructure, live account data or the complete Next application shell. No dialogs were introduced. No live refresh/import, provider jobs, scans, trades, messages, account changes, merge or deployment were performed. Exact remote CI remains subject to available GitHub access. Integration ownership remains with the coordinator.
+
+**Navigation prevention (25 Dec 2026):** Apply the existing [portfolio top
+navigation regression criterion](../auto-rebalance-audit.md#portfolio-top-navigation-regression-criterion-both-markets)
+to all six current portfolio destinations on mobile and desktop, including
+standalone trade/analytics routes and browser history. Keep this criterion
+separate from mobile-only PR #1948 and do not exercise live trade/scan controls.
