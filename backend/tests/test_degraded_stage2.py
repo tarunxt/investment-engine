@@ -205,6 +205,12 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         assert all(row["suggested_units"] is None and not row["trade_eligible"]
                    and row["status"] != "Complete" for row in final.result_json["rows"])
         assert await storage.lookup(db, 8, portfolio, "revision", first["revision_id"]) is None
+        from app.domains.scorecards import basket_preview, rebalance_identity
+        monkeypatch.setattr(rebalance_identity, "verified_dual_venues", AsyncMock(side_effect=AssertionError("partial preview must not query live instruments")))
+        preview = await basket_preview.workflow_basket_preview(db, 7, 99, portfolio)
+        assert preview["id"] == final.id and preview["analysis_only"]
+        assert all(not row["trade_eligible"] and row.get("suggested_units") is None for row in preview["rows"])
+        assert await basket_preview.workflow_basket_preview(db, 8, 99, portfolio) is None
 
 
 @pytest.mark.anyio

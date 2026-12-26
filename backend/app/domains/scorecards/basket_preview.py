@@ -212,6 +212,11 @@ async def workflow_basket_preview(db, owner, sequence, portfolio, selected=None)
         return None
     revision = storage.Document(latest)
     manifest = revision.manifest
+    if manifest.get("analysis_only"):
+        # A read may race with the atomic recovery commit after the route first
+        # checked for a saved final. Do not make a fresh mixed/provisional basket.
+        final = await storage.latest_final(db, owner, portfolio, sequence)
+        return await final_response(db, final, owner, portfolio) if final and (final.result_json or {}).get("analysis_only") else None
     scorecard_mean = uses_scorecard_mean(portfolio, manifest)
     current = await board.read_board(db, owner, portfolio, legacy_us=portfolio == "indmoney_us" and not scorecard_mean)
     saved_weights = {card: weight for card, weight in current["weights"].items()
