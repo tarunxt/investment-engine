@@ -405,14 +405,14 @@ async def test_accepting_stage2_creates_claim_at_merge_before_any_scorecard(nati
         assert (await stage3_status(db, 7, market, 42, request_id=request_id))["result_digest"] == original_digest
         current_capture = await relay.load_capture(db, 7, market)
         replacement = relay.CAPTURE_MODELS[market](
-            user_id=7, captured_at=NOW, snapshot_date=NOW.date(),
+            user_id=7, captured_at=NOW + timedelta(days=1), snapshot_date=(NOW + timedelta(days=1)).date(),
             holdings=current_capture.holdings, holdings_count=current_capture.holdings_count,
             **({} if market == "india" else {"raw_text": "replacement offline fixture"}),
         )
         db.add(replacement)
         await db.commit()
         with pytest.raises(ValueError, match="superseded"):
-            await relay.enqueue_evidence_replay(db, request_id, NOW + timedelta(seconds=2))
+            await relay.enqueue_evidence_replay(db, request_id, NOW + timedelta(days=1, seconds=2))
         assert (await db.get(Request, request_id)).result_digest == original_digest
 
 
