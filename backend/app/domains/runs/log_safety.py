@@ -95,9 +95,18 @@ def _url(value):
             and not _SECRET.search(parts.path)):
         return f"https://{parts.hostname}{parts.path}"[:300]
     if (parts.scheme == "https" and parts.netloc == "nsearchives.nseindia.com"
-            and parts.path in {"/content/circulars/CMPT77842.pdf",
-                "/corporate/KAPSTON_08122026115209_KSLISINACTIVATION_FINAL.pdf"}):
+            and (re.fullmatch(r"/content/circulars/(?:CML|CMPT)\d{4,6}\.pdf", parts.path)
+                or parts.path in {
+                    "/corporate/KAPSTON_08122026115209_KSLISINACTIVATION_FINAL.pdf",
+                    "/corporate/BANSALWIRE_27082025195159_Annual_Report_2025.pdf",
+                    "/corporate/JUPITER2023_25032026143446_Intimation_of_closure_of_trading_window_revised.pdf",
+                    "/corporate/ixbrl/INTEGRATED_FILING_INDAS_174003_13072026123528_iXBRL_WEB.html",
+                })):
         return f"https://{parts.hostname}{parts.path}"
+    if (parts.scheme == "https" and parts.netloc == "www.msei.in"
+            and parts.path == "/markets/equity/get-quotes/default"
+            and parse_qs(parts.query).get("symbol") == ["GNRL"]):
+        return f"https://{parts.hostname}{parts.path}?symbol=GNRL"
     if (parts.scheme == "https" and parts.hostname in {"www.nseindia.in", "www.nseindia.com"}
             and not parts.username and not parts.password and parts.path == "/api/corporates-corporateActions"):
         query = parse_qs(parts.query, keep_blank_values=True)

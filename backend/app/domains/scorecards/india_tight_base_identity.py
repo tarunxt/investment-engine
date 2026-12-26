@@ -35,6 +35,44 @@ SPLITS = {
         ("https://nsearchives.nseindia.com/content/circulars/CMPT77842.pdf",
          "https://nsearchives.nseindia.com/corporate/KAPSTON_08122026115209_KSLISINACTIVATION_FINAL.pdf"),
     ),
+    # Official circulars + exact pre-split NSE session receipt (24 Jun).
+    # The prior candles must still be retrieved/validated by the normal
+    # archive path; a transition is not itself chart coverage.
+    "NSE:BANSALWIRE": Split(
+        "INE0B9K01025", "INE0B9K01033", "2026-10-16", 5,
+        ("https://nsearchives.nseindia.com/content/circulars/CML76879.pdf",
+         "https://nsearchives.nseindia.com/corporate/BANSALWIRE_27082025195159_Annual_Report_2025.pdf"),
+    ),
+    "NSE:GNRL": Split(
+        "INE207H01018", "INE207H01026", "2026-11-05", 10,
+        ("https://nsearchives.nseindia.com/content/circulars/CMPT77284.pdf",
+         "https://www.msei.in/markets/equity/get-quotes/default?symbol=GNRL"),
+    ),
+    "NSE:JLHL": Split(
+        "INE682M01012", "INE682M01020", "2026-07-24", 5,
+        ("https://nsearchives.nseindia.com/content/circulars/CML75329.pdf",
+         "https://nsearchives.nseindia.com/corporate/JUPITER2023_25032026143446_Intimation_of_closure_of_trading_window_revised.pdf"),
+    ),
+    "NSE:KRISHANA": Split(
+        "INE506W01012", "INE506W01020", "2026-07-03", 5,
+        ("https://nsearchives.nseindia.com/content/circulars/CMPT74990.pdf",
+         "https://nsearchives.nseindia.com/corporate/ixbrl/INTEGRATED_FILING_INDAS_174003_13072026123528_iXBRL_WEB.html"),
+    ),
+    "NSE:POCL": Split(
+        "INE063E01053", "INE063E01061", "2026-07-21", 2.5,
+        ("https://nsearchives.nseindia.com/content/circulars/CMPT75268.pdf",
+         "https://nsearchives.nseindia.com/content/circulars/CML75265.pdf"),
+    ),
+    "NSE:TCC": Split(
+        "INE887D01016", "INE887D01024", "2026-09-04", 5,
+        ("https://nsearchives.nseindia.com/content/circulars/CMPT76138.pdf",
+         "https://nsearchives.nseindia.com/content/circulars/CML76157.pdf"),
+    ),
+    "NSE:TDPOWERSYS": Split(
+        "INE419M01027", "INE419M01035", "2026-08-24", 2,
+        ("https://nsearchives.nseindia.com/content/circulars/CML74065.pdf",
+         "https://nsearchives.nseindia.com/content/circulars/CML75855.pdf"),
+    ),
     "NSE:KMEW": Split(
         "INE0CJD01029", "INE0CJD01037", "2026-11-06", 5,
         ("https://www.msei.in/SX-Content/Circulars/2026/November/Circular-20044.pdf",),

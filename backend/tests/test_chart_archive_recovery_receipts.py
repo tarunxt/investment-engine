@@ -106,3 +106,31 @@ def test_official_nse_exact_identity_fallback_no_conflict_or_broker_token():
     assert not parse_official_nse_recovery((header + exact).encode(), {}, as_of)
     # A genuinely conflicting supplied ISIN remains unverified.
     assert ListingIndex(parsed, "india").resolve({"nse": "MOTHERSON", "isin": "INE775A01036"})[0] is None
+
+
+@pytest.mark.parametrize("listing,old,new,effective,ratio", [
+    ("NSE:BANSALWIRE", "INE0B9K01025", "INE0B9K01033", "2026-10-16", 5),
+    ("NSE:GNRL", "INE207H01018", "INE207H01026", "2026-11-05", 10),
+    ("NSE:JLHL", "INE682M01012", "INE682M01020", "2026-07-24", 5),
+    ("NSE:KRISHANA", "INE506W01012", "INE506W01020", "2026-07-03", 5),
+    ("NSE:POCL", "INE063E01053", "INE063E01061", "2026-07-21", 2.5),
+    ("NSE:TCC", "INE887D01016", "INE887D01024", "2026-09-04", 5),
+    ("NSE:TDPOWERSYS", "INE419M01027", "INE419M01035", "2026-08-24", 2),
+])
+def test_verified_transition_requests_pre_split_isin_and_qualifies_no_missing_bars(listing, old, new, effective, ratio):
+    from app.domains.scorecards import india_tight_base_identity as transitions, technical_v3
+    schedule = {"2026-06-24": None, effective: None, "2026-12-24": None}
+    split = transitions.split_transitions({listing: new}, schedule)[listing]
+    assert split.isin_on("2026-06-24") == old
+    assert split.isin_on(effective) == new
+    assert split.multiplier == ratio and len(split.sources) == 2
+    assert not transitions.split_transitions({listing: old}, schedule)
+    assert not transitions.split_transitions({listing.replace("NSE:", "BSE:"): new}, schedule)
+    # Synthetic unit input checks exact ratio and volume adjustment only;
+    # no production candles, dates, or missing-session values are invented.
+    a = split.adjust_ledger({"actions": [], "sources": []})
+    prices, faults = technical_v3.normalise([{"kind": "daily_bar", "as_of": "2026-06-24T15:30:00+05:30",
+        "basis": "venue-raw", "open": 100, "high": 105, "low": 95, "close": 100, "volume": 20}],
+        list(schedule), a["actions"], "2026-12-24T15:30:00+05:30")
+    assert not faults and set(prices) == {"2026-06-24"}
+    assert prices["2026-06-24"][3:] == (100 / ratio, 20 * ratio)
