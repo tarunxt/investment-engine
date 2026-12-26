@@ -240,6 +240,83 @@ async def get_index(client, url):
     return json.loads(data), sha256(data).hexdigest()
 
 
+SEC_VENUES = {"nasdaq": ("NASDAQ", "XNAS"), "nyse": ("NYSE", "XNYS"),
+              "nyse american": ("NYSEAMERICAN", "XASE"), "nyse arca": ("NYSEARCA", "ARCX")}
+
+
+def sec_identity_candidates(payload, requested):
+    """Only unique exact symbol/venue candidates from the official SEC directory."""
+    fields = payload["fields"]
+    positions = [fields.index(field) for field in ("cik", "ticker", "exchange")]
+    candidates = {}
+    for item in payload["data"]:
+        cik, symbol, label = (item[i] for i in positions)
+        venue = SEC_VENUES.get(str(label).lower())
+        if not venue or not str(cik).isdigit() or int(cik) <= 0:
+            continue
+        symbol = str(symbol).upper()
+        if not re.fullmatch(r"[A-Z0-9.\-]{1,24}", symbol):
+            continue
+        candidates.setdefault(symbol, set()).add((venue[0], venue[1], int(cik)))
+    matched = {}
+    for venue, symbol in requested:
+        choices = {candidate for candidate in candidates.get(symbol, set()) if venue == "US" or venue == candidate[0]}
+        if len(choices) == 1:
+            choice = next(iter(choices))
+            matched[(venue, symbol)] = choice
+    return matched
+
+
+def sec_identity_row(symbol, match, payload, proof):
+    venue, mic, cik = match
+    labels = {key: value[0] for key, value in SEC_VENUES.items()}
+    tickers, exchanges = payload.get("tickers", []), payload.get("exchanges", [])
+    if (int(payload.get("cik") or 0) != cik or not tickers or len(tickers) != len(exchanges) or
+            (symbol, venue) not in {(str(ticker).upper(), labels.get(str(exchange).lower()))
+                                    for ticker, exchange in zip(tickers, exchanges)}):
+        return None
+    return {"exchange": venue, "symbol": symbol, "name": payload.get("name") or symbol,
+            "identity": {"instrument": f"{venue}:{symbol}", "symbol": symbol, "listing_mic": mic,
+                         "security_id": f"SEC:{cik}:{symbol}", "share_class": symbol},
+            "directory": "SEC exchange directory and exact issuer submissions identity",
+            "identity_proof": proof}
+
+
+async def sec_identity_rows(requested):
+    """Native periodic research only. Do not change saved broker/order registry.
+
+    Within the isolated worker's deadline, independently confirm the exact
+    ticker and exchange in the issuer submissions record; never infer a CIK
+    from a symbol, a company name, or a similarly named share class.
+    """
+    results = {}
+    try:
+        async with asyncio.timeout(17), httpx.AsyncClient(timeout=4,
+                headers={"User-Agent": "Cred-X Market Research (https://cred-x.in)"}, follow_redirects=False) as client:
+            payload, directory_hash = await get_index(client, SEC_DIRECTORY)
+            directory_checked = datetime.now(UTC).isoformat()
+            candidates = sec_identity_candidates(payload, sorted(set(requested)))
+            gate = asyncio.Semaphore(3)
+            async def verify(symbol, match):
+                async with gate:
+                    await asyncio.sleep(.35)  # bounded request rate, no retries
+                    try:
+                        url = f"{SEC}CIK{match[2]:010}.json"
+                        issuer, issuer_hash = await get_index(client, url)
+                        proof = {"directory_url": SEC_DIRECTORY, "directory_sha256": directory_hash,
+                                 "directory_checked_at": directory_checked, "issuer_url": url,
+                                 "issuer_sha256": issuer_hash, "issuer_checked_at": datetime.now(UTC).isoformat()}
+                        if row := sec_identity_row(symbol, match, issuer, proof):
+                            results[row["identity"]["instrument"]] = row
+                    except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, IndexError):
+                        pass
+            await asyncio.gather(*(verify(symbol, match) for symbol, match in
+                                  sorted({(symbol, match) for (_, symbol), match in candidates.items()})[:32]))
+    except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, IndexError, TimeoutError):
+        pass
+    return list(results.values())
+
+
 async def collect(market, rows, cutoff):
     """Collect fixed official indices, preserve gaps and verified publication metadata.
 
