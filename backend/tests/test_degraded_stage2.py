@@ -205,3 +205,24 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         assert all(row["suggested_units"] is None and not row["trade_eligible"]
                    and row["status"] != "Complete" for row in final.result_json["rows"])
         assert await storage.lookup(db, 8, portfolio, "revision", first["revision_id"]) is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
+async def test_partial_recovery_never_admits_paid_threats_via_scheduler_or_direct_service(monkeypatch, portfolio):
+    from fastapi import HTTPException
+    from unittest.mock import AsyncMock
+    from app.domains.portfolio_trades import anti_churning_risk as risk
+    from app.domains.scorecards import threat_workflow
+    final = SimpleNamespace(id=42, result_json={"analysis_only": True})
+    revision = SimpleNamespace(manifest={"analysis_only": True})
+    monkeypatch.setattr(risk, "enabled_for", AsyncMock(return_value=True))
+    monkeypatch.setattr(risk.storage, "lookup", AsyncMock(return_value=final))
+    monkeypatch.setattr(risk.storage, "latest_final", AsyncMock(return_value=final))
+    user = SimpleNamespace(id=5)
+    assert (await risk.settings(None, 5, portfolio, 42))["status"] == "admission_blocked"
+    for call in (risk.risk_preflight(None, 5, portfolio, final), risk.enqueue(None, user, portfolio, 42),
+                 risk.configure(None, user, portfolio, 42, True), threat_workflow.admit(None, user, portfolio, revision, None, risk_only=True)):
+        with pytest.raises(HTTPException, match="ANALYSIS-ONLY") as err:
+            await call
+        assert err.value.status_code == 409
