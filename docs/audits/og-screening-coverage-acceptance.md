@@ -90,3 +90,30 @@ Recurring mandatory checks (every US rule capture and each release):
   Report provider errors and exact source coverage; do not call release
   acceptance green until deployed SHA, both markets and live preview evidence
   are verified and no active production workflow was interrupted.
+
+## 26 December 2026 — chart coverage and run-log investigation (OPEN)
+
+Read-only saved India #360 evidence: Trend & Pullback capture 6515, partial
+merge-pinned chart revision 6524; 330 source candidates, 34 chart-qualified,
+25 recommended, 15 unverified (13 session gaps and 2 basis/volume gaps),
+13 separate unresolved source identities. Tight Base 6512 had six and Base &
+Reclaim 6509 four; 25 scan-level gaps represent 20 unique listings. Progress
+6517 had 237 needed files, 8 attempted, 0 used, 30 deferred, 8 no match; the
+separate pinned revision 6524 had 238 / 8 / 3 / 46 / 5 respectively. Do not
+overwrite pinned evidence or treat 99/99 Stage 3 scoring as Stage 2 completeness.
+Historical receipts do not identify every attempted file/HTTP call.
+
+Candidate changes, not verified production closure: preserve the actual
+NSE archive URL after fallback, retain bounded safe status/timing receipts,
+validate requested trading session and CSV header before classifying an
+empty result, scope negative retry to exact roster and reuse small validated
+empty-match exchange files briefly. No new provider or relaxed identity,
+price, volume, 127-session screener, or distinct 60-session protection gate.
+Log owned capture recovery and US rule recovery attempts, expose server
+search on existing run events, minimize user-controlled JSON export.
+
+Acceptance remains OPEN: exact historical date/venue/ISIN/provider issue,
+13 unresolved identity rows, append-only corrected chart revision and
+downstream rerun, both market coverage, actual live safe four-stage replay,
+provider timeout/restart/recovery/duplicate tests, storage/redaction/retention
+and deployment fingerprint. Preserve prior records and containment.

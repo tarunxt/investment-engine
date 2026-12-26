@@ -1,0 +1,57 @@
+import io
+from zipfile import ZipFile
+
+import httpx
+import pytest
+
+from app.domains.bottom_fishing import market
+from app.domains.scorecards import technical_sources
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.mark.anyio
+async def test_nse_fallback_receipts_preserve_actual_http_endpoints(monkeypatch):
+    async def fake_download(client, url, *, receipt=None, **kwargs):
+        if receipt is not None:
+            receipt["http_status"] = 503 if "https://archives." in url else 200
+        if "https://archives." in url:
+            raise httpx.HTTPStatusError("fixture", request=httpx.Request("GET", url),
+                                        response=httpx.Response(503))
+        return b"PK\x03\x04fixture"
+
+    monkeypatch.setattr(market, "download", fake_download)
+    attempts = []
+    raw, source = await market.venue_archive_download(None, "NSE", "2026-12-24", attempts=attempts)
+    assert raw.startswith(b"PK")
+    assert source.startswith("https://nsearchives.")
+    assert [row["http_status"] for row in attempts] == [503, 200]
+    assert [row["status"] for row in attempts] == ["failed", "received"]
+
+
+def archive(header, rows):
+    value = io.BytesIO()
+    with ZipFile(value, "w") as file:
+        file.writestr("fixture.csv", header + "\n" + "\n".join(rows) + "\n")
+    return value.getvalue()
+
+
+def test_parser_discriminates_wrong_session_and_identity_from_empty_matches():
+    header = "TradDt,ISIN,TckrSymb,SctySrs,OpnPric,HghPric,LwPric,ClsPric,TtlTradgVol"
+    rows = ["2026-12-24,INE000B01010,AAA,EQ,10,12,9,11,100",
+            "2026-12-24,INE000C01010,BBB,XX,10,12,9,11,100"]
+    wanted = {"NSE:AAA": "INE000A01010", "NSE:BBB": "INE000C01010"}
+    args = ("NSE", "2026-12-24", "2026-12-24T15:30:00+05:30", wanted,
+            "https://archives.nseindia.com/content/cm/fixture.zip")
+    diagnostics = {}
+    assert not technical_sources.extract_archive(archive(header, rows), *args, diagnostics=diagnostics)
+    assert diagnostics["session_rows"] == 2
+    assert diagnostics["reasons"] == {"NSE:AAA": "isin_mismatch", "NSE:BBB": "unsupported_series"}
+    with pytest.raises(ValueError, match="requested session"):
+        technical_sources.extract_archive(archive(header, [r.replace("2026-12-24", "2026-12-23") for r in rows]),
+                                          *args, diagnostics={})
+    with pytest.raises(ValueError, match="columns"):
+        technical_sources.extract_archive(archive("incorrect", ["empty"]), *args, diagnostics={})

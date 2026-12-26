@@ -23,3 +23,25 @@ A new isolated test reproduced a final-output redaction gap: escaped quote chara
 `python -m unittest discover -s backend/tests -p test_privacy_logging_consumers.py` failed before the fix. After the fix, `python -m unittest discover -s backend/tests -p 'test_privacy*.py' -v` passed all 8 tests. The added test passes synthetic telemetry/error/export-field text, fake credential-bearing Redis URLs and exception traces through an actual StreamHandler and temporary RotatingFileHandler. It checks absence of synthetic sensitive markers while retaining job/status/row-count, error type, traceback and endpoint diagnostics. Only pass/fail summaries were emitted during reproduction; no real secret, setting, log or account record was loaded.
 
 These tests establish final rendered logging behavior only, not export serialization minimization or all consumer privacy. Historical logs, operational sink coverage, custom structured extras, arbitrary private text, retention/deletion, provider contract applicability, encryption and secret-store controls remain unverified unless separately evidenced. No production setting/header/access change, deployment, external send or native/runtime probe occurred. Integrator review and exact integrated-candidate checks remain required; no whole finding is closed.
+
+## 26 December 2026 — rebalance run log acceptance extension (OPEN)
+
+The pre-existing owned event table and provider attempt ledger are the
+authoritative starting point, not a claim of complete end-to-end coverage.
+Candidate adds safe chart recovery receipts and paginated run log search plus
+explicit minimized export of up to 100 matching events. Existing legacy
+events are not rewritten. A legacy event without a saved source receipt must
+remain marked unavailable.
+
+Required before promotion: exercise all four stages and independent periodic
+Threat events separately for both markets; record exact trace/attempt IDs,
+counts, revision links, timings, provider errors including recovered errors,
+persistence outcomes, bounded stack locations, retries, fallback and
+notification receipts. Verify authorized owner and roles, negative cross-owner
+search/export, no credentials/raw payloads, and complete searchable coverage.
+Storage must retain at least five terminal runs per market, all active and
+open investigations, while preserving historical audit evidence. Measure
+actual DB/TOAST/index and cache bytes at realistic retry rates; no additional
+logging service. No automatic deletion of existing history. Production root
+disk was observed at 96% used; retention and safe release are blocking gates,
+not waived by unit tests. No extra cost or order execution authorized.

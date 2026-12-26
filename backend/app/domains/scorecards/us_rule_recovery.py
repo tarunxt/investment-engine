@@ -359,7 +359,7 @@ async def execute_job(sessions, record_id, owner, data):
     close = market_close(cutoff)
     report, pending = data.get("report", {}), data.get("pending_listings") or []
     previous_pending = len(pending) if data.get("pending_listings") is not None else None
-    stats, error, directory_failed = {}, None, False
+    stats, error, directory_failed, error_type = {}, None, False, None
     try:
         async with asyncio.timeout(190):
             if not close:
@@ -370,12 +370,15 @@ async def execute_job(sessions, record_id, owner, data):
             report, pending, stats = await process(owner, data, cutoff, datetime.now(timezone.utc))
     except DirectoryUnavailable as exc:
         directory_failed = True
+        error_type = type(exc).__name__
         error = str(exc)
         log.warning("US rule directory acquisition %s terminal: %s", record_id, error)
     except (ValueError, TimeoutError) as exc:
+        error_type = type(exc).__name__
         error = str(exc) or "The US price-history request timed out."
         log.warning("US rule price recovery %s attempt %s: %s", record_id, attempt, error)
     except Exception as exc:
+        error_type = type(exc).__name__
         error = f"US price-history verification failed ({type(exc).__name__})."
         log.exception("US rule price recovery %s failed", record_id)
 
@@ -418,6 +421,25 @@ async def execute_job(sessions, record_id, owner, data):
             return
         row.action, row.details = (PENDING if retry else FINISHED), json.dumps(data, allow_nan=False)
         if data.get("workflow_id") == row.resource_id and row.resource_id:
+            # Persist each attempt, even when successfully recovered later;
+            # don't copy provider bodies, raw universe rows or free-form errors.
+            for scan, result in scans.items():
+                coverage = result.get("listing_coverage", [])
+                record(db, row.resource_id, "chart.us_recovery_checked", scan,
+                       record_id=row.id, attempt=attempt, market_as_of=close,
+                       status=result["status"], retry_at=due, error_type=error_type,
+                       listings=result["total"], universe=result.get("universe_size"),
+                       unverified=result.get("unassessed_listings"), coverage_count=len(coverage),
+                       coverage_truncated=max(0, len(coverage) - 100),
+                       listing_coverage=[{k: item[k] for k in (
+                           "listing", "missing_fields", "missing_sessions", "iex_volume",
+                           "source", "restored_fields", "backfilled_sessions", "history_wait")
+                           if k in item} for item in coverage[:100]])
+            if not scans:
+                record(db, row.resource_id, "chart.us_recovery_checked", "screeners",
+                       record_id=row.id, attempt=attempt, status="failed" if error else "partial",
+                       market_as_of=close, retry_at=due, error_type=error_type,
+                       directory_failed=directory_failed, universe=count)
             if retry:
                 record(db, row.resource_id, "screeners.price_retry", "screeners", record_id=row.id,
                        market_as_of=close, attempt=attempt, missing=len(pending), retry_at=due, error=error,

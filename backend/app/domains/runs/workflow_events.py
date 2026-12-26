@@ -153,7 +153,8 @@ def _provider_details(event):
     return {key: value for key, value in details.items() if value is not None}
 
 
-async def list_events(db, owner: int, portfolio: str, sequence: int, before: str | None, limit: int):
+async def list_events(db, owner: int, portfolio: str, sequence: int, before: str | None, limit: int,
+                      *, search: str | None = None, stage: str | None = None, source_filter: str | None = None):
     workflow_id = await db.scalar(select(Workflow.id).where(
         Workflow.user_id == owner, Workflow.portfolio == portfolio, Workflow.sequence == sequence,
     ))
@@ -167,15 +168,30 @@ async def list_events(db, owner: int, portfolio: str, sequence: int, before: str
     run_jobs = select(RunJob.job_id).join(Run, Run.id == RunJob.run_id).where(
         Run.user_id == owner, Run.auto_rebalance_portfolio == portfolio, Run.auto_rebalance_sequence == sequence,
     )
-    keys = union_all(
-        select(Event.recorded_at.label("occurred_at"), literal("workflow").label("source"),
-               cast(Event.id, String).label("key")).where(Event.workflow_id == workflow_id),
-        select(func.coalesce(ProviderEvent.finished_at, ProviderEvent.started_at), literal("provider"),
-               ProviderEvent.event_id).where(ProviderEvent.user_id == owner, or_(
-                   ProviderEvent.workflow_id == str(workflow_id),
-                   ProviderEvent.job_id.in_(direct_jobs), ProviderEvent.job_id.in_(run_jobs),
-               )),
-    ).subquery()
+    workflow_query = select(Event.recorded_at.label("occurred_at"), literal("workflow").label("source"),
+                            cast(Event.id, String).label("key")).where(Event.workflow_id == workflow_id)
+    provider_query = select(func.coalesce(ProviderEvent.finished_at, ProviderEvent.started_at),
+                            literal("provider"), ProviderEvent.event_id).where(
+        ProviderEvent.user_id == owner, or_(ProviderEvent.workflow_id == str(workflow_id),
+                                          ProviderEvent.job_id.in_(direct_jobs), ProviderEvent.job_id.in_(run_jobs)))
+    if stage:
+        workflow_query = workflow_query.where(Event.stage == stage)
+        provider_query = provider_query.where(ProviderEvent.stage == stage)
+    if search:
+        needle = search.strip().lower()
+        if needle:
+            def contains(column):
+                return func.lower(cast(column, String)).contains(needle, autoescape=True)
+            workflow_query = workflow_query.where(or_(contains(Event.event_type), contains(Event.stage),
+                                                       contains(Event.details)))
+            provider_query = provider_query.where(or_(*(contains(getattr(ProviderEvent, name)) for name in (
+                "event_id", "attempt_id", "job_id", "run_id", "event_kind", "stage", "phase", "status",
+                "requested_provider", "actual_provider", "http_status", "error_type"))))
+    if source_filter == "workflow":
+        provider_query = provider_query.where(literal(False))
+    elif source_filter == "provider":
+        workflow_query = workflow_query.where(literal(False))
+    keys = union_all(workflow_query, provider_query).subquery()
     time, source, key = keys.c.occurred_at, keys.c.source, keys.c.key
     query = select(keys)
     if before:
@@ -201,5 +217,5 @@ async def list_events(db, owner: int, portfolio: str, sequence: int, before: str
         elif row.source == "provider" and (event := provider.get(row.key)):
             items.append({**item, "type": "provider." + event.event_kind,
                           "stage": event.stage, "details": _provider_details(event)})
-    return {"portfolio": portfolio, "sequence": sequence, "items": items,
+    return {"portfolio": portfolio, "sequence": sequence, "workflow_id": workflow_id, "items": items,
             "next_before": _key(page[-1]) if len(ordered) > limit else None}

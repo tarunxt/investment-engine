@@ -99,3 +99,23 @@ async def test_merge_keeps_stage_one_positions_if_kite_refreshes_daily_snapshot(
         frozen = next(item for item in events["items"] if item["type"] == "portfolio.snapshot_saved")
         assert frozen["details"]["holdings"] == 1
         assert "FIRST" not in str(frozen)
+
+
+@pytest.mark.anyio
+async def test_run_log_search_applies_before_pagination_and_is_owner_scoped(audit_db):
+    from app.domains.runs.workflow_events import record
+    async with audit_db.sessions() as db:
+        record(db, 7001, "chart.recovery_checked", "trend-pullback",
+               unverified_listings=[{"listing": "NSE:FIXTURE", "reason": "bars"}])
+        record(db, 7001, "chart.recovery_checked", "tight-base",
+               unverified_listings=[{"listing": "NSE:OTHER", "reason": "bars"}])
+        await db.commit()
+        page = await list_events(db, 7, "india", 42, None, 1, search="nse:fixture",
+                                 stage="trend-pullback", source_filter="workflow")
+        assert page["workflow_id"] == 7001
+        assert page["next_before"] is None
+        assert len(page["items"]) == 1
+        assert page["items"][0]["stage"] == "trend-pullback"
+        assert not (await list_events(db, 7, "india", 42, None, 1, search="%_"))["items"]
+        with pytest.raises(HTTPException, match="No saved workflow"):
+            await list_events(db, 8, "india", 42, None, 1, search="NSE:FIXTURE")

@@ -852,10 +852,20 @@ async def get_auto_rebalance_events(
     portfolio: Literal["india", "indmoney_us"], sequence: int, response: Response,
     before: str | None = Query(default=None, max_length=120),
     limit: int = Query(default=50, ge=1, le=100),
+    search: str | None = Query(default=None, max_length=100),
+    stage: str | None = Query(default=None, max_length=48),
+    source_filter: Literal["workflow", "provider"] | None = Query(default=None),
+    sanitized: bool = Query(default=False),
     db: AsyncSession = Depends(get_async_db), current_user: User = Depends(get_current_user),
 ):
     response.headers["Cache-Control"] = "private, no-store"
-    return await workflow_events.list_events(db, current_user.id, portfolio, sequence, before, limit)
+    page = await workflow_events.list_events(db, current_user.id, portfolio, sequence, before, limit,
+                                              search=search, stage=stage, source_filter=source_filter)
+    if sanitized:
+        from app.domains.runs.log_export import safe_export_details
+        page["items"] = [{**event, "details": safe_export_details(event["details"])} for event in page["items"]]
+        page["sanitized"] = True
+    return page
 
 
 @router.post("/auto-rebalance-history/{portfolio}/{sequence}/events", status_code=204,

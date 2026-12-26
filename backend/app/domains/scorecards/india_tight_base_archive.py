@@ -17,7 +17,7 @@ from sqlalchemy import or_, select
 
 from app.domains.bottom_fishing import market as closing_market
 from app.domains.zerodha.upstox_quote_guard import redis_client
-from . import india_tight_base_identity, market_archive, technical_sources
+from . import chart_receipts, india_tight_base_identity, market_archive, technical_sources
 from .og_chart_advice import TIGHT_BASE_SESSIONS, TIGHT_BASE_WIDTH_SESSIONS
 from .research import download
 
@@ -162,12 +162,14 @@ async def index_action_history(db, identities, schedules, master, known_at):
     return await retain_closing_action_windows(db, wanted, first, last, known_at)
 
 
-async def bar_file(client, cache, venue, day, close, identities):
+async def bar_file(client, cache, venue, day, close, identities, *, trace=None):
     # Use a different key for the BSE CSV so existing consumers can still read the ZIP cache.
     version = 2 if venue == "BSE" else 1
     file_key = f"venue-file:v{version}:{venue}:{day}"
     url = market_archive.india_bar_url(venue, day)
     saved = await cache.get("tech3:" + file_key)
+    if trace is not None:
+        trace["cache"] = "hit" if saved else "miss"
     if saved:
         receipt = json.loads(saved)
         url = receipt.get("url", url)
@@ -176,33 +178,63 @@ async def bar_file(client, cache, venue, day, close, identities):
             raw = await asyncio.to_thread(gzip.decompress, raw)
     else:
         if not await cache.set(f"bottom:archive-prep:v1:{venue}:{day}", "1", nx=True, ex=RETRY_DELAY):
+            if trace is not None:
+                trace["reason"] = "shared_archive_lease"
             return None
         if not await cache.set("tech3:fetch:" + file_key, "1", nx=True, ex=25):
+            if trace is not None:
+                trace["reason"] = "archive_fetch_lease"
             return None
-        raw, url = await closing_market.venue_archive_download(client, venue, day)
+        raw, url = await closing_market.venue_archive_download(client, venue, day,
+            attempts=trace["attempts"] if trace is not None else None)
         receipt = {"url": url, "received_at": datetime.now(timezone.utc).isoformat(), "published_at": None}
+    parsed = {}
     found = await asyncio.to_thread(technical_sources.extract_archive, raw, venue, day, close, identities, url,
-                                    nse_series=market_archive.INDIA_EQUITY_SERIES)
-    if not saved and found:
+                                    nse_series=market_archive.INDIA_EQUITY_SERIES, diagnostics=parsed)
+    if trace is not None:
+        trace.update(url=chart_receipts.archive_url(url), session_rows=parsed["session_rows"],
+                     listings=chart_receipts.listing_receipt(identities, parsed["reasons"], found),
+                     received_at=receipt["received_at"])
+    if not saved:
         payload = await asyncio.to_thread(gzip.compress, raw, 1) if venue == "BSE" else raw
-        receipt["gzip" if venue == "BSE" else "zip"] = base64.b64encode(payload).decode("ascii")
-        await cache.set("tech3:" + file_key, json.dumps(receipt), ex=86400 * 7)
+        # A validated complete file with no exact match can still help a
+        # different capture. Short-lived, capped reuse; never cache bad bytes.
+        if found or len(payload) <= chart_receipts.MAX_EMPTY_CACHE_BYTES:
+            receipt["gzip" if venue == "BSE" else "zip"] = base64.b64encode(payload).decode("ascii")
+            await cache.set("tech3:" + file_key, json.dumps(receipt), ex=86400 * 7 if found else RETRY_DELAY)
     return {key: {**rows[0], "received_at": receipt["received_at"], "published_at": receipt.get("published_at")}
             for key, rows in found.items() if len(rows) == 1}
 
 
-async def recover_bar_file(client, cache, venue, day, close, identities):
+async def recover_bar_file(client, cache, venue, day, close, identities, *, trace=None):
     try:
         async with asyncio.timeout(12):
-            rows = await bar_file(client, cache, venue, day, close, identities)
+            rows = await bar_file(client, cache, venue, day, close, identities, trace=trace)
         if rows:
+            if trace is not None:
+                trace.update(status="received", matched=len(rows))
             return rows, None
         failure = "Archive check already in progress" if rows is None else "No matching bars"
-    except BadZipFile:
+        if rows is not None:
+            # Do not globally defer other exact identities when this specific
+            # group had no matches in a successfully parsed session file.
+            await cache.set(chart_receipts.batch_retry_key(venue, day, identities), "1", ex=RETRY_DELAY)
+            if trace is not None:
+                trace.update(status="unverified", reason="no_matching_bars", retry_seconds=RETRY_DELAY)
+            return {}, failure
+    except BadZipFile as exc:
         failure = "Response was not an exchange archive"
+        if trace is not None:
+            trace["error_type"] = type(exc).__name__
     except (httpx.HTTPError, TimeoutError, KeyError, TypeError, ValueError) as exc:
         failure = technical_sources.action_failure_reason(exc)
-    await cache.set(f"tech3:bar-retry:{venue}:{day}", "1", ex=RETRY_DELAY)
+        if trace is not None:
+            trace["error_type"] = type(exc).__name__
+    if trace is not None:
+        trace.update(status="deferred" if trace.get("reason") in {"shared_archive_lease", "archive_fetch_lease"} else "failed",
+                     reason=trace.get("reason", failure), retry_seconds=RETRY_DELAY)
+    if failure != "Archive check already in progress":
+        await cache.set(f"tech3:bar-retry:{venue}:{day}", "1", ex=RETRY_DELAY)
     return {}, failure
 
 
@@ -355,11 +387,19 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
             planned = sorted(needed_bars, key=priority)
             report["session_files_needed"] = len(planned)
             deferred = await cache.mget([f"tech3:bar-retry:{venue}:{day}" for venue, day in planned]) if planned else []
-            ready = [item for item, wait in zip(planned, deferred, strict=True) if not wait]
+            scoped = await cache.mget([chart_receipts.batch_retry_key(venue, day, needed_bars[venue, day])
+                                       for venue, day in planned]) if planned else []
+            ready = [item for item, wait, empty in zip(planned, deferred, scoped, strict=True) if not wait and not empty]
             report["session_files_deferred"] = len(planned) - len(ready)
+            traces = {}
             for venue, day in ready[:MAX_DATES_PER_CHECK]:
+                exact = needed_bars[venue, day]
+                trace = {"venue": venue, "session": day, "provider": venue + " exchange archive",
+                         "attempts": [], "listings": chart_receipts.listing_receipt(exact, dict.fromkeys(exact, "not_checked"), {})}
+                traces[venue, day] = trace
                 tasks[venue, day] = asyncio.create_task(
-                    recover_bar_file(client, cache, venue, day, schedules[venue][day], needed_bars[venue, day]))
+                    recover_bar_file(client, cache, venue, day, schedules[venue][day], exact, trace=trace))
+            report["session_file_receipts"] = list(traces.values())
             report["session_files_attempted"] = len(tasks)
             if missing_actions:
                 tasks["actions"] = asyncio.create_task(repair_action_receipt(
@@ -384,6 +424,7 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
             if source == "actions":
                 report["actions"] = "NSE " + technical_sources.action_failure_reason(outcome)
             else:
+                traces[source].update(status="failed", error_type=type(outcome).__name__)
                 failures["Archive check timed out" if isinstance(outcome, asyncio.CancelledError)
                          else technical_sources.action_failure_reason(outcome)] += 1
         elif source == "actions":
@@ -408,7 +449,8 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
                     split = splits.get(listing)
                     target = previous if split and day < split.effective else histories
                     target.setdefault(listing, {})[day] = row
-    await market_archive.store_bars(db, "india", identities, histories)
+    report["archive_rows_inserted"] = await market_archive.store_bars(db, "india", identities, histories)
     if previous:
-        await market_archive.store_bars(db, "india", {key: splits[key].previous_isin for key in previous}, previous)
+        report["archive_rows_inserted"] += await market_archive.store_bars(
+            db, "india", {key: splits[key].previous_isin for key in previous}, previous)
     return {**report, "session_files_used": received, "session_file_failures": dict(failures)}

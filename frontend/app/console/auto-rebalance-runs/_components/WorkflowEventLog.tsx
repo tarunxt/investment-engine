@@ -14,7 +14,7 @@ type WorkflowEvent = {
   details: Record<string, unknown>;
 };
 
-type EventPage = { items: WorkflowEvent[]; next_before: string | null };
+type EventPage = { workflow_id?: number; items: WorkflowEvent[]; next_before: string | null };
 
 const LABELS: Record<string, string> = {
   "workflow.created": "Run reserved",
@@ -28,6 +28,8 @@ const LABELS: Record<string, string> = {
   "fresh_scan.accepted": "Fresh Scan accepted",
   "screeners.dispatched": "Screeners selected",
   "screeners.price_retry": "US daily-price retry queued",
+  "chart.recovery_checked": "India chart recovery checked",
+  "chart.us_recovery_checked": "US chart recovery checked",
   "screener.started": "Screener attempt started",
   "screener.finished": "Screener attempt finished",
   "merge.saved": "Merged contenders saved",
@@ -64,7 +66,11 @@ export function WorkflowEventLog({ portfolio, sequence, active }: {
   const [before, setBefore] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [request, setRequest] = useState<{ before: string | null }>({ before: null });
+  const [search, setSearch] = useState("");
+  const [stage, setStage] = useState("");
+  const [sourceFilter, setSourceFilter] = useState("");
+  const [request, setRequest] = useState<{ before: string | null; search?: string; stage?: string; source?: string }>({ before: null });
+  const [workflowId, setWorkflowId] = useState<number | null>(null);
   const endpoint = URLs.runs.autoRebalanceHistoryDetail(portfolio, sequence) + "/events";
 
   useEffect(() => {
@@ -76,8 +82,12 @@ export function WorkflowEventLog({ portfolio, sequence, active }: {
       loading = true;
       setLoading(true);
       try {
-        const query = cursor ? "?" + new URLSearchParams({ before: cursor }) : "";
-        const page = await apiService.get<EventPage>(endpoint + query);
+        const params = new URLSearchParams();
+        if (cursor) params.set("before", cursor);
+        if (request.search) params.set("search", request.search);
+        if (request.stage) params.set("stage", request.stage);
+        if (request.source) params.set("source_filter", request.source);
+        const page = await apiService.get<EventPage>(endpoint + "?" + params);
         if (disposed) return;
         setItems(previous => {
           if (!cursor) return page.items;
@@ -85,6 +95,7 @@ export function WorkflowEventLog({ portfolio, sequence, active }: {
           return previous.concat(page.items.filter(item => !known.has(item.source + ":" + item.id)));
         });
         setBefore(page.next_before);
+        setWorkflowId(page.workflow_id ?? null);
         setError(null);
       } catch {
         if (!disposed) setError("The event log could not be loaded. The saved stage timeline is available below.");
@@ -104,11 +115,49 @@ export function WorkflowEventLog({ portfolio, sequence, active }: {
     };
   }, [active, endpoint, open, request]);
 
+  async function exportPage() {
+    try {
+      const params = new URLSearchParams({ sanitized: "true", limit: "100" });
+      if (request.search) params.set("search", request.search);
+      if (request.stage) params.set("stage", request.stage);
+      if (request.source) params.set("source_filter", request.source);
+      const page = await apiService.get<EventPage & { sanitized?: boolean }>(endpoint + "?" + params);
+      if (!page.sanitized) throw new Error("Sanitized export unavailable");
+      const href = URL.createObjectURL(new Blob([JSON.stringify(page, null, 2)], { type: "application/json" }));
+      const anchor = document.createElement("a");
+      anchor.href = href; anchor.download = `credx-${portfolio}-run-${sequence}-sanitized.json`;
+      anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+    } catch {
+      setError("Sanitized export could not be generated.");
+    }
+  }
+
   return (
     <details className="rounded-xl border bg-white p-4" onToggle={event => setOpen(event.currentTarget.open)}>
-      <summary className="cursor-pointer font-semibold">Workflow event log</summary>
-      <p className="my-3 text-sm text-slate-600">Saved workflow actions and provider calls, newest first. Times are in IST. Earlier runs may have only the stage timeline and provider diagnostics.</p>
-      <Button variant="outline" disabled={loading} onClick={() => setRequest({ before: null })}>Refresh events</Button>
+      <summary className="cursor-pointer font-semibold">Run Logs</summary>
+      <p className="my-3 text-sm text-slate-600">Saved workflow actions and provider calls, newest first. Run #{sequence}{workflowId !== null && ` · Workflow ID ${workflowId}`}. Earlier runs may have incomplete logs.</p>
+      <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
+        event.preventDefault();
+        setRequest({ before: null, search: search.trim(), stage: stage.trim(), source: sourceFilter });
+      }}>
+        <label className="flex flex-col gap-1 text-xs">Search events
+          <input className="rounded border p-2 text-sm" value={search} maxLength={100} onChange={e => setSearch(e.target.value)}
+            placeholder="Listing, provider, error or attempt" />
+        </label>
+        <label className="flex flex-col gap-1 text-xs">Stage / task
+          <input className="rounded border p-2 text-sm" value={stage} maxLength={48} onChange={e => setStage(e.target.value)}
+            placeholder="e.g. trend-pullback" />
+        </label>
+        <label className="flex flex-col gap-1 text-xs">Source
+          <select className="rounded border p-2 text-sm" value={sourceFilter} onChange={e => setSourceFilter(e.target.value)}>
+            <option value="">All</option><option value="workflow">Workflow</option><option value="provider">Provider</option>
+          </select>
+        </label>
+        <Button variant="outline" type="submit" disabled={loading}>Search</Button>
+        <Button variant="outline" type="button" disabled={loading} onClick={() => setRequest(previous => ({ ...previous, before: null }))}>Refresh events</Button>
+      </form>
+      <Button variant="outline" className="mt-2" disabled={loading} onClick={() => void exportPage()}>Export latest 100 matching events (sanitized)</Button>
       {loading && <p className="my-2 text-sm" role="status">Loading events…</p>}
       {error && <p className="my-2 text-sm text-rose-700" role="alert">{error}</p>}
       {!loading && !error && items.length === 0 && <p className="my-3 text-sm">No events are recorded for this workflow yet.</p>}
@@ -120,8 +169,9 @@ export function WorkflowEventLog({ portfolio, sequence, active }: {
           return <li className="py-3 text-sm" key={item.source + ":" + item.id}>
             <div className="flex flex-wrap gap-x-3 gap-y-1">
               <time className="tabular-nums text-slate-600" dateTime={item.occurred_at}>
-                {date ? displayTime.format(date) : "Time unavailable"}
+                {date ? displayTime.format(date) + " IST" : "Time unavailable"}
               </time>
+              {date && <span className="text-xs text-slate-500">{date.toISOString()} UTC</span>}
               <strong>{title}</strong>
               {item.stage && <span>{item.stage}</span>}
               {typeof item.details.status === "string" && <span>{item.details.status}</span>}
@@ -133,7 +183,7 @@ export function WorkflowEventLog({ portfolio, sequence, active }: {
           </li>;
         })}
       </ol>}
-      {before && <Button variant="outline" className="mt-3" disabled={loading} onClick={() => setRequest({ before })}>Load older events</Button>}
+      {before && <Button variant="outline" className="mt-3" disabled={loading} onClick={() => setRequest(previous => ({ ...previous, before }))}>Load older events</Button>}
     </details>
   );
 }

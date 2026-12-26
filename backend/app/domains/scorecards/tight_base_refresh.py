@@ -11,6 +11,8 @@ from sqlalchemy import JSON, case, cast, func, or_, select, type_coerce
 from sqlalchemy.orm import aliased
 
 from app.domains.auth.models import ActivityLog
+from app.domains.runs.models import AutoRebalanceWorkflow, AutoRebalanceWorkflowStage
+from app.domains.runs.workflow_events import record as record_workflow_event
 from app.domains.bottom_fishing import store
 from app.domains.zerodha.upstox_quote_guard import redis_client
 from .csv_import_format import read_csv
@@ -240,6 +242,24 @@ async def recheck(db, owner, upload, source, *, requested=False):
         row = add(db, owner, "india", scope, EVENT, data, upload["id"])
         await db.flush()
         outcome["chart_revision"] = row.id
+    # Link the capture through its authenticated immutable request row, not a
+    # time window. A manual/unbound capture remains independent.
+    capture = await db.get(ActivityLog, upload["id"])
+    if capture and capture.user_id == owner and capture.resource_id:
+        workflow_id = await db.scalar(select(AutoRebalanceWorkflow.id).join(
+            AutoRebalanceWorkflowStage, AutoRebalanceWorkflowStage.workflow_id == AutoRebalanceWorkflow.id
+        ).where(AutoRebalanceWorkflowStage.id == capture.resource_id,
+                AutoRebalanceWorkflow.user_id == owner, AutoRebalanceWorkflow.portfolio == "india"))
+        if workflow_id is not None:
+            report = coverage.get("archive_check") or {}
+            record_workflow_event(db, workflow_id, "chart.recovery_checked", scan,
+                capture_id=upload["id"], revision_id=outcome.get("chart_revision"),
+                checked_at=checked_at, capture_at=upload.get("data_as_of"),
+                status="partial" if coverage["unverified"] else "completed",
+                qualified=coverage["qualified"], unverified=coverage["unverified"],
+                excluded=coverage.get("excluded", 0), gaps=coverage.get("gaps", {}),
+                batch=coverage.get("recovery_batch", {}), archive_check=report,
+                unverified_listings=coverage.get("unverified_listings", []))
     await db.commit()
     return outcome
 
