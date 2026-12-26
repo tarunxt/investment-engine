@@ -577,6 +577,17 @@ def test_native_evidence_receipt_allows_bounded_no_signal_and_keeps_partial_unkn
     partial = {**packet, "indices": [{**index, "complete": False} for index in indices]}
     result = evaluate_row(row, report, market=market, cutoff=NOW, now=NOW, archived={}, evidence=partial)
     assert result["quality"] == "provisional" and result["score"] is None
+    assert result["analysis"].startswith("Partial official index coverage")
+    for overrides, phrase in [
+        ({"reviewed_channels": ["issuer_ir"]}, "Independent review not declared for: independent_news, regulators"),
+        ({"likelihood": None, "impact": None, "confidence": None}, "Explicit zero impact not supported or submitted"),
+        ({"recommendation": "Monitor"}, "Native recommendation does not establish No Exit Signal"),
+    ]:
+        incomplete = Assessment.model_validate({**data, **overrides})
+        disposition = evaluate_row(row, incomplete, market=market, cutoff=NOW, now=NOW, archived={}, evidence=packet)
+        assert disposition["quality"] == "provisional" and disposition["score"] is None
+        assert "alert" not in disposition and disposition["analysis"].startswith("Bounded official indices and documents verified")
+        assert phrase in disposition["analysis"]
     missing = evaluate_row(row, report, market=market, cutoff=NOW, now=NOW, archived={})
     assert missing["recommendation"] == "Unverified" and missing["score"] is None
     stale = {**packet, "indices": [{**index, "checked_at": (NOW - timedelta(days=1)).isoformat()} for index in indices]}
@@ -846,6 +857,10 @@ def test_native_rejected_review_preserves_diagnostics_without_promoting_score(ma
     assert saved["qualification_diagnostics"] == {
         "submitted_recommendation": "Unverified",
         "declared_reviewed_channels": ["issuer_ir"],
+        "missing_review_channels": ["independent_news", "regulators"],
+        "submitted_likelihood": 4,
+        "submitted_impact": 4,
+        "submitted_confidence": "medium",
         "coverage_digest_matches": True,
         "research_digest_matches": False,
         "official_documents": 0,
