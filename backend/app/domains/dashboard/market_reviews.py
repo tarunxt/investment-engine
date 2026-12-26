@@ -56,7 +56,10 @@ def edition_key(day: date, slot: Slot):
 
 
 def edition_id(day: date, slot: Slot):
-    return uuid5(NAMESPACE_URL, f"https://cred-x.in/dashboard/market-reviews/{edition_key(day, slot)}")
+    # Both generations of the 06:00 publisher compete for the same unique
+    # database key. Their receipt paths/topics and response shapes stay distinct.
+    storage_slot = "daily" if slot == "morning" else slot
+    return uuid5(NAMESPACE_URL, f"https://cred-x.in/dashboard/market-reviews/{edition_key(day, storage_slot)}")
 
 
 async def stored_receipt(db, day, slot: Slot):
@@ -141,6 +144,9 @@ async def save(request, db, *, day=None, requested_slot=None, owner_id=None, pre
     await db.commit()
     saved = await stored_receipt(db, edition.date, slot)
     if saved is None:
+        counterpart = {"morning": "daily", "daily": "morning"}.get(slot)
+        if counterpart and await stored_receipt(db, edition.date, counterpart):
+            raise HTTPException(409, "The 06:00 edition already exists under the other contract")
         raise HTTPException(503, "Could not confirm stored edition")
     if saved["sha256"] != digest:
         raise HTTPException(409, "A different edition is already archived")

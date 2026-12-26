@@ -86,7 +86,7 @@ def main():
                 print(json.dumps(json.load(response)))
         return
     if args.action == "contract":
-        print(json.dumps({"schema": (CombinedEdition if args.version == 2 else Edition).model_json_schema(), "us_sections": US_GROUPS, "columns": COLUMNS, "sectors": SECTORS,
+        print(json.dumps({"schema": (CombinedEdition if args.version == 2 else Edition).model_json_schema(), **({"us_sections": US_GROUPS} if args.version == 2 else {}), "columns": COLUMNS, "sectors": SECTORS,
                           "indices": sorted(INDICES), "dashboard": sorted(DASHBOARD)}, indent=2))
         return
     if not args.file:

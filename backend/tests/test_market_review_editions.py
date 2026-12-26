@@ -189,6 +189,10 @@ def test_combined_private_publication(tmp_path, monkeypatch):
             )
             assert post("publish", raw + b" ").status_code == 409
             assert client.post(base + "/publish", content=raw).status_code == 422
+        legacy = json.dumps(edition()).encode()
+        grants[DAY] = hashlib.sha256(legacy).hexdigest()
+        assert client.post(base + "/publish", content=legacy).status_code == 409
+        assert client.get(base + f"/receipts/{DAY}?slot=daily").status_code == 404
         detail = base + f"/{DAY}?slot=evening"
         assert client.get(detail).status_code == 401
         user = SimpleNamespace(

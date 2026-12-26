@@ -110,7 +110,7 @@ export function PortfolioReview({ portfolios }: { portfolios: Portfolios }) {
         const items = [...p.items].sort(
           (a, b) =>
             severity.indexOf(a.severity!) - severity.indexOf(b.severity!) ||
-            b.as_of.localeCompare(a.as_of),
+            Date.parse(b.as_of) - Date.parse(a.as_of),
         );
         return (
           <article className={styles.panel} key={m}>
