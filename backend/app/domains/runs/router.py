@@ -855,12 +855,20 @@ async def get_auto_rebalance_events(
     search: str | None = Query(default=None, max_length=100),
     stage: str | None = Query(default=None, max_length=48),
     source_filter: Literal["workflow", "provider"] | None = Query(default=None),
+    severity_filter: Literal["info", "warning", "error"] | None = Query(default=None),
+    provider_filter: str | None = Query(default=None, max_length=64),
+    error_code: str | None = Query(default=None, max_length=64),
+    retry_only: bool = Query(default=False),
+    since: datetime | None = Query(default=None),
+    until: datetime | None = Query(default=None),
     sanitized: bool = Query(default=False),
     db: AsyncSession = Depends(get_async_db), current_user: User = Depends(get_current_user),
 ):
     response.headers["Cache-Control"] = "private, no-store"
     page = await workflow_events.list_events(db, current_user.id, portfolio, sequence, before, limit,
-                                              search=search, stage=stage, source_filter=source_filter)
+                                              search=search, stage=stage, source_filter=source_filter,
+                                              severity_filter=severity_filter, provider_filter=provider_filter,
+                                              error_code=error_code, retry_only=retry_only, since=since, until=until)
     if sanitized:
         from app.domains.runs.log_export import safe_export_details
         page["items"] = [{**event, "details": safe_export_details(event["details"])} for event in page["items"]]
@@ -1123,13 +1131,17 @@ async def update_auto_rebalance_stage(
             and status in {"completed", "partial"} and existing_status not in AUTO_REBALANCE_TERMINAL_STATUSES):
         from app.domains.mails.completion_events import add_completion_event
         from app.domains.mails.completion_preferences import STOCK_STAGES, stock_segment
-        add_completion_event(db, user_id=current_user.id, payload={
+        outbox = add_completion_event(db, user_id=current_user.id, resource_id=workflow.id, payload={
             "schema_version": 1, "segment": stock_segment(portfolio), "stage": stage,
+            "workflow_sequence": workflow.sequence,
             "label": dict(STOCK_STAGES)[stage],
             "run_id": str(stage_record.run_id or f"{portfolio}:{sequence}"),
             "completed_at": stage_record.completed_at.isoformat(),
             "summary": f"{workflow.label}: {status}",
         })
+        await db.flush()
+        workflow_events.record(db, workflow.id, "notification.queued", stage,
+                               record_id=outbox.id, status="queued", run_id=stage_record.run_id)
     current_stage = workflow_events.stage_facts(stage_record)
     if current_stage != previous_stage:
         workflow_events.record(db, workflow.id, "stage.updated", stage,

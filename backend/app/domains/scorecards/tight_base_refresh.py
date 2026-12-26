@@ -12,7 +12,7 @@ from sqlalchemy.orm import aliased
 
 from app.domains.auth.models import ActivityLog
 from app.domains.runs.models import AutoRebalanceWorkflow, AutoRebalanceWorkflowStage
-from app.domains.runs.workflow_events import record as record_workflow_event
+from app.domains.runs.workflow_events import record as record_workflow_event, record_listing_batches
 from app.domains.bottom_fishing import store
 from app.domains.zerodha.upstox_quote_guard import redis_client
 from .csv_import_format import read_csv
@@ -252,14 +252,23 @@ async def recheck(db, owner, upload, source, *, requested=False):
                 AutoRebalanceWorkflow.user_id == owner, AutoRebalanceWorkflow.portfolio == "india"))
         if workflow_id is not None:
             report = coverage.get("archive_check") or {}
+            receipts = report.get("session_file_receipts", [])
             record_workflow_event(db, workflow_id, "chart.recovery_checked", scan,
                 capture_id=upload["id"], revision_id=outcome.get("chart_revision"),
                 checked_at=checked_at, capture_at=upload.get("data_as_of"),
                 status="partial" if coverage["unverified"] else "completed",
                 qualified=coverage["qualified"], unverified=coverage["unverified"],
                 excluded=coverage.get("excluded", 0), gaps=coverage.get("gaps", {}),
-                batch=coverage.get("recovery_batch", {}), archive_check=report,
-                unverified_listings=coverage.get("unverified_listings", []))
+                batch=coverage.get("recovery_batch", {}),
+                archive_check={key: value for key, value in report.items() if key != "session_file_receipts"})
+            for receipt in receipts:
+                record_workflow_event(db, workflow_id, "chart.archive_file_checked", scan,
+                    capture_id=upload["id"], revision_id=outcome.get("chart_revision"),
+                    archive_check=receipt)
+            record_listing_batches(db, workflow_id, "chart.listing_coverage", scan,
+                capture_id=upload["id"], revision_id=outcome.get("chart_revision"),
+                status="partial" if coverage["unverified"] else "completed",
+                listings=coverage.get("unverified_listings", []))
     await db.commit()
     return outcome
 

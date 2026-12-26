@@ -14,13 +14,30 @@ from app.domains.jobs.models import Job
 from app.domains.runs.models import AutoRebalanceWorkflow as Workflow
 from app.domains.runs.models import AutoRebalanceWorkflowEvent as Event
 from app.domains.runs.models import Run, RunJob
+from app.domains.runs.log_safety import safe_details, severity
 
 
 def record(db, workflow_id: int, event_type: str, stage: str | None = None, *, observation_id=None, **details):
     """Append scalar facts and references within the transaction that owns the action."""
     db.add(Event(workflow_id=workflow_id, event_type=event_type, stage=stage, observation_id=observation_id,
                  recorded_at=datetime.now(timezone.utc),
-                 details={name: value for name, value in details.items() if value is not None}))
+                 details=safe_details(details, workflow_id=workflow_id, stage=stage, write=True)))
+
+
+def record_listing_batches(db, workflow_id, event_type, stage, *, listings, **refs):
+    """Bound each event without arbitrarily truncating the overall roster.
+    
+    Each batch points to the same immutable capture/recovery evidence. There is
+    no provider fetch or new transaction; batch rows are added to the owning
+    transaction and the underlying full result remains separately authoritative.
+    """
+    size = 12
+    total = len(listings)
+    batches = (total + size - 1) // size
+    for offset in range(0, total, size):
+        record(db, workflow_id, event_type, stage, **refs,
+               batch_index=offset // size + 1, batch_count=batches,
+               coverage_count=total, listing_coverage=listings[offset:offset + size])
 
 
 class BrowserObservation(BaseModel):
@@ -108,6 +125,9 @@ def record_artifact(db, row, kind: str):
                formula_version=(result.get("policy") or {}).get("formula_version"),
                listings=len(rows), scored=sum(row.get("final") is not None for row in rows),
                eligible=sum(bool(row.get("trade_eligible")) for row in rows),
+               ineligible=sum(not bool(row.get("trade_eligible")) for row in rows),
+               unscored=sum(row.get("final") is None for row in rows),
+               holds=sum(str(row.get("action") or "").lower() == "hold" for row in rows),
                coverage=dict(Counter(row.get("status") or "unavailable" for row in rows)),
                actions=dict(Counter(row.get("action") or "unavailable" for row in rows)))
     else:
@@ -154,7 +174,10 @@ def _provider_details(event):
 
 
 async def list_events(db, owner: int, portfolio: str, sequence: int, before: str | None, limit: int,
-                      *, search: str | None = None, stage: str | None = None, source_filter: str | None = None):
+                      *, search: str | None = None, stage: str | None = None, source_filter: str | None = None,
+                      severity_filter: str | None = None, provider_filter: str | None = None,
+                      error_code: str | None = None, retry_only: bool = False,
+                      since: datetime | None = None, until: datetime | None = None):
     workflow_id = await db.scalar(select(Workflow.id).where(
         Workflow.user_id == owner, Workflow.portfolio == portfolio, Workflow.sequence == sequence,
     ))
@@ -183,10 +206,63 @@ async def list_events(db, owner: int, portfolio: str, sequence: int, before: str
             def contains(column):
                 return func.lower(cast(column, String)).contains(needle, autoescape=True)
             workflow_query = workflow_query.where(or_(contains(Event.event_type), contains(Event.stage),
-                                                       contains(Event.details)))
+                                                       and_(cast(Event.details["schema_version"].as_string(), String) == "2", contains(Event.details)),
+                                                       *(contains(Event.details[field].as_string()) for field in (
+                                                           "record_id", "run_id", "job_id", "capture_id", "revision_id",
+                                                           "status", "screener_id", "listing", "provider", "error_type"))))
             provider_query = provider_query.where(or_(*(contains(getattr(ProviderEvent, name)) for name in (
                 "event_id", "attempt_id", "job_id", "run_id", "event_kind", "stage", "phase", "status",
                 "requested_provider", "actual_provider", "http_status", "error_type"))))
+    # Use the same classification for database filtering and rendered rows.
+    workflow_status = Event.details["status"].as_string()
+    workflow_error = or_(workflow_status.in_(("failed", "error")),
+                         Event.details["error_type"].as_string().is_not(None),
+                         Event.details["error_code"].as_string().is_not(None))
+    workflow_warning = or_(workflow_status.in_(("partial", "waiting", "provisional", "identity_mismatch", "queued", "unverified", "superseded", "blocked", "interrupted", "cancelled")),
+                           Event.event_type.contains("retry"))
+    provider_error = or_(ProviderEvent.status.in_(("failed", "error")), ProviderEvent.error_type.is_not(None))
+    provider_warning = or_(ProviderEvent.status.in_(("partial", "waiting", "provisional", "identity_mismatch", "queued", "unverified", "superseded", "blocked", "interrupted", "cancelled")),
+                           ProviderEvent.event_kind.contains("retry"))
+    from sqlalchemy import case
+    if severity_filter:
+        workflow_level = case((workflow_error, "error"), (workflow_warning, "warning"), else_="info")
+        provider_level = case((provider_error, "error"), (provider_warning, "warning"), else_="info")
+        workflow_query = workflow_query.where(workflow_level == severity_filter)
+        provider_query = provider_query.where(provider_level == severity_filter)
+    if provider_filter:
+        name = provider_filter.strip().lower()
+        if name:
+            workflow_query = workflow_query.where(or_(*(func.lower(Event.details[key].as_string()) == name
+                for key in ("provider", "requested_provider", "actual_provider"))))
+            provider_query = provider_query.where(or_(func.lower(ProviderEvent.requested_provider) == name,
+                                                       func.lower(ProviderEvent.actual_provider) == name))
+    if error_code:
+        code = error_code.strip().lower()
+        if code:
+            workflow_query = workflow_query.where(or_(func.lower(Event.details["error_type"].as_string()) == code,
+                                                       func.lower(Event.details["error_code"].as_string()) == code,
+                                                       cast(Event.details["http_status"].as_integer(), String) == code))
+            provider_query = provider_query.where(or_(func.lower(ProviderEvent.error_type) == code,
+                                                       cast(ProviderEvent.http_status, String) == code))
+    if retry_only:
+        workflow_query = workflow_query.where(or_(Event.event_type.contains("retry"),
+                                                  Event.details["retry"].as_boolean().is_(True),
+                                                  Event.details["attempt"].as_integer() > 1))
+        provider_query = provider_query.where(or_(ProviderEvent.retry_of_attempt_id.is_not(None),
+                                                  ProviderEvent.job_attempt > 1))
+    def utc_time(value):
+        if value is None:
+            return None
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+    since, until = utc_time(since), utc_time(until)
+    if since is not None and until is not None and since > until:
+        raise HTTPException(422, "Run log start must not be after end.")
+    if since is not None:
+        workflow_query = workflow_query.where(Event.recorded_at >= since)
+        provider_query = provider_query.where(func.coalesce(ProviderEvent.finished_at, ProviderEvent.started_at) >= since)
+    if until is not None:
+        workflow_query = workflow_query.where(Event.recorded_at <= until)
+        provider_query = provider_query.where(func.coalesce(ProviderEvent.finished_at, ProviderEvent.started_at) <= until)
     if source_filter == "workflow":
         provider_query = provider_query.where(literal(False))
     elif source_filter == "provider":
@@ -213,9 +289,12 @@ async def list_events(db, owner: int, portfolio: str, sequence: int, before: str
         item = {"id": row.key, "source": row.source,
                 "occurred_at": row.occurred_at.replace(tzinfo=timezone.utc) if row.occurred_at.tzinfo is None else row.occurred_at}
         if row.source == "workflow" and (event := events.get(row.key)):
-            items.append({**item, "type": event.event_type, "stage": event.stage, "details": event.details})
+            details = safe_details(event.details)
+            items.append({**item, "type": event.event_type, "stage": event.stage,
+                          "severity": severity(event.event_type, details), "details": details})
         elif row.source == "provider" and (event := provider.get(row.key)):
+            details = safe_details(_provider_details(event))
             items.append({**item, "type": "provider." + event.event_kind,
-                          "stage": event.stage, "details": _provider_details(event)})
+                          "stage": event.stage, "severity": severity(event.event_kind, details), "details": details})
     return {"portfolio": portfolio, "sequence": sequence, "workflow_id": workflow_id, "items": items,
             "next_before": _key(page[-1]) if len(ordered) > limit else None}

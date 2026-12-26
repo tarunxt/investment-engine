@@ -45,3 +45,32 @@ actual DB/TOAST/index and cache bytes at realistic retry rates; no additional
 logging service. No automatic deletion of existing history. Production root
 disk was observed at 96% used; retention and safe release are blocking gates,
 not waived by unit tests. No extra cost or order execution authorized.
+
+### 26 December 2026 — continued validation
+
+Acceptance is frozen on draft PR #1968 (CX-C01 through CX-A01).
+AWS SSM read-only measurement recorded 13,827 existing workflow events and
+4,939,776 bytes total relation size (JSON uses EXTENDED storage). Seventeen
+India and three US saved processing workflows had no event rows; queue records
+without events are not proof of current worker execution. Cache-only cleanup
+reclaimed 529,838,080 bytes, leaving 5,482,430,464 bytes available, about 95%
+root utilization. All three checked app/recovery services remained active.
+No storage tier, disk size, paid service or infrastructure access rule changed.
+Another 1,504,376,488 bytes are duplicate immutable pack contents; no pack
+mutation performed as of this evidence. Keep historical audit paths intact.
+
+Candidate extends the existing event ledger, shared sanitized write/read/export
+projection, bounded detail size and per-listing batch receipts; it adds linked
+stage-2-triggered native Threat request/claim/checkpoint/publication and normal
+workflow notification receipts. Independent periodic threats remain out of the
+rebalance trace. The old history is unmodified. Four projection unit tests and
+four chart receipt tests passed locally; full app integration, new four-stage
+replay, independent monitoring coverage, worker restart/rollback, retention
+rotation and live verification of the candidate remain open.
+
+Authenticated baseline only: India #360 history shows completed but detailed
+auditing returned "Unable to reach the backend API right now"; US #191 failed
+because all three rule screeners lacked a trusted complete listing directory:
+Nasdaq/NASDAQ, NYSE, NYSEAMERICAN timeouts and incomplete SEC directory. These
+are saved live facts, not proof of a corrected chart revision or deployed fix.
+No paid model replay, broker order, or weakening of qualification occurred.

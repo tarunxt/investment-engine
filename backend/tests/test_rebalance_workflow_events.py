@@ -40,12 +40,16 @@ async def test_chronology_keeps_provider_failures_and_deduplicates_retried_write
         await save_observation(db, 7, "india", 42, browser)
 
         first = await list_events(db, 7, "india", 42, None, 2)
-        second = await list_events(db, 7, "india", 42, first["next_before"], 2)
-        items = first["items"] + second["items"]
-        assert [item["type"] for item in items] == [
+        items = first["items"]
+        cursor = first["next_before"]
+        while cursor:
+            next_page = await list_events(db, 7, "india", 42, cursor, 2)
+            items += next_page["items"]
+            cursor = next_page["next_before"]
+        assert [item["type"] for item in items if item["type"] != "notification.queued"] == [
             "browser.basket", "workflow.updated", "stage.updated", "provider.finished",
         ]
-        assert second["next_before"] is None
+        assert sum(item["type"] == "notification.queued" for item in items) <= 1
         assert items[-1]["details"]["http_status"] == 402
         assert items[-1]["details"]["requested_model"] == "requested"
         assert "actual_model" not in items[-1]["details"]
@@ -119,3 +123,35 @@ async def test_run_log_search_applies_before_pagination_and_is_owner_scoped(audi
         assert not (await list_events(db, 7, "india", 42, None, 1, search="%_"))["items"]
         with pytest.raises(HTTPException, match="No saved workflow"):
             await list_events(db, 8, "india", 42, None, 1, search="NSE:FIXTURE")
+
+
+@pytest.mark.anyio
+async def test_both_markets_batched_logs_filters_and_sanitized_legacy(audit_db):
+    from app.domains.runs.workflow_events import record, record_listing_batches
+    from app.domains.runs.models import AutoRebalanceWorkflowEvent
+    async with audit_db.sessions() as db:
+        db.add(AutoRebalanceWorkflow(id=7002, user_id=7, portfolio="indmoney_us",
+                                     sequence=43, label="US Run #43"))
+        await db.flush()
+        for workflow, venue in [(7001, "NSE"), (7002, "NASDAQ")]:
+            record(db, workflow, "chart.recovery_checked", "screeners",
+                   provider="fixture", status="failed", error_type="TimeoutError",
+                   attempt=2, http_status=504, capture_id=123, access_token="untrusted-marker")
+            record_listing_batches(db, workflow, "chart.listing_coverage", "screeners",
+                capture_id=123, attempt=2, status="partial",
+                listings=[{"listing": f"{venue}:X{i}", "missing_sessions": ["2026-12-24"]} for i in range(31)])
+        db.add(AutoRebalanceWorkflowEvent(workflow_id=7001, event_type="legacy.fixture",
+            stage="screeners", recorded_at=START, details={"api_key": "untrusted-marker", "status": "partial"}))
+        await db.commit()
+        for market, sequence, venue in [("india", 42, "NSE"), ("indmoney_us", 43, "NASDAQ")]:
+            page = await list_events(db, 7, market, sequence, None, 100,
+                severity_filter="error", provider_filter="fixture", error_code="504", retry_only=True)
+            assert len(page["items"]) == 1
+            assert page["items"][0]["details"]["attempt"] == 2
+            assert page["items"][0]["severity"] == "error"
+            page = await list_events(db, 7, market, sequence, None, 100, search=f"{venue}:X30")
+            assert len(page["items"]) == 1
+            assert page["items"][0]["details"]["batch_count"] == 3
+            assert not (await list_events(db, 7, market, sequence, None, 100, search="untrusted-marker"))["items"]
+            with pytest.raises(HTTPException, match="No saved workflow"):
+                await list_events(db, 8, market, sequence, None, 100)

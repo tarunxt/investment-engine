@@ -25,7 +25,7 @@ const labels = {
 type Status = keyof typeof labels;
 type Market = "india" | "us";
 type HoldingsQuality = { complete: number; provisional: number; unassessed: number };
-type Assessment = {
+export type NativeThreatAssessment = {
   row_id: string;
   listing: string;
   identity: string | null;
@@ -35,10 +35,15 @@ type Assessment = {
   confidence: string | null;
   recommendation: string;
   analysis: string;
+  quality?: "complete" | "provisional" | "unassessed";
+  coverage_note?: string;
+  coverage_digest?: string;
+  coverage_gap?: string;
+  coverage_indices?: {channel: string; source_url: string; checked_at: string; complete: boolean; documents_complete?: boolean; reason: string}[];
   horizon?: string;
   changes?: string | null;
   sources: {
-    url: string; published_at: string; checked_at: string; fact: string; archive_match: boolean;
+    url: string | null; published_at: string; checked_at: string; fact: string; archive_match: boolean; rejection?: string;
   }[];
 };
 
@@ -59,7 +64,11 @@ export type NativeThreatReceipt = {
   published_at?: string | null;
   finished_at?: string | null;
   result_digest?: string | null;
-  rows?: Assessment[];
+  universe_quality?: HoldingsQuality | null;
+  evidence_rows?: number;
+  evidence_digest?: string | null;
+  is_evidence_correction?: boolean;
+  rows?: NativeThreatAssessment[];
 };
 
 function useReceipt(market: Market, sequence?: number | null, details = false, requestId?: string | null) {
@@ -142,7 +151,10 @@ export function NativeThreatStage({market, sequence}: {market: Market; sequence?
       ["Last Run", publicationTime ? formatCompactStageTime(receipt?.published_at) + " IST" : startTime && live
         ? `${queued ? "Queued" : "Started"} ${formatCompactStageTime(start)} IST` : null],
       ["LLM Used", receipt?.scheduler_identity],
-      ["Stocks Analyzed", total ? `${analyzed ?? "—"}/${total}` : null],
+      ["Holdings Analyzed", total ? `${analyzed ?? "—"}/${total}` : null],
+      ["Frozen Universe", receipt?.expected != null && publicationTime ? `${receipt.assessed ?? 0}/${receipt.expected} assessed (holdings + contenders)` : null],
+      ["Universe Quality", receipt?.universe_quality ? `${receipt.universe_quality.complete} complete · ${receipt.universe_quality.provisional} provisional · ${receipt.universe_quality.unassessed} unassessed` : null],
+      ["Evidence Checkpoints", receipt?.evidence_rows == null ? null : `${receipt.evidence_rows}/${receipt.expected ?? "—"}`],
       ["Score Quality", qualityMatches ? `${quality.complete} complete · ${quality.provisional} provisional · ${quality.unassessed} unassessed` : null],
       ["Duration", startTime ? <RuleTileDuration startedAt={start} finishedAt={receipt?.published_at ?? receipt?.finished_at} live={live}/> : null],
     ]}/>
@@ -151,6 +163,8 @@ export function NativeThreatStage({market, sequence}: {market: Market; sequence?
         ["Workflow run", sequence ? `#${sequence}` : null],
         ["Stage 2 revision", receipt?.revision_id ? `#${receipt.revision_id}` : null],
         ["Request", receipt?.request_id],
+        ["Evidence Digest", receipt?.evidence_digest],
+        ["Correction", receipt?.is_evidence_correction ? "Original receipt preserved" : null],
       ]}/>}
     </div>
   </article>;
@@ -171,6 +185,7 @@ export function NativeThreatRun({market}: {market: Market}) {
       {receipt?.revision_id && ` · Stage 2 revision #${receipt.revision_id}`}
       {receipt?.published_at && ` · Published ${formatApiTimestamp(receipt.published_at)}`}</p>
     {receipt?.detail && <p className="text-sm">{receipt.detail}</p>}
+    {receipt?.published_at && <p className="text-sm">{receipt.assessed ?? 0}/{receipt.expected ?? "—"} frozen rows assessed · {receipt.holdings_quality ? `${receipt.holdings_quality.complete + receipt.holdings_quality.provisional}/${receipt.holdings_expected} holdings` : "Holding coverage unavailable"} · {receipt.evidence_rows ?? 0} evidence checkpoints</p>}
     {!!rows?.length && <div className="overflow-x-auto"><table className="w-full min-w-[44rem] text-left text-sm">
       <thead className="bg-slate-50"><tr>{["Listing", "Threat score", "Exit review", "Evidence"].map(label =>
         <th className="p-2" scope="col" key={label}>{label}</th>)}</tr></thead>
@@ -181,14 +196,15 @@ export function NativeThreatRun({market}: {market: Market}) {
         <td className="whitespace-nowrap p-2">{row.score == null ? "Unavailable" : `${row.score}/100`}
           {row.confidence && <p className="text-xs">{row.confidence} confidence</p>}
         </td>
-        <td className="p-2">{row.recommendation}{row.horizon && <p className="text-xs">{row.horizon}</p>}</td>
-        <td className="p-2"><p>{row.analysis}</p>{row.changes && <p className="text-xs">{row.changes}</p>}
+        <td className="p-2">{row.recommendation}{row.quality && <p className="text-xs capitalize">{row.quality}</p>}{row.horizon && <p className="text-xs">{row.horizon}</p>}</td>
+        <td className="p-2"><p>{row.analysis}</p>{row.coverage_note && <p className="text-xs">{row.coverage_note}</p>}{row.coverage_gap && <p className="text-xs">{row.coverage_gap}</p>}
+          {!!row.coverage_indices?.length && <details><summary>Official index coverage</summary>{row.coverage_indices.map((index, i) => <p className="text-xs" key={i}>{index.channel} · {index.complete && index.documents_complete ? "Covered" : "Limited"} · {index.reason} · Checked {formatApiTimestamp(index.checked_at)} {index.source_url?.startsWith("https://") && <a className="underline" href={index.source_url} target="_blank" rel="noreferrer">Index</a>}</p>)}</details>}{row.changes && <p className="text-xs">{row.changes}</p>}
           {!!row.sources.length && <details>
             <summary className="cursor-pointer underline">{row.sources.length} {row.sources.length === 1 ? "source" : "sources"}</summary>
             <ul className="space-y-2 py-2 text-xs">{row.sources.map((source, index) =>
               <li key={`${source.url}:${index}`}>{source.fact}
                 <p>Published {formatApiTimestamp(source.published_at)} · Checked {formatApiTimestamp(source.checked_at)}</p>
-                <a href={source.url} target="_blank" rel="noreferrer" className="underline">{source.archive_match ? "Verified primary source" : "Research source"}</a>
+                {source.url?.startsWith("https://") && <a href={source.url} target="_blank" rel="noreferrer" className="underline">{source.archive_match ? "Archived source match" : "Unqualified research source"}</a>}{source.rejection && <p>{source.rejection}</p>}
               </li>)}</ul>
           </details>}
         </td>
@@ -196,3 +212,4 @@ export function NativeThreatRun({market}: {market: Market}) {
     </table></div>}
   </section>;
 }
+

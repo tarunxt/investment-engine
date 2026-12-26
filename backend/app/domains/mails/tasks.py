@@ -86,6 +86,21 @@ def wakeup_details(session, row, data):
     return waiting, scorecard_wakeup.ACTION, "Stage 3 input request"
 
 
+def record_workflow_delivery(session, row, data, status, *, error_type=None):
+    """Link only explicitly identified stock workflow notifications."""
+    if "workflow_sequence" not in data or row.resource_id is None:
+        return
+    from app.domains.runs.models import AutoRebalanceWorkflow
+    from app.domains.runs.workflow_events import record
+    from app.domains.mails.completion_preferences import stock_segment
+    workflow = session.get(AutoRebalanceWorkflow, row.resource_id)
+    if (workflow is None or workflow.user_id != row.user_id or workflow.sequence != data["workflow_sequence"]
+            or stock_segment(workflow.portfolio) != data.get("segment")):
+        return
+    record(session, workflow.id, "notification.delivery", data.get("stage"),
+           record_id=row.id, status=status, delivery_id=data.get("delivery_id"), error_type=error_type)
+
+
 def deliver_event(task, event_id, *, subject_only):
     # Prevent parallel beat recovery/redelivery from racing the SMTP reservation.
     client = redis.from_url(settings.redis_url)
@@ -107,6 +122,7 @@ def deliver_event(task, event_id, *, subject_only):
                 row.action = "completion.failed"
                 data["error"] = "Completion email recipient is unavailable"
                 row.details = json.dumps(data)
+                record_workflow_delivery(session, row, data, "failed", error_type="RecipientUnavailable")
                 session.commit()
                 logger.error("Completion %s has no recipient", event_id)
                 return
@@ -143,6 +159,8 @@ def deliver_event(task, event_id, *, subject_only):
                 data["error"] = delivery.result.summary
                 logger.error("Completion email %s failed: %s", event_id, delivery.result.summary)
             row.details = json.dumps(data)
+            record_workflow_delivery(session, row, data, "completed" if delivery.result.sent else "failed",
+                                     error_type=None if delivery.result.sent else "DeliveryFailed")
             session.commit()
     except Exception as exc:
         logger.exception("Completion email task failed for %s", event_id)
@@ -164,3 +182,4 @@ def recover_completion_emails():
         ).order_by(ActivityLog.id).limit(100)).all()
     for event_id, details in pending:
         completion_delivery_task(details).delay(event_id)
+

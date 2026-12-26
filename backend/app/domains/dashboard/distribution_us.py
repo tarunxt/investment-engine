@@ -19,7 +19,13 @@ log = logging.getLogger(__name__)
 DAY = 86400
 REQUEST_INTERVAL_MS = 200
 ECB_RATES = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml"
-SEC_VENUES = {"Nasdaq": "NASDAQ", "NYSE": "NYSE", "NYSE American": "NYSEAMERICAN"}
+# SEC exchange registry / EDGAR codes identify these as the same registered
+# NYSE American exchange. Keep aliases exact; never map NYSE Arca, OTC or
+# unknown venues. Cross-venue issuer/coverage gates still apply.
+SEC_VENUES = {"Nasdaq": "NASDAQ", "NYSE": "NYSE", "NYSE American": "NYSEAMERICAN",
+              "AMEX": "NYSEAMERICAN", "NYSEAMER": "NYSEAMERICAN",
+              "NYSE American LLC": "NYSEAMERICAN", "NYSE MKT": "NYSEAMERICAN",
+              "NYSE MKT LLC": "NYSEAMERICAN", "NYSE Amex": "NYSEAMERICAN"}
 FORMS = {"10-K", "10-Q", "20-F", "40-F", "6-K"}
 TAGS = {
     "P/E": (

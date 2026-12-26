@@ -10,7 +10,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi import Request as HTTPRequest
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import AwareDatetime, model_validator
+from pydantic import AwareDatetime, Field, model_validator
 from sqlalchemy import select
 
 from app.core.config import settings
@@ -19,7 +19,8 @@ from app.domains.scorecards.universe import digest
 from app.infrastructure.database.session import get_async_db
 
 from . import native_threat as relay
-from .native_threat_evidence import Publication, PublicationScope, RelayModel, evaluate
+from .native_threat_evidence import (Publication, PublicationScope, RelayModel, NativeResearchRow, LOOKBACK, PRIMARY,
+                                     host_group, evaluate)
 from .native_threat_model import NativeThreatRequest as Request
 from .native_threat_proof import ATTEMPT_HEADER, BRANCH, DIGEST_PATTERN, HEADER, TOKEN_PATTERN, receipt_path, worker_digest
 
@@ -33,6 +34,19 @@ class WorkerAccess:
     owner: int
     request_id: UUID | None = None
     attempt: int | None = None
+
+
+class Ready(PublicationScope):
+    # Optional bounded server-owned evidence checkpoint over the existing
+    # admitted route. No arbitrary URLs or additional recovery routes.
+    collect_rows: list[str] | None = Field(default=None, min_length=1, max_length=8)
+    research_rows: list[NativeResearchRow] | None = Field(default=None, min_length=1, max_length=12)
+
+    @model_validator(mode="after")
+    def checkpoint_kind(self):
+        if self.collect_rows is not None and self.research_rows is not None:
+            raise ValueError("Use one evidence checkpoint type at a time")
+        return self
 
 
 class Claim(RelayModel):
@@ -156,11 +170,14 @@ async def claim(body: Claim, response: Response, access: WorkerAccess = Depends(
             continue
         if not await relay.request_is_current(db, request):
             request.status, request.detail = "superseded", "The saved roster or accepted Stage 2 revision changed."
+            relay.record_stage_event(db, request, "threat.superseded", status="superseded")
             packets.append(relay.receipt(request, now))
             continue
         request.attempts += 1
         request.status, request.claimed_at = "running", now
         request.lease, request.lease_until = str(uuid4()), min(now + relay.LEASE_TIME, utc_stamp(request.expires_at))
+        relay.record_stage_event(db, request, "threat.claimed", status="running", started_at=now.isoformat(),
+                                 listings=len(request.roster), retry=request.attempts > 1)
         evidence = await relay.archived_evidence(db, request)
         rows = [{**row, "saved_primary_evidence": list(evidence.get((row["listing"], row["identity"]), {}).values())[:10]}
                 for row in request.roster]
@@ -183,13 +200,69 @@ async def require_publication_scope(db, request, body, now):
 
 
 @router.post("/requests/{request_id}/ready")
-async def ready(request_id: UUID, body: PublicationScope, response: Response,
+async def ready(request_id: UUID, body: Ready, response: Response,
                 access: WorkerAccess = Depends(admitted_owner), db=Depends(get_async_db)):
     response.headers["Cache-Control"] = "private, no-store"
     now = datetime.now(UTC)
     request = await owned_request(db, access, request_id, lock=True)
     await require_publication_scope(db, request, body, now)
-    request.status = "publishing"
+    if body.research_rows is not None:
+        indexed = {row["row_id"]: row for row in request.roster}
+        saved = dict((request.result or {}).get("research_packet", {}))
+        seen = set()
+        cutoff = utc_stamp(request.requested_at)
+        for row in body.research_rows:
+            original = indexed.get(row.row_id)
+            if (not original or row.row_id in seen or
+                    (row.listing, row.identity) != (original["listing"], original["identity"])):
+                raise HTTPException(422, "Research checkpoint disagrees with frozen listing identity.")
+            seen.add(row.row_id)
+            records = []
+            for source in row.sources:
+                group = host_group(source.url, request.market)
+                index_group = host_group(source.index_url, request.market) if source.index_url else None
+                in_window = source.published_at is not None and cutoff - LOOKBACK <= source.published_at <= cutoff
+                checked = utc_stamp(request.claimed_at) <= source.checked_at <= now and (source.published_at is None or source.published_at <= source.checked_at)
+                # Native observations are retained with explicit provenance.
+                # Never fetch submitted URLs, treat them as an official archive
+                # match, or permit one to create a critical alert.
+                records.append({**source.model_dump(mode="json"), "url": source.url if group else None,
+                                "index_url": source.index_url if index_group in PRIMARY[request.market] else None,
+                                "primary": group in PRIMARY[request.market],
+                                "eligible_context": bool(row.identity and group and in_window and checked),
+                                "window_match": in_window, "retrieval_match": checked,
+                                "verification": "native_research_only"})
+            value = {"listing": row.listing, "identity": row.identity, "sources": records}
+            value["digest"] = digest(value)
+            if row.row_id in saved and saved[row.row_id]["digest"] != value["digest"]:
+                raise HTTPException(409, "Research checkpoint already exists for this row.")
+            saved[row.row_id] = value
+        request.result = {**(request.result or {}), "research_packet": saved}
+        relay.record_stage_event(db, request, "threat.research_checkpoint", status="running",
+                                 rows=len(seen), total_rows=len(saved), evidence_hash=digest([saved[key]["digest"] for key in sorted(seen)]))
+        await db.commit()
+        return {"request_id": str(request_id), "research_digests": {key: saved[key]["digest"] for key in seen}}
+    if body.collect_rows is not None:
+        indexed = {row["row_id"]: row for row in request.roster}
+        if len(set(body.collect_rows)) != len(body.collect_rows) or any(key not in indexed for key in body.collect_rows):
+            raise HTTPException(422, "Evidence collection must match unique frozen rows.")
+        # Save before native scoring; retry an identical batch without another
+        # network read. The same claim and containment gate apply.
+        saved = dict((request.result or {}).get("evidence_packet", {}))
+        pending = [indexed[key] for key in body.collect_rows if key not in saved]
+        if pending:
+            from .native_threat_collection import collect
+            collected = await collect(request.market, pending, utc_stamp(request.requested_at))
+            await require_publication_scope(db, request, body, datetime.now(UTC))
+            saved.update(collected)
+            request.result = {**(request.result or {}), "evidence_packet": saved}
+            relay.record_stage_event(db, request, "threat.evidence_checkpoint", status="running",
+                                     rows=len(pending), total_rows=len(saved))
+        await db.commit()
+        return {"request_id": str(request_id), "evidence": {key: saved[key] for key in body.collect_rows if key in saved}}
+    if request.status != "publishing":
+        request.status = "publishing"
+        relay.record_stage_event(db, request, "threat.publication_ready", status="publishing")
     await db.commit()
     return relay.receipt(request, now)
 
@@ -208,7 +281,9 @@ async def publish(request_id: UUID, body: Publication, response: Response,
     await require_publication_scope(db, request, body, now)
     try:
         status, result = evaluate(request.roster, body, cutoff=utc_stamp(request.requested_at), now=now,
-                                  archived=await relay.archived_evidence(db, request))
+                                  archived=await relay.archived_evidence(db, request),
+                                  evidence=(request.result or {}).get("evidence_packet"),
+                                  research=(request.result or {}).get("research_packet"))
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     if settings.native_threat_scheduler_identity:
@@ -216,6 +291,9 @@ async def publish(request_id: UUID, body: Publication, response: Response,
     request.status, request.result, request.result_digest = status, result, result_digest
     request.detail = relay.FAILURES.get(body.failure)
     request.published_at = now
+    relay.record_stage_event(db, request, "threat.published", status=status, finished_at=now.isoformat(),
+                             assessed=result.get("assessed", 0), listings=len(request.roster),
+                             result_digest=result_digest, reason=body.failure)
     await db.commit()
     return relay.receipt(request, now)
 
@@ -225,3 +303,5 @@ async def read_receipt(request_id: UUID, response: Response, access: WorkerAcces
                        db=Depends(get_async_db)):
     response.headers["Cache-Control"] = "private, no-store"
     return relay.receipt(await owned_request(db, access, request_id), datetime.now(UTC))
+
+
