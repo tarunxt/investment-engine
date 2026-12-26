@@ -7001,6 +7001,7 @@ ${zerodhaExecutionMode === "direct_market"
     };
 
     const latestIndia = latestHistory(historyByPortfolio.zerodha);
+    const latestUs = latestHistory(historyByPortfolio.indmoneyUs);
     setSavedRunCosts(current => {
       const next = { ...current };
       for (const portfolio of ["zerodha", "indmoneyUs"] as const) {
