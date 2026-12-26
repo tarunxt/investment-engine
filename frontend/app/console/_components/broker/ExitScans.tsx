@@ -7,7 +7,7 @@ import { apiService } from "@/services/api";
 import { ProtectiveShadow } from "@/components/scorecards/ProtectiveShadow";
 import { NativeThreatRun, NativeThreatRows, ThreatEvidenceContext, type NativeThreatAssessment, type ThreatContextRecord, type ThreatContextCheck, type NativeThreatReceipt } from "@/components/shared/NativeThreatStage";
 import { formatDuration } from "@/components/shared/WorkflowStageTile";
-import { NativeThreatReceiptMetrics } from "@/components/shared/NativeThreatReceiptMetrics";
+import { NativeThreatReceiptMetrics, nativeHoldingCoverage } from "@/components/shared/NativeThreatReceiptMetrics";
 import type { ProtectiveShadowProposal } from "@/lib/independentScorecards";
 
 export type ExitMarket = "india" | "us";
@@ -141,8 +141,13 @@ export function ExitRiskCell({state, listing, identity, market}: {state: ReturnT
 }
 
 function StateHeader({track, total}: {track: Track; total: number}) {
+  const nativeCoverage = nativeHoldingCoverage(track.receipt);
   return <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
-    <strong>{track.status} · {track.assessed}/{total} holdings independently assessed</strong>
+    <strong>{track.status} · {nativeCoverage
+      ? `${nativeCoverage.assessed}/${nativeCoverage.total} holdings assessed in the native report`
+      : `${track.assessed}/${total} holdings independently assessed`}</strong>
+    {nativeCoverage && (nativeCoverage.assessed !== track.assessed || nativeCoverage.total !== total) &&
+      <p className="text-xs">{track.assessed}/{total} current broker holdings linked to a native assessment</p>}
     <p>{track.blocker}</p>{track.ledger && <p className="text-xs">{track.ledger}</p>}
     {track.receipt?.published_at && <p className="text-xs">Native publication {time(track.receipt.published_at)}
       {track.receipt.scheduled_for && <> · Scheduled slot {time(track.receipt.scheduled_for)}</>}
