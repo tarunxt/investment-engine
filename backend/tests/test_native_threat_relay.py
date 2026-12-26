@@ -636,6 +636,24 @@ def test_index_without_document_and_discovery_context_are_not_archived_matches(m
     assert "alert" not in result
 
 
+def test_sec_index_accepts_exact_edgar_xml_path_but_rejects_traversal():
+    from app.domains.portfolio_events.native_threat_collection import sec_index
+
+    row = {"listing": "NASDAQ:ABC", "identity": 'us:["SEC:123:ABC","XNAS","ABC"]'}
+    payload = {"cik": 123, "tickers": ["ABC"], "exchanges": ["Nasdaq"],
+               "filings": {"recent": {"acceptanceDateTime": [
+                   (NOW - timedelta(hours=1)).isoformat(), (NOW - timedelta(days=8)).isoformat()],
+                   "form": ["144", "8-K"], "accessionNumber": ["0000000123-26-000001", "0000000123-26-000002"],
+                   "primaryDocument": ["xsl144X01/primary_doc.xml", "ordinary.htm"]}}}
+    result = sec_index(row, payload, 123, NOW, NOW)
+    assert result["complete"] and len(result["records"]) == 1
+    assert result["records"][0]["source_url"] == "https://www.sec.gov/Archives/edgar/data/123/000000012326000001/xsl144X01/primary_doc.xml"
+    for doc in ("../primary_doc.xml", "xsl/../../secret.xml", "https://example.test/primary_doc.xml", "xsl/%2e%2e.xml"):
+        payload["filings"]["recent"]["primaryDocument"][0] = doc
+        result = sec_index(row, payload, 123, NOW, NOW)
+        assert not result["complete"] and not result["records"]
+
+
 def test_sec_identity_requires_unique_directory_and_exact_issuer_venue():
     from app.domains.portfolio_events.native_threat_collection import sec_identity_candidates, sec_identity_row
 
