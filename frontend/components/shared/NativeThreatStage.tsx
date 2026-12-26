@@ -63,6 +63,7 @@ export type NativeThreatAssessment = {
   coverage_note?: string;
   coverage_digest?: string;
   coverage_gap?: string;
+  identity_proof?: {directory_url?: string; directory_checked_at?: string; issuer_url?: string; issuer_checked_at?: string};
   coverage_context?: ThreatContextRecord[];
   coverage_context_checks?: ThreatContextCheck[];
   coverage_indices?: {channel: string; source_url: string; checked_at: string; complete: boolean; documents_complete?: boolean; reason: string}[];
@@ -212,12 +213,20 @@ export function NativeThreatRun({market}: {market: Market}) {
       {receipt?.published_at && ` · Published ${formatApiTimestamp(receipt.published_at)}`}</p>
     {receipt?.detail && <p className="text-sm">{receipt.detail}</p>}
     {receipt?.published_at && <p className="text-sm">{receipt.assessed ?? 0}/{receipt.expected ?? "—"} frozen rows assessed · {receipt.holdings_quality ? `${receipt.holdings_quality.complete + receipt.holdings_quality.provisional}/${receipt.holdings_expected} holdings` : "Holding coverage unavailable"} · {receipt.evidence_rows ?? 0} evidence checkpoints</p>}
-    {!!rows?.length && <div className="overflow-x-auto"><table className="w-full min-w-[44rem] text-left text-sm">
+    {!!rows?.length && <NativeThreatRows rows={rows}/>}
+  </section>;
+}
+
+
+export function NativeThreatRows({rows}: {rows: NativeThreatAssessment[]}) {
+  return <div className="overflow-x-auto"><table className="w-full min-w-[44rem] text-left text-sm">
       <thead className="bg-slate-50"><tr>{["Listing", "Threat score", "Exit review", "Evidence"].map(label =>
         <th className="p-2" scope="col" key={label}>{label}</th>)}</tr></thead>
       <tbody>{rows.map(row => <tr className="border-t border-slate-200 align-top" key={row.row_id}>
         <th scope="row" className="p-2 text-left">{row.listing}
           <span className="block text-xs font-normal">{row.held ? "Holding" : "Contender"} · {row.identity ?? "Identity unverified"}</span>
+          {row.identity_proof && <details className="text-xs font-normal"><summary>SEC identity proof</summary>{row.identity_proof.directory_url?.startsWith("https://") && <p><a className="underline" href={row.identity_proof.directory_url} target="_blank" rel="noreferrer">Exchange directory</a> · {formatApiTimestamp(row.identity_proof.directory_checked_at)}</p>}
+            {row.identity_proof.issuer_url?.startsWith("https://") && <p><a className="underline" href={row.identity_proof.issuer_url} target="_blank" rel="noreferrer">Issuer submissions</a> · {formatApiTimestamp(row.identity_proof.issuer_checked_at)}</p>}</details>}
         </th>
         <td className="whitespace-nowrap p-2">{row.score == null ? "Unavailable" : `${row.score}/100`}
           {row.confidence && <p className="text-xs">{row.confidence} confidence</p>}
@@ -237,7 +246,5 @@ export function NativeThreatRun({market}: {market: Market}) {
           </details>}
         </td>
       </tr>)}</tbody>
-    </table></div>}
-  </section>;
+    </table></div>;
 }
-
