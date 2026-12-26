@@ -6,6 +6,8 @@ import { URLs } from "@/lib/urls";
 import { apiService } from "@/services/api";
 import { ProtectiveShadow } from "@/components/scorecards/ProtectiveShadow";
 import { NativeThreatRun, NativeThreatRows, ThreatEvidenceContext, type NativeThreatAssessment, type ThreatContextRecord, type ThreatContextCheck, type NativeThreatReceipt } from "@/components/shared/NativeThreatStage";
+import { formatDuration } from "@/components/shared/WorkflowStageTile";
+import { NativeThreatReceiptMetrics, nativeHoldingCoverage } from "@/components/shared/NativeThreatReceiptMetrics";
 import type { ProtectiveShadowProposal } from "@/lib/independentScorecards";
 
 export type ExitMarket = "india" | "us";
@@ -114,6 +116,7 @@ export function ExitRiskBanner({state, market}: {state: ReturnType<typeof useExi
   return <div className={`mb-3 rounded-lg border p-3 text-sm ${urgent ? "border-red-300 bg-red-50 text-red-950" : "border-amber-300 bg-amber-50 text-amber-950"}`}>
     <strong>Independent Risk Exit</strong> · {urgent ? "Urgent manual review" : `Threat Analysis ${state?.data?.threat.status ?? "unverified"}`} {receipt?.published_at && `· ${time(receipt.published_at)}`} <a className="underline" href={exitScansHref(market)}>Exit Scans</a>
     {receipt?.holdings_quality && <p>Native holdings coverage: {receipt.holdings_quality.complete} complete · {receipt.holdings_quality.provisional} provisional · {receipt.holdings_quality.unassessed} unassessed / {receipt.holdings_expected}</p>}
+    <NativeThreatReceiptMetrics receipt={receipt} duration={receipt?.published_at ? formatDuration(receipt.claimed_at, receipt.published_at) : null}/>
     {active.length > 0 && <ul>{active.map(event => <li key={event.id}><strong>{event.listing}</strong> · {event.state} · observed {event.trigger.currency} {event.trigger.price} / level {event.trigger.level} · {event.id}</li>)}</ul>}
     {notices.length > 0 && <ul>{notices.map(event => <li key={event.id}><strong>{event.listing}</strong> · {event.title} · {time(event.published_at)}</li>)}</ul>}
   </div>;
@@ -138,14 +141,19 @@ export function ExitRiskCell({state, listing, identity, market}: {state: ReturnT
 }
 
 function StateHeader({track, total}: {track: Track; total: number}) {
+  const nativeCoverage = nativeHoldingCoverage(track.receipt);
   return <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
-    <strong>{track.status} · {track.assessed}/{total} holdings independently assessed</strong>
+    <strong>{track.status} · {nativeCoverage
+      ? `${nativeCoverage.assessed}/${nativeCoverage.total} holdings assessed in the native report`
+      : `${track.assessed}/${total} holdings independently assessed`}</strong>
+    {nativeCoverage && (nativeCoverage.assessed !== track.assessed || nativeCoverage.total !== total) &&
+      <p className="text-xs">{track.assessed}/{total} current broker holdings linked to a native assessment</p>}
     <p>{track.blocker}</p>{track.ledger && <p className="text-xs">{track.ledger}</p>}
     {track.receipt?.published_at && <p className="text-xs">Native publication {time(track.receipt.published_at)}
       {track.receipt.scheduled_for && <> · Scheduled slot {time(track.receipt.scheduled_for)}</>}
       {" · Receipt "}{track.receipt.request_id}</p>}
     {track.receipt?.holdings_quality && <p className="text-xs">Native report: {track.receipt.holdings_quality.complete} complete · {track.receipt.holdings_quality.provisional} provisional · {track.receipt.holdings_quality.unassessed} unassessed · {track.receipt.evidence_rows ?? 0}/{track.receipt.expected ?? "—"} evidence checkpoints</p>}
-    {track.receipt?.scheduler_identity && <p className="text-xs">LLM Used: {track.receipt.scheduler_identity}</p>}
+    <NativeThreatReceiptMetrics receipt={track.receipt} duration={track.receipt?.published_at ? formatDuration(track.receipt.claimed_at, track.receipt.published_at) : null}/>
     <p className="text-xs">Last legacy check: {time(track.legacy_checked_at)}</p>
   </div>;
 }
