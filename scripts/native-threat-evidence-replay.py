@@ -8,6 +8,9 @@ import asyncio
 from datetime import UTC, datetime
 from uuid import UUID
 
+# Register the same ORM metadata as the API/worker before the first session.
+import app.models  # noqa: F401
+
 from app.domains.portfolio_events.native_threat import enqueue_evidence_replay
 from app.infrastructure.database.session import AsyncSessionLocal, async_engine
 
