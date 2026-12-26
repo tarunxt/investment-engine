@@ -179,7 +179,7 @@ async def enqueue_from_scorecard(db, workflow, revision):
 async def periodic_rows(db, owner, market, capture, now):
     from .exit_read import saved_roster
 
-    rows = []
+    rows, identity_proofs = [], {}
     if capture and valid_capture(capture, market):
         holdings, gaps, records = await saved_roster(db, owner, market, capture)
         if market == "us" and gaps:
@@ -193,12 +193,23 @@ async def periodic_rows(db, owner, market, capture, now):
             from app.domains.scorecards.us_merge_identity import admit_verified_inputs, missing_symbols
             registry = await saved_us_registry(db, owner, capture, records)
             requested = [us_holding_key(raw) for raw in capture.holdings if isinstance(raw, dict)]
-            if missing_symbols(registry, requested):
-                directory, _ = await directory_for("us", owner, now)
-                admitted = admit_verified_inputs(registry, requested, directory, "Nasdaq and SEC equity directories")
+            if pending := missing_symbols(registry, requested):
+                from .native_threat_collection import sec_identity_rows
+                # Prefer the two independently matching SEC official records.
+                # Keep the existing wider directory fallback for any remaining
+                # unresolved rows. Neither modifies the broker identity registry.
+                secured = await sec_identity_rows([(venue, symbol) for venue, symbol in requested if symbol in pending])
+                admitted = admit_verified_inputs(registry, requested, secured, "SEC directory and issuer submissions")
+                identity_proofs = {item["identity"]["instrument"]: item["identity_proof"] for item in secured
+                                   if item["identity"]["instrument"] in admitted}
+                if missing_symbols(registry, requested):
+                    directory, _ = await directory_for("us", owner, now)
+                    admitted.update(admit_verified_inputs(registry, requested, directory, "Nasdaq and SEC equity directories"))
                 if admitted:
                     holdings, gaps = snapshot_holdings_with_gaps(capture, market, registry)
-        rows = [{"listing": row.listing, "identity": row.identity, "held": True} for row in holdings]
+        rows = [{"listing": row.listing, "identity": row.identity, "held": True,
+                 **({"identity_proof": identity_proofs[row.listing]} if row.listing in identity_proofs else {})}
+                for row in holdings]
         rows += [{"listing": row["listing"], "identity": None, "held": True, "gap": row["reason"]} for row in gaps]
     elif capture and isinstance(capture.holdings, list):
         rows = [{"listing": f"Unverified holding row {index}", "identity": None, "held": True}
