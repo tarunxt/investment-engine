@@ -636,6 +636,48 @@ def test_index_without_document_and_discovery_context_are_not_archived_matches(m
     assert "alert" not in result
 
 
+def test_sec_identity_requires_unique_directory_and_exact_issuer_venue():
+    from app.domains.portfolio_events.native_threat_collection import sec_identity_candidates, sec_identity_row
+
+    directory = {"fields": ["cik", "ticker", "name", "exchange"], "data": [
+        [123, "ABC", "Fixture ABC", "Nasdaq"], [456, "XYZ", "Fixture XYZ", "NYSE"],
+        [789, "XYZ", "Other share class", "Nasdaq"]]}
+    matches = sec_identity_candidates(directory, [("US", "ABC"), ("US", "XYZ"), ("NYSE", "XYZ"), ("US", "OTHER")])
+    assert matches == {("US", "ABC"): ("NASDAQ", "XNAS", 123), ("NYSE", "XYZ"): ("NYSE", "XNYS", 456)}
+    proof = {"directory_url": "https://www.sec.gov/files/company_tickers_exchange.json", "issuer_url": "https://data.sec.gov/submissions/CIK0000000123.json"}
+    row = sec_identity_row("ABC", matches[("US", "ABC")], {"cik": 123, "tickers": ["ABC"], "exchanges": ["Nasdaq"]}, proof)
+    assert row["identity"]["security_id"] == "SEC:123:ABC" and row["identity_proof"] == proof
+    assert sec_identity_row("ABC", matches[("US", "ABC")], {"cik": 123, "tickers": ["ABC"], "exchanges": ["NYSE"]}, proof) is None
+    assert sec_identity_row("ABC", matches[("US", "ABC")], {"cik": 124, "tickers": ["ABC"], "exchanges": ["Nasdaq"]}, proof) is None
+
+
+@pytest.mark.anyio
+async def test_periodic_sec_identity_preserves_proof_without_mutating_broker_registry(native, monkeypatch):
+    from app.domains.portfolio_events import native_threat_collection
+    from app.domains.scorecards import csv_import_identity
+
+    sessions, captures, _ = native
+    proof = {"directory_url": "https://www.sec.gov/files/company_tickers_exchange.json",
+             "issuer_url": "https://data.sec.gov/submissions/CIK0000000123.json"}
+    verified = {"identity": {"instrument": "NASDAQ:DEF", "symbol": "DEF", "listing_mic": "XNAS",
+                             "security_id": "SEC:123:DEF", "share_class": "DEF"},
+                "identity_proof": proof}
+    sec = AsyncMock(return_value=[verified])
+    wider = AsyncMock(return_value=([], []))
+    monkeypatch.setattr(native_threat_collection, "sec_identity_rows", sec)
+    monkeypatch.setattr(csv_import_identity, "directory_for", wider)
+    async with sessions() as db:
+        capture = await db.get(relay.CAPTURE_MODELS["us"], captures["us"].id)
+        capture.holdings = [{"symbol": "DEF", "quantity": 1}]
+        await db.flush()
+        rows = await relay.periodic_rows(db, 7, "us", capture, NOW)
+        assert len(rows) == 1 and rows[0]["listing"] == "NASDAQ:DEF"
+        assert rows[0]["identity_proof"] == proof and rows[0]["held"]
+        assert "DEF" not in str(exit_read.read_verified_listings(7))
+    sec.assert_awaited_once()
+    wider.assert_not_awaited()
+
+
 def test_nse_receipt_time_without_broadcast_is_context_only():
     from app.domains.portfolio_events.native_threat_collection import india_index
 
