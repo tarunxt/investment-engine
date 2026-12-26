@@ -318,13 +318,19 @@ async def test_live_sec_collapsed_exchange_reconciles_but_never_substitutes_miss
                 "data": [[i+1, symbol, "Nasdaq" if venue=="NASDAQ" else "NYSE"]
                          for venue, names in VENUE_SYMBOLS.items() for i, symbol in enumerate(names)]})
         if req.url.host == "www.nasdaqtrader.com":
-            return httpx.Response(200, content=raw)
+            # Real production client inherits application/json; the exchange
+            # text endpoint rejects it. Reproduce content negotiation precisely.
+            if req.headers.get("accept") != "text/plain, */*;q=0.1":
+                return httpx.Response(406)
+            return httpx.Response(200, content=raw, headers={"Content-Type": "text/plain"})
+        assert req.headers.get("accept") == directory.NASDAQ_HEADERS["Accept"]
         if not nasdaq_available:
             raise httpx.ReadTimeout("provider missing")
         venue = next(v for v,p in directory.VENUES.items() if req.url.params["exchange"] == p)
         return httpx.Response(200, json=response_data(VENUE_SYMBOLS[venue]))
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(mock)) as client:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(mock),
+                                 headers={"Accept": "application/json"}) as client:
         if nasdaq_available:
             rows, _ = await directory.acquire(client, cache, NOW, LAST_CLOSE, limit=6, receipt=receipt, observed_at=NOW)
             assert len(rows) == 6

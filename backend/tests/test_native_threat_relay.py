@@ -361,6 +361,14 @@ async def test_accepting_stage2_creates_claim_at_merge_before_any_scorecard(nati
     publish = f"/portfolio-threat-relay/requests/{request_id}/publish"
     unsigned = publication(packet, [submitted(packet)])
     scope = {key: unsigned[key] for key in ("lease", "market", "revision_id", "roster_digest")}
+    from app.domains.portfolio_events import native_threat_collection
+    checkpoint = {"1": {"indices": [], "gap": "No verified index in this fixture", "digest": "b" * 64}}
+    collector = AsyncMock(return_value=checkpoint)
+    monkeypatch.setattr(native_threat_collection, "collect", collector)
+    for _ in range(2):
+        checked = await client.post(publish.removesuffix("publish") + "ready", json={**scope, "collect_rows": ["1"]})
+        assert checked.status_code == 200 and checked.json()["evidence"] == checkpoint
+    collector.assert_awaited_once()
     prepared = await client.post(publish.removesuffix("publish") + "ready", json=scope)
     assert prepared.status_code == 200 and prepared.json()["status"] == "awaiting_publication"
     assert prepared.json()["published_at"] is None and prepared.json()["holdings_quality"] is None
@@ -384,6 +392,28 @@ async def test_accepting_stage2_creates_claim_at_merge_before_any_scorecard(nati
         details = await stage3_status(db, 7, market, 42, include_rows=True)
         assert "rows" not in summary and details["rows"] == saved.result["rows"]
         assert "rows" not in await stage3_status(db, 8, market, 42, include_rows=True)
+        assert saved.result["evidence_packet"] == checkpoint
+        original_digest = saved.result_digest
+        corrected_id = await relay.enqueue_evidence_replay(db, request_id, NOW + timedelta(seconds=1))
+        assert corrected_id != request_id
+        assert await relay.enqueue_evidence_replay(db, request_id, NOW + timedelta(seconds=1)) == corrected_id
+        await db.commit()
+        corrected = await db.get(Request, corrected_id)
+        assert corrected.roster_digest == saved.roster_digest and corrected.requested_at == saved.requested_at
+        assert saved.result_digest == original_digest and saved.published_at is not None
+        assert (await stage3_status(db, 7, market, 42))["request_id"] == corrected_id
+        assert (await stage3_status(db, 7, market, 42, request_id=request_id))["result_digest"] == original_digest
+        current_capture = await relay.load_capture(db, 7, market)
+        replacement = relay.CAPTURE_MODELS[market](
+            user_id=7, captured_at=NOW + timedelta(days=1), snapshot_date=(NOW + timedelta(days=1)).date(),
+            holdings=current_capture.holdings, holdings_count=current_capture.holdings_count,
+            **({} if market == "india" else {"raw_text": "replacement offline fixture"}),
+        )
+        db.add(replacement)
+        await db.commit()
+        with pytest.raises(ValueError, match="superseded"):
+            await relay.enqueue_evidence_replay(db, request_id, NOW + timedelta(days=1, seconds=2))
+        assert (await db.get(Request, request_id)).result_digest == original_digest
 
 
 @pytest.mark.anyio
@@ -521,3 +551,123 @@ async def test_missing_and_reported_failure_have_distinct_receipts(native, monke
     assert missing["status"] == "failed" and missing["published_at"] is None and missing["holdings_quality"] is None
     assert missing["scheduler_identity"] is None
     assert (await client.post(us_route + "/publish", json=publication(us))).status_code == 409
+
+
+
+@pytest.mark.parametrize("market, listing, identity, channels", [
+    ("india", "NSE:ABC", ISIN, ("NSE", "BSE")),
+    ("us", "NASDAQ:ABC", US_IDENTITY, ("SEC EDGAR",)),
+])
+def test_native_evidence_receipt_allows_bounded_no_signal_and_keeps_partial_unknown(market, listing, identity, channels):
+    from app.domains.portfolio_events.native_threat_collection import digest
+
+    row = {"row_id": "1", "listing": listing, "identity": identity, "held": True}
+    indices = [{"listing": listing, "identity": identity, "channel": channel,
+                "window_start": (NOW - timedelta(days=7)).isoformat(), "window_end": NOW.isoformat(),
+                "checked_at": NOW.isoformat(), "response_sha256": "a" * 64,
+                "complete": True, "documents_complete": True, "records": []} for channel in channels]
+    packet = {"indices": indices, "gap": None}
+    packet["digest"] = digest(packet)
+    data = submitted({"rows": [row]}, recommendation="No Exit Signal")
+    data.update(impact=0, coverage_digest=packet["digest"], reviewed_channels=["issuer_ir", "regulators", "independent_news"])
+    report = Assessment.model_validate(data)
+    complete = evaluate_row(row, report, market=market, cutoff=NOW, now=NOW, archived={}, evidence=packet)
+    assert complete["quality"] == "complete" and complete["score"] == 0
+    assert complete["recommendation"] == "No Exit Signal" and "alert" not in complete
+    partial = {**packet, "indices": [{**index, "complete": False} for index in indices]}
+    result = evaluate_row(row, report, market=market, cutoff=NOW, now=NOW, archived={}, evidence=partial)
+    assert result["quality"] == "provisional" and result["score"] is None
+    missing = evaluate_row(row, report, market=market, cutoff=NOW, now=NOW, archived={})
+    assert missing["recommendation"] == "Unverified" and missing["score"] is None
+    stale = {**packet, "indices": [{**index, "checked_at": (NOW - timedelta(days=1)).isoformat()} for index in indices]}
+    assert evaluate_row(row, report, market=market, cutoff=NOW, now=NOW, archived={}, evidence=stale)["score"] is None
+
+
+def test_bpcl_fixture_window_uses_broadcast_not_filename_and_keeps_context():
+    from app.domains.portfolio_events.native_threat_collection import india_index
+
+    cutoff = datetime.fromisoformat("2026-12-26T13:30:58+05:30")
+    row = {"listing": "NSE:BPCL", "identity": "INE029A01011"}
+    first = "https://archives.nseindia.com/corporate/BPCL26_18122026163714_stexinimationtaxscn181226sd.pdf"
+    second = "https://nsearchives.nseindia.in/corporate/BPCL26_23122026100727_SEintimationpressrelease23122026sd.pdf"
+    receipts = india_index(row, [
+        {"symbol": "BPCL", "an_dt": "18-Dec-2026 16:37:59", "attchmntFile": first,
+         "desc": "Show cause notices concerning proposed tax penalty"},
+        {"symbol": "BPCL", "an_dt": "23-Dec-2026 10:10:47", "attchmntFile": second,
+         "desc": "Clarification concerning the same proposed penalty"},
+    ], "NSE", "BPCL", "https://www.nseindia.com/api/corporate-announcements", cutoff, cutoff)
+    assert len(receipts["records"]) == len(receipts["context_records"]) == 1
+    assert receipts["records"][0]["source_url"] == second
+    assert receipts["records"][0]["published_at"] == "2026-12-23T10:10:47+05:30"
+    assert receipts["context_records"][0]["source_url"] == first
+    assert not receipts["records"][0]["critical_eligible"]
+
+
+def test_bhel_date_only_never_invents_dissemination_time():
+    from app.domains.portfolio_events.native_threat_collection import india_index
+
+    row = {"listing": "NSE:BHEL", "identity": "INE257A01026"}
+    index = india_index(row, [{"symbol": "BHEL", "an_dt": "2026-12-22",
+                               "attchmntFile": "https://nsearchives.nseindia.com/corporate/BHEL_22122026171811_TBGfine22122026.pdf",
+                               "desc": "GST demand order"}], "NSE", "BHEL",
+                        "https://www.nseindia.com/api/corporate-announcements", NOW, NOW)
+    assert not index["complete"] and not index["records"]
+
+
+@pytest.mark.anyio
+async def test_evidence_checkpoint_is_fenced_persisted_and_idempotent(native, monkeypatch):
+    from app.domains.portfolio_events import native_threat_collection
+
+    sessions, _, client = native
+    packet = (await client.post("/portfolio-threat-relay/claim", json={"trigger": "periodic"})).json()["requests"][0]
+    result = {"1": {"indices": [], "gap": "Fixture unavailable", "digest": "a" * 64}}
+    collector = AsyncMock(return_value=result)
+    monkeypatch.setattr(native_threat_collection, "collect", collector)
+    route = f"/portfolio-threat-relay/requests/{packet['request_id']}"
+    body = {key: packet[key] for key in ("market", "revision_id", "lease", "roster_digest")}
+    assert (await client.post(route + "/ready", json={**body, "collect_rows": ["2"]})).status_code == 422
+    for _ in range(2):
+        response = await client.post(route + "/ready", json={**body, "collect_rows": ["1"]})
+        assert response.status_code == 200 and response.json()["evidence"] == result
+    collector.assert_awaited_once()
+    await client.post(route + "/publish", json=publication(packet))
+    async with sessions() as db:
+        saved = await db.get(Request, packet["request_id"])
+        assert saved.result["evidence_packet"] == result
+        assert saved.result["rows"][0]["quality"] == "unassessed"
+
+
+@pytest.mark.parametrize(("market", "listing", "identity", "url", "index"), [
+    ("india", "NSE:ABC", ISIN, "https://nsearchives.nseindia.in/corporate/fixture.pdf", "https://www.nseindia.in/companies-listing/corporate-filings-announcements"),
+    ("us", "NASDAQ:ABC", US_IDENTITY, "https://www.sec.gov/Archives/edgar/data/123/fixture.htm", "https://data.sec.gov/submissions/CIK0000000123.json"),
+])
+def test_native_research_without_server_match_is_provisional_only(market, listing, identity, url, index):
+    row = {"row_id": "1", "listing": listing, "identity": identity, "held": True}
+    at = (NOW - timedelta(hours=1)).isoformat()
+    citation = {"url": url, "published_at": at, "checked_at": NOW.isoformat(),
+                "fact": "A native-researched adverse event is not a verified critical event."}
+    research = {"digest": "a" * 64, "sources": [{**citation, "index_url": index, "primary": True, "eligible_context": True}]}
+    data = submitted({"rows": [row]}, source=citation)
+    report = Assessment.model_validate({**data, "research_digest": research["digest"]})
+    result = evaluate_row(row, report, market=market, cutoff=NOW, now=NOW, archived={}, research=research)
+    assert result["quality"] == "provisional" and result["score"] is None
+    assert result["recommendation"] == "Monitor" and "alert" not in result
+    invalid = {**research, "sources": [{**research["sources"][0], "eligible_context": False}]}
+    assert evaluate_row(row, report, market=market, cutoff=NOW, now=NOW, archived={}, research=invalid)["recommendation"] == "Unverified"
+
+
+def test_cold_native_replay_cli_registers_canonical_models_without_database_connection():
+    backend = Path(__file__).resolve().parents[1]
+    script = backend.parent / "scripts" / "native-threat-evidence-replay.py"
+    result = subprocess.run(
+        [sys.executable, "-c", """
+import runpy
+import sys
+from sqlalchemy.orm import configure_mappers
+
+runpy.run_path(sys.argv[1])
+configure_mappers()
+""", str(script)],
+        cwd=backend, env=dict(os.environ), capture_output=True, text=True, timeout=45,
+    )
+    assert result.returncode == 0, result.stderr
