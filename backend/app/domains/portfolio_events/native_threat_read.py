@@ -85,6 +85,12 @@ async def add_native_assessment(db, owner, market, snapshot, projection):
                                 "No fresh publication for this exact saved capture." if not newest else None),
                             "next_scheduled_run": next_check.isoformat(), "receipt": current_receipt}
     rows = (previous.result or {}).get("rows", []) if previous else []
+    # Show the exact immutable research roster even where the separate broker
+    # registry is not reconciled. Never use this read-only report to alter
+    # holdings, technical protections, order eligibility or alert matching.
+    if previous and previous.published_at:
+        projection["threat"]["frozen_receipt"] = relay.receipt(previous, now)
+        projection["threat"]["frozen_rows"] = rows
     assessments = {(row["listing"], row["identity"]): row for row in rows if row.get("held") and row.get("identity")}
     current_holdings = {(row["listing"], row["identity"]) for row in projection["rows"] if row["identity"]}
     alerts = {}

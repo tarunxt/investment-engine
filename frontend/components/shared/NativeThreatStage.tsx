@@ -25,6 +25,30 @@ const labels = {
 type Status = keyof typeof labels;
 type Market = "india" | "us";
 type HoldingsQuality = { complete: number; provisional: number; unassessed: number };
+export type ThreatContextRecord = {
+  channel: string; source_url?: string; index_url?: string; received_at?: string;
+  published_at?: string | null; publication_date?: string; discovery_timestamp?: string;
+  reason?: string; exclusion?: string; excerpt?: string; document_error?: string;
+};
+export type ThreatContextCheck = {source_url?: string; checked_at?: string; reason: string};
+
+export function ThreatEvidenceContext({records, checks}: {records?: ThreatContextRecord[]; checks?: ThreatContextCheck[]}) {
+  if (!records?.length && !checks?.length) return null;
+  return <details className="text-xs"><summary className="cursor-pointer underline">Context only — not scoring evidence ({records?.length ?? 0})</summary>
+    {records?.map((record, i) => <div className="my-2 border-l border-slate-200 pl-2" key={i}>
+      <p>{record.channel} · {record.reason}</p>
+      <p>{record.publication_date ? `Issuer date ${record.publication_date}; precise time unavailable` : record.published_at ? `Published ${formatApiTimestamp(record.published_at)}` : "Publication time unverified"}</p>
+      {record.discovery_timestamp && <p>Discovered timestamp {formatApiTimestamp(record.discovery_timestamp)} (not verified dissemination)</p>}
+      {record.received_at && <p>Retrieved {formatApiTimestamp(record.received_at)}</p>}
+      {record.excerpt && <p>{record.excerpt}</p>}
+      <p>{record.exclusion}{record.document_error && ` · Document: ${record.document_error}`}</p>
+      {record.source_url?.startsWith("https://") && <a className="underline" href={record.source_url} target="_blank" rel="noreferrer">Source</a>}
+      {record.index_url?.startsWith("https://") && <a className="ml-2 underline" href={record.index_url} target="_blank" rel="noreferrer">Discovery index</a>}
+    </div>)}
+    {checks?.map((check, i) => <p key={i}>{check.reason} · {formatApiTimestamp(check.checked_at)} {check.source_url?.startsWith("https://") && <a className="underline" href={check.source_url} target="_blank" rel="noreferrer">Checked source</a>}</p>)}
+  </details>;
+}
+
 export type NativeThreatAssessment = {
   row_id: string;
   listing: string;
@@ -39,11 +63,14 @@ export type NativeThreatAssessment = {
   coverage_note?: string;
   coverage_digest?: string;
   coverage_gap?: string;
+  identity_proof?: {directory_url?: string; directory_checked_at?: string; issuer_url?: string; issuer_checked_at?: string};
+  coverage_context?: ThreatContextRecord[];
+  coverage_context_checks?: ThreatContextCheck[];
   coverage_indices?: {channel: string; source_url: string; checked_at: string; complete: boolean; documents_complete?: boolean; reason: string}[];
   horizon?: string;
   changes?: string | null;
   sources: {
-    url: string | null; published_at: string; checked_at: string; fact: string; archive_match: boolean; rejection?: string;
+    url: string | null; published_at: string; checked_at: string; fact: string; archive_match: boolean; rejection?: string; excerpt?: string | null; document_sha256?: string; document_checked_at?: string | null;
   }[];
 };
 
@@ -186,12 +213,20 @@ export function NativeThreatRun({market}: {market: Market}) {
       {receipt?.published_at && ` · Published ${formatApiTimestamp(receipt.published_at)}`}</p>
     {receipt?.detail && <p className="text-sm">{receipt.detail}</p>}
     {receipt?.published_at && <p className="text-sm">{receipt.assessed ?? 0}/{receipt.expected ?? "—"} frozen rows assessed · {receipt.holdings_quality ? `${receipt.holdings_quality.complete + receipt.holdings_quality.provisional}/${receipt.holdings_expected} holdings` : "Holding coverage unavailable"} · {receipt.evidence_rows ?? 0} evidence checkpoints</p>}
-    {!!rows?.length && <div className="overflow-x-auto"><table className="w-full min-w-[44rem] text-left text-sm">
+    {!!rows?.length && <NativeThreatRows rows={rows}/>}
+  </section>;
+}
+
+
+export function NativeThreatRows({rows}: {rows: NativeThreatAssessment[]}) {
+  return <div className="overflow-x-auto"><table className="w-full min-w-[44rem] text-left text-sm">
       <thead className="bg-slate-50"><tr>{["Listing", "Threat score", "Exit review", "Evidence"].map(label =>
         <th className="p-2" scope="col" key={label}>{label}</th>)}</tr></thead>
       <tbody>{rows.map(row => <tr className="border-t border-slate-200 align-top" key={row.row_id}>
         <th scope="row" className="p-2 text-left">{row.listing}
           <span className="block text-xs font-normal">{row.held ? "Holding" : "Contender"} · {row.identity ?? "Identity unverified"}</span>
+          {row.identity_proof && <details className="text-xs font-normal"><summary>SEC identity proof</summary>{row.identity_proof.directory_url?.startsWith("https://") && <p><a className="underline" href={row.identity_proof.directory_url} target="_blank" rel="noreferrer">Exchange directory</a> · {formatApiTimestamp(row.identity_proof.directory_checked_at)}</p>}
+            {row.identity_proof.issuer_url?.startsWith("https://") && <p><a className="underline" href={row.identity_proof.issuer_url} target="_blank" rel="noreferrer">Issuer submissions</a> · {formatApiTimestamp(row.identity_proof.issuer_checked_at)}</p>}</details>}
         </th>
         <td className="whitespace-nowrap p-2">{row.score == null ? "Unavailable" : `${row.score}/100`}
           {row.confidence && <p className="text-xs">{row.confidence} confidence</p>}
@@ -199,17 +234,17 @@ export function NativeThreatRun({market}: {market: Market}) {
         <td className="p-2">{row.recommendation}{row.quality && <p className="text-xs capitalize">{row.quality}</p>}{row.horizon && <p className="text-xs">{row.horizon}</p>}</td>
         <td className="p-2"><p>{row.analysis}</p>{row.coverage_note && <p className="text-xs">{row.coverage_note}</p>}{row.coverage_gap && <p className="text-xs">{row.coverage_gap}</p>}
           {!!row.coverage_indices?.length && <details><summary>Official index coverage</summary>{row.coverage_indices.map((index, i) => <p className="text-xs" key={i}>{index.channel} · {index.complete && index.documents_complete ? "Covered" : "Limited"} · {index.reason} · Checked {formatApiTimestamp(index.checked_at)} {index.source_url?.startsWith("https://") && <a className="underline" href={index.source_url} target="_blank" rel="noreferrer">Index</a>}</p>)}</details>}{row.changes && <p className="text-xs">{row.changes}</p>}
+          <ThreatEvidenceContext records={row.coverage_context} checks={row.coverage_context_checks}/>
           {!!row.sources.length && <details>
             <summary className="cursor-pointer underline">{row.sources.length} {row.sources.length === 1 ? "source" : "sources"}</summary>
             <ul className="space-y-2 py-2 text-xs">{row.sources.map((source, index) =>
               <li key={`${source.url}:${index}`}>{source.fact}
+                {source.excerpt && <p>{source.excerpt}</p>}
                 <p>Published {formatApiTimestamp(source.published_at)} · Checked {formatApiTimestamp(source.checked_at)}</p>
                 {source.url?.startsWith("https://") && <a href={source.url} target="_blank" rel="noreferrer" className="underline">{source.archive_match ? "Archived source match" : "Unqualified research source"}</a>}{source.rejection && <p>{source.rejection}</p>}
               </li>)}</ul>
           </details>}
         </td>
       </tr>)}</tbody>
-    </table></div>}
-  </section>;
+    </table></div>;
 }
-

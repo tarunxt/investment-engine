@@ -5,7 +5,9 @@ import { AuthContext } from "@/hooks/useAuth";
 import { URLs } from "@/lib/urls";
 import { apiService } from "@/services/api";
 import { ProtectiveShadow } from "@/components/scorecards/ProtectiveShadow";
-import { NativeThreatRun, type NativeThreatReceipt } from "@/components/shared/NativeThreatStage";
+import { NativeThreatRun, NativeThreatRows, ThreatEvidenceContext, type NativeThreatAssessment, type ThreatContextRecord, type ThreatContextCheck, type NativeThreatReceipt } from "@/components/shared/NativeThreatStage";
+import { formatDuration } from "@/components/shared/WorkflowStageTile";
+import { NativeThreatReceiptMetrics, nativeHoldingCoverage } from "@/components/shared/NativeThreatReceiptMetrics";
 import type { ProtectiveShadowProposal } from "@/lib/independentScorecards";
 
 export type ExitMarket = "india" | "us";
@@ -31,8 +33,10 @@ type NativeAssessment = {
   analysis: string; recorded_at: string; request_id: string;
   quality?: "complete" | "provisional" | "unassessed";
   coverage_gap?: string;
+  coverage_context?: ThreatContextRecord[];
+  coverage_context_checks?: ThreatContextCheck[];
   coverage_indices?: {channel: string; source_url: string; checked_at: string; complete: boolean; documents_complete?: boolean; reason: string}[];
-  sources: {url: string | null; published_at: string; checked_at: string; fact: string; archive_match: boolean; rejection?: string}[];
+  sources: {url: string | null; published_at: string; checked_at: string; fact: string; archive_match: boolean; rejection?: string; excerpt?: string | null}[];
 };
 export type ExitCoverageRow = {
   listing: string; identity: string | null; units: number | null; holding_status: string;
@@ -46,7 +50,7 @@ export type ExitCoverageRow = {
   quote_at?: string | null; last_checked_at?: string | null; technical_reason?: string | null;
   shadow_proposals?: {input_revision: number; research_receipt_id?: number; projection_only?: boolean; reason?: string; proposals: Record<string, ProtectiveShadowProposal>};
 };
-type Track = {status: string; blocker: string | null; assessed: number; legacy_checked_at: string | null; next_scheduled_run?: string | null; ledger?: string; receipt?: NativeThreatReceipt | null};
+type Track = {status: string; blocker: string | null; assessed: number; legacy_checked_at: string | null; next_scheduled_run?: string | null; ledger?: string; receipt?: NativeThreatReceipt | null; frozen_receipt?: NativeThreatReceipt; frozen_rows?: NativeThreatAssessment[]};
 type ExitCoverage = {
   market: ExitMarket; mode: string; capture_key: string | null; captured_at: string | null;
   capture_valid: boolean; shadow_input_revision?: number; expected_holdings: number; reconciled_holdings: number; unaccounted_holdings: number;
@@ -112,6 +116,7 @@ export function ExitRiskBanner({state, market}: {state: ReturnType<typeof useExi
   return <div className={`mb-3 rounded-lg border p-3 text-sm ${urgent ? "border-red-300 bg-red-50 text-red-950" : "border-amber-300 bg-amber-50 text-amber-950"}`}>
     <strong>Independent Risk Exit</strong> · {urgent ? "Urgent manual review" : `Threat Analysis ${state?.data?.threat.status ?? "unverified"}`} {receipt?.published_at && `· ${time(receipt.published_at)}`} <a className="underline" href={exitScansHref(market)}>Exit Scans</a>
     {receipt?.holdings_quality && <p>Native holdings coverage: {receipt.holdings_quality.complete} complete · {receipt.holdings_quality.provisional} provisional · {receipt.holdings_quality.unassessed} unassessed / {receipt.holdings_expected}</p>}
+    <NativeThreatReceiptMetrics receipt={receipt} duration={receipt?.published_at ? formatDuration(receipt.claimed_at, receipt.published_at) : null}/>
     {active.length > 0 && <ul>{active.map(event => <li key={event.id}><strong>{event.listing}</strong> · {event.state} · observed {event.trigger.currency} {event.trigger.price} / level {event.trigger.level} · {event.id}</li>)}</ul>}
     {notices.length > 0 && <ul>{notices.map(event => <li key={event.id}><strong>{event.listing}</strong> · {event.title} · {time(event.published_at)}</li>)}</ul>}
   </div>;
@@ -136,14 +141,19 @@ export function ExitRiskCell({state, listing, identity, market}: {state: ReturnT
 }
 
 function StateHeader({track, total}: {track: Track; total: number}) {
+  const nativeCoverage = nativeHoldingCoverage(track.receipt);
   return <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
-    <strong>{track.status} · {track.assessed}/{total} holdings independently assessed</strong>
+    <strong>{track.status} · {nativeCoverage
+      ? `${nativeCoverage.assessed}/${nativeCoverage.total} holdings assessed in the native report`
+      : `${track.assessed}/${total} holdings independently assessed`}</strong>
+    {nativeCoverage && (nativeCoverage.assessed !== track.assessed || nativeCoverage.total !== total) &&
+      <p className="text-xs">{track.assessed}/{total} current broker holdings linked to a native assessment</p>}
     <p>{track.blocker}</p>{track.ledger && <p className="text-xs">{track.ledger}</p>}
     {track.receipt?.published_at && <p className="text-xs">Native publication {time(track.receipt.published_at)}
       {track.receipt.scheduled_for && <> · Scheduled slot {time(track.receipt.scheduled_for)}</>}
       {" · Receipt "}{track.receipt.request_id}</p>}
     {track.receipt?.holdings_quality && <p className="text-xs">Native report: {track.receipt.holdings_quality.complete} complete · {track.receipt.holdings_quality.provisional} provisional · {track.receipt.holdings_quality.unassessed} unassessed · {track.receipt.evidence_rows ?? 0}/{track.receipt.expected ?? "—"} evidence checkpoints</p>}
-    {track.receipt?.scheduler_identity && <p className="text-xs">LLM Used: {track.receipt.scheduler_identity}</p>}
+    <NativeThreatReceiptMetrics receipt={track.receipt} duration={track.receipt?.published_at ? formatDuration(track.receipt.claimed_at, track.receipt.published_at) : null}/>
     <p className="text-xs">Last legacy check: {time(track.legacy_checked_at)}</p>
   </div>;
 }
@@ -253,21 +263,25 @@ export function ExitScans({market}: {market: ExitMarket}) {
         <h3 className="text-lg font-semibold">Threat-Based Exit Scan</h3>
         <StateHeader track={data.threat} total={data.expected_holdings}/>
         {data.threat.next_scheduled_run && <p className="text-xs">Next three-hour scan · {time(data.threat.next_scheduled_run)}</p>}
+        {!!data.threat.frozen_rows?.length && <details className="space-y-2">
+          <summary className="cursor-pointer font-medium">Saved native assessment report ({data.threat.frozen_rows.length} frozen rows)</summary>
+          <p className="text-xs">Published {time(data.threat.frozen_receipt?.published_at ?? null)} · Receipt {data.threat.frozen_receipt?.request_id}. Native research identity does not change broker reconciliation or order eligibility.</p>
+          <NativeThreatRows rows={data.threat.frozen_rows}/>
+        </details>}
         <div className="overflow-x-auto"><table className="w-full min-w-[42rem] text-left text-sm">
           <thead className="bg-slate-50"><tr>{["Holding / listing identity","Threat Score","Recommendation","Assessment and evidence"].map(label=><th key={label} className="p-2">{label}</th>)}</tr></thead>
           <tbody>{data.rows.map((row, i) => <tr key={`${row.listing}:${row.identity ?? i}`} className="border-t border-slate-200 align-top">
             <td className="p-2"><strong>{row.listing}</strong><small className="block">{row.identity ?? row.identity_reason}</small></td>
             <td className="p-2">{row.threat_score ?? "Unavailable"}</td><td className="p-2 text-amber-800">{row.native_threat_alert ? "Urgent Exit Review" : row.threat_status}</td>
             <td className="p-2 space-y-2">
-              {row.threat_assessment && <details><summary>Native ChatGPT assessment · {time(row.threat_assessment.recorded_at)}</summary>
-                <p>{row.threat_assessment.analysis}</p>
+              {row.threat_assessment && <div><p className="text-xs">{row.threat_assessment.analysis}</p><details><summary>Native ChatGPT assessment · {time(row.threat_assessment.recorded_at)}</summary>
                 {row.threat_assessment.coverage_gap && <p>{row.threat_assessment.coverage_gap}</p>}
                 {row.threat_assessment.coverage_indices?.map((index, i) => <p key={i}>{index.channel} · {index.complete && index.documents_complete ? "Covered" : "Limited"} · {index.reason} · Checked {time(index.checked_at)} {index.source_url?.startsWith("https://") && <a className="underline" href={index.source_url} target="_blank" rel="noreferrer">Index</a>}</p>)}
                 {row.threat_assessment.severity && <p>{row.threat_assessment.severity} severity · {row.threat_assessment.confidence} confidence</p>}
                 {row.threat_assessment.sources.map((source, index) => <p key={`${source.url}:${index}`}>
-                  {source.fact} · {time(source.published_at)} · Checked {time(source.checked_at)} · {source.url?.startsWith("https://") && <a href={source.url} target="_blank" rel="noreferrer" className="underline">{source.archive_match ? "Archived primary evidence" : "Unqualified research source"}</a>}{source.rejection && <span> · {source.rejection}</span>}
+                  {source.fact}{source.excerpt && <span className="block">{source.excerpt}</span>} · {time(source.published_at)} · Checked {time(source.checked_at)} · {source.url?.startsWith("https://") && <a href={source.url} target="_blank" rel="noreferrer" className="underline">{source.archive_match ? "Archived primary evidence" : "Unqualified research source"}</a>}{source.rejection && <span> · {source.rejection}</span>}
                 </p>)}
-              </details>}
+              </details><ThreatEvidenceContext records={row.threat_assessment.coverage_context} checks={row.threat_assessment.coverage_context_checks}/></div>}
               {row.filings.length > 0 && <details><summary>{row.filings.length} historical notices</summary>{row.filings.map((evidence, j) => <EvidenceDetails key={j} evidence={evidence}/>)}</details>}
               {!row.threat_assessment && !row.filings.length && "No matching saved evidence"}
             </td>

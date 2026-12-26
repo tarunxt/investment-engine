@@ -591,9 +591,9 @@ def test_bpcl_fixture_window_uses_broadcast_not_filename_and_keeps_context():
     first = "https://archives.nseindia.com/corporate/BPCL26_18122026163714_stexinimationtaxscn181226sd.pdf"
     second = "https://nsearchives.nseindia.in/corporate/BPCL26_23122026100727_SEintimationpressrelease23122026sd.pdf"
     receipts = india_index(row, [
-        {"symbol": "BPCL", "an_dt": "18-Dec-2026 16:37:59", "attchmntFile": first,
+        {"symbol": "BPCL", "exchdisstime": "18-Dec-2026 16:37:59", "an_dt": "18-Dec-2026 16:37:14", "attchmntFile": first,
          "desc": "Show cause notices concerning proposed tax penalty"},
-        {"symbol": "BPCL", "an_dt": "23-Dec-2026 10:10:47", "attchmntFile": second,
+        {"symbol": "BPCL", "exchdisstime": "23-Dec-2026 10:10:47", "an_dt": "23-Dec-2026 10:07:27", "attchmntFile": second,
          "desc": "Clarification concerning the same proposed penalty"},
     ], "NSE", "BPCL", "https://www.nseindia.com/api/corporate-announcements", cutoff, cutoff)
     assert len(receipts["records"]) == len(receipts["context_records"]) == 1
@@ -612,6 +612,136 @@ def test_bhel_date_only_never_invents_dissemination_time():
                                "desc": "GST demand order"}], "NSE", "BHEL",
                         "https://www.nseindia.com/api/corporate-announcements", NOW, NOW)
     assert not index["complete"] and not index["records"]
+
+
+@pytest.mark.parametrize(("market", "listing", "identity", "host"), [
+    ("india", "NSE:ABC", ISIN, "www.nseindia.com"),
+    ("us", "NASDAQ:ABC", US_IDENTITY, "www.sec.gov"),
+])
+def test_index_without_document_and_discovery_context_are_not_archived_matches(market, listing, identity, host):
+    row = {"row_id": "1", "listing": listing, "identity": identity, "held": True}
+    url = f"https://{host}/fixture/outlook"
+    at = (NOW - timedelta(hours=1)).isoformat()
+    source = {"url": url, "checked_at": NOW.isoformat(), "fact": "Issuer lowered its outlook.",
+              "published_at": at}
+    data = submitted({"rows": [row]}, recommendation="Monitor", source=source)
+    index_record = {"listing": listing, "identity": identity, "source_url": url,
+                    "published_at": at, "received_at": NOW.isoformat(), "reason": source["fact"]}
+    packet = {"indices": [{"listing": listing, "identity": identity, "records": [index_record]}],
+              "context_records": [{**index_record, "document_sha256": "a" * 64}]}
+    result = evaluate_row(row, Assessment.model_validate(data), market=market,
+                          cutoff=NOW, now=NOW, archived={}, evidence=packet)
+    assert result["score"] is None and result["recommendation"] == "Unverified"
+    assert not result["sources"][0]["archive_match"] and result["sources"][0]["rejection"]
+    assert "alert" not in result
+
+
+def test_sec_index_accepts_exact_edgar_xml_path_but_rejects_traversal():
+    from app.domains.portfolio_events.native_threat_collection import sec_index
+
+    row = {"listing": "NASDAQ:ABC", "identity": 'us:["SEC:123:ABC","XNAS","ABC"]'}
+    payload = {"cik": 123, "tickers": ["ABC"], "exchanges": ["Nasdaq"],
+               "filings": {"recent": {"acceptanceDateTime": [
+                   (NOW - timedelta(hours=1)).isoformat(), (NOW - timedelta(days=8)).isoformat()],
+                   "form": ["144", "8-K"], "accessionNumber": ["0000000123-26-000001", "0000000123-26-000002"],
+                   "primaryDocument": ["xsl144X01/primary_doc.xml", "ordinary.htm"]}}}
+    result = sec_index(row, payload, 123, NOW, NOW)
+    assert result["complete"] and len(result["records"]) == 1
+    assert result["records"][0]["source_url"] == "https://www.sec.gov/Archives/edgar/data/123/000000012326000001/xsl144X01/primary_doc.xml"
+    for doc in ("../primary_doc.xml", "xsl/../../secret.xml", "https://example.test/primary_doc.xml", "xsl/%2e%2e.xml"):
+        payload["filings"]["recent"]["primaryDocument"][0] = doc
+        result = sec_index(row, payload, 123, NOW, NOW)
+        assert not result["complete"] and not result["records"]
+
+
+def test_sec_identity_requires_unique_directory_and_exact_issuer_venue():
+    from app.domains.portfolio_events.native_threat_collection import sec_identity_candidates, sec_identity_row
+
+    directory = {"fields": ["cik", "ticker", "name", "exchange"], "data": [
+        [123, "ABC", "Fixture ABC", "Nasdaq"], [456, "XYZ", "Fixture XYZ", "NYSE"],
+        [789, "XYZ", "Other share class", "Nasdaq"]]}
+    matches = sec_identity_candidates(directory, [("US", "ABC"), ("US", "XYZ"), ("NYSE", "XYZ"), ("US", "OTHER")])
+    assert matches == {("US", "ABC"): ("NASDAQ", "XNAS", 123), ("NYSE", "XYZ"): ("NYSE", "XNYS", 456)}
+    proof = {"directory_url": "https://www.sec.gov/files/company_tickers_exchange.json", "issuer_url": "https://data.sec.gov/submissions/CIK0000000123.json"}
+    row = sec_identity_row("ABC", matches[("US", "ABC")], {"cik": 123, "tickers": ["ABC"], "exchanges": ["Nasdaq"]}, proof)
+    assert row["identity"]["security_id"] == "SEC:123:ABC" and row["identity_proof"] == proof
+    assert sec_identity_row("ABC", matches[("US", "ABC")], {"cik": 123, "tickers": ["ABC"], "exchanges": ["NYSE"]}, proof) is None
+    assert sec_identity_row("ABC", matches[("US", "ABC")], {"cik": 124, "tickers": ["ABC"], "exchanges": ["Nasdaq"]}, proof) is None
+
+
+@pytest.mark.anyio
+async def test_periodic_sec_identity_preserves_proof_without_mutating_broker_registry(native, monkeypatch):
+    from app.domains.portfolio_events import native_threat_collection
+    from app.domains.scorecards import csv_import_identity
+
+    sessions, captures, _ = native
+    proof = {"directory_url": "https://www.sec.gov/files/company_tickers_exchange.json",
+             "issuer_url": "https://data.sec.gov/submissions/CIK0000000123.json"}
+    verified = {"identity": {"instrument": "NASDAQ:DEF", "symbol": "DEF", "listing_mic": "XNAS",
+                             "security_id": "SEC:123:DEF", "share_class": "DEF"},
+                "identity_proof": proof}
+    sec = AsyncMock(return_value=[verified])
+    wider = AsyncMock(return_value=([], []))
+    monkeypatch.setattr(native_threat_collection, "sec_identity_rows", sec)
+    monkeypatch.setattr(csv_import_identity, "directory_for", wider)
+    async with sessions() as db:
+        capture = await db.get(relay.CAPTURE_MODELS["us"], captures["us"].id)
+        capture.holdings = [{"symbol": "DEF", "quantity": 1}]
+        await db.flush()
+        rows = await relay.periodic_rows(db, 7, "us", capture, NOW)
+        assert len(rows) == 1 and rows[0]["listing"] == "NASDAQ:DEF"
+        assert rows[0]["identity_proof"] == proof and rows[0]["held"]
+        assert "DEF" not in str(exit_read.read_verified_listings(7))
+    sec.assert_awaited_once()
+    wider.assert_not_awaited()
+
+
+def test_nse_receipt_time_without_broadcast_is_context_only():
+    from app.domains.portfolio_events.native_threat_collection import india_index
+
+    cutoff = datetime.fromisoformat("2026-12-26T13:30:58+05:30")
+    row = {"listing": "NSE:BPCL", "identity": "INE029A01011"}
+    receipt = india_index(row, [{"symbol": "BPCL", "an_dt": "23-Dec-2026 10:07:27",
+        "attchmntFile": "https://archives.nseindia.com/corporate/fixture.pdf",
+        "desc": "Proposed penalty clarification"}], "NSE", "BPCL",
+        "https://www.nseindia.com/api/corporate-announcements", cutoff, cutoff)
+    assert not receipt["complete"] and not receipt["records"]
+    context = receipt["context_records"][0]
+    assert context["published_at"] is None
+    assert context["discovery_timestamp"] == "2026-12-23T10:07:27+05:30"
+    assert not context["critical_eligible"]
+
+
+def test_bhel_official_date_only_is_context_and_identity_fenced():
+    from app.domains.portfolio_events.native_threat_collection import issuer_context, ISSUER_ARCHIVES
+
+    cutoff = datetime.fromisoformat("2026-12-26T13:30:58+05:30")
+    row = {"listing": "NSE:BHEL", "identity": "INE257A01026"}
+    url = ISSUER_ARCHIVES[row["identity"]]
+    raw = b"""<ul><li><div><span><a href="/sites/default/files/TBGfine22122026.pdf"><span>GST order</span></a></span></div><div><span>Published on :</span><div>22-12-2026</div></div></li>
+       <li><a href="https://example.com/other.pdf">Other document</a><span>Published on : 22-12-2026</span></li>
+       <li><a href="/sites/default/files/future.pdf">Future document</a><span>Published on : 27-12-2026</span></li></ul>"""
+    records = issuer_context(row, raw, url, cutoff, cutoff)
+    assert len(records) == 1
+    assert records[0]["source_url"] == "https://www.bhel.com/sites/default/files/TBGfine22122026.pdf"
+    assert records[0]["publication_date"] == "2026-12-22"
+    assert records[0]["published_at"] is None and not records[0]["critical_eligible"]
+    assert not issuer_context({**row, "listing": "NSE:OTHER"}, raw, url, cutoff, cutoff)
+
+
+def test_secondary_discovery_never_qualifies_as_primary_dissemination():
+    from app.domains.portfolio_events.native_threat_collection import discovery_context
+
+    cutoff = datetime.fromisoformat("2026-12-26T13:30:58+05:30")
+    row = {"listing": "BSE:BPCL", "identity": "INE029A01011"}
+    raw = b"""<div id="company-announcements-tab">
+      <a href="https://www.bseindia.com/stock-share-price/bpcl/500547/corp-announcements/">BSE</a>
+      <a href="https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=00000000-0000-0000-0000-000000000001.pdf">Clarification<time datetime="2026-12-23T10:08:32+05:30"></time></a></div>"""
+    context = discovery_context(row, raw, "500547", "https://www.screener.in/company/BPCL/", cutoff, cutoff)
+    assert len(context) == 1
+    assert context[0]["published_at"] is None and not context[0]["critical_eligible"]
+    assert context[0]["discovery_timestamp"] == "2026-12-23T10:08:32+05:30"
+    assert not discovery_context(row, raw, "123456", "https://www.screener.in/company/BPCL/", cutoff, cutoff)
 
 
 @pytest.mark.anyio
@@ -671,3 +801,54 @@ configure_mappers()
         cwd=backend, env=dict(os.environ), capture_output=True, text=True, timeout=45,
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("market", ["india", "us"])
+@pytest.mark.parametrize("count", [0, 4, 9, 11, 12, 13])
+async def test_native_official_documents_use_bounded_citation_capacity(market, count):
+    from app.domains.portfolio_events.native_threat_collection import read_index_documents
+    records = [{"source_url": f"https://example.invalid/{market}/{i}"} for i in range(count)]
+    receipt = {"records": records}
+    async def document(row):
+        row["document_sha256"] = "a" * 64
+    await read_index_documents(receipt, document)
+    assert sum(bool(r.get("document_sha256")) for r in records) == min(12, count)
+    assert receipt["documents_complete"] == (count <= 12)
+    assert all(r.get("document_error") for r in records[12:])
+
+
+@pytest.mark.anyio
+async def test_native_official_document_failure_never_completes_index():
+    from app.domains.portfolio_events.native_threat_collection import read_index_documents
+    receipt = {"records": [{"source_url": "https://example.invalid/filing"}]}
+    async def document(row):
+        row["document_error"] = "HTTP 403"
+    await read_index_documents(receipt, document)
+    assert receipt["documents_complete"] is False
+    assert receipt["records"][0]["document_error"] == "HTTP 403"
+
+
+@pytest.mark.parametrize("market, listing, identity", [
+    ("india", "NSE:ABC", ISIN),
+    ("us", "NASDAQ:ABC", US_IDENTITY),
+])
+def test_native_rejected_review_preserves_diagnostics_without_promoting_score(market, listing, identity):
+    from app.domains.portfolio_events.native_threat_evidence import evaluate
+    row = {"row_id": "1", "listing": listing, "identity": identity, "held": True}
+    data = submitted({"rows": [row]}, recommendation="Unverified")
+    data.update(coverage_digest="a" * 64, reviewed_channels=["issuer_ir"])
+    report = SimpleNamespace(rows=[Assessment.model_validate(data)], market=market, failure=None)
+    packet = {"digest": "a" * 64, "indices": []}
+    status, result = evaluate([row], report, cutoff=NOW, now=NOW, archived={}, evidence={"1": packet})
+    saved = result["rows"][0]
+    assert status == "unverified" and saved["quality"] == "unassessed" and saved["score"] is None
+    assert saved["qualification_diagnostics"] == {
+        "submitted_recommendation": "Unverified",
+        "declared_reviewed_channels": ["issuer_ir"],
+        "coverage_digest_matches": True,
+        "research_digest_matches": False,
+        "official_documents": 0,
+        "official_documents_cited_and_matched": 0,
+    }
+    assert "alert" not in saved and "reviewed_channels" not in saved
