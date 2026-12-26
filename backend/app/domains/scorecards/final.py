@@ -36,6 +36,10 @@ def pin_rebalance_policy(config, outputs):
         return {**config, "rebalance_rubric_version": RULES_VERSION,
                 "rebalance_rubric_weights": output.get("rubric_weights", dict(FACTOR_WEIGHTS)),
                 "rebalance_sizing_version": rebalance_sizing.VERSION}
+    if config.get("aggregation") == SCORECARD_MEAN:
+        # OG intentionally does not require the legacy Rebalance card. Pin the
+        # existing deterministic allocator to each newly published OG final.
+        return {**config, "rebalance_sizing_version": rebalance_sizing.VERSION}
     return config
 
 
@@ -241,7 +245,8 @@ def calculate_final(manifest, attempts, config, *, pairwise_replay=None):
                      "signed":signed,"action":action,"suggested_units":units,"sizing_reason":eligibility,"status":"Complete" if complete else "Provisional" if final is not None else "Unassessed"})
     rows.sort(key=lambda r:(r["status"]!="Complete", r["final"] is None, -(r["final"] or 0), r["listing"]))
     if deterministic_sizes:
-        rebalance_sizing.apply_sizing(manifest, rows, tables)
+        rebalance_sizing.apply_sizing(manifest, rows, tables, og=scorecard_mean,
+                                      pending=bool(config.get("sizing_pending_cards")))
     from .us_merge_identity import BLOCKER, holding_blocked
 
     if holding_blocked(manifest):
