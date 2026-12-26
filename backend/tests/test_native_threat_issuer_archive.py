@@ -91,10 +91,13 @@ def test_context_timeout_preserves_success_and_failure():
         if item is records[0]:
             item["document_sha256"] = "fixture"
         else:
+            item["retrieved_sha256"] = "downloaded-before-parser-timeout"
             await asyncio.sleep(60)
     assert asyncio.run(read_context_documents(records, document, timeout=.02)) == 1
     assert records[0]["document_sha256"] == "fixture"
     assert "deadline" in records[1]["document_error"]
+    assert records[1]["retrieved_sha256"] == "downloaded-before-parser-timeout"
+    assert "document_sha256" not in records[1]
     assert records[2]["document_error"] == "HTTP 403"
 
 
