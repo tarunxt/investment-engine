@@ -517,6 +517,10 @@ async def collect(market, rows, cutoff):
             async def document(item):
                 try:
                     raw = await get_document_bytes(client, item)
+                    # Store the actual retrieval receipt before bounded parsing;
+                    # cancellation during extraction must not erase a download.
+                    item["document_checked_at"] = datetime.now(UTC).isoformat()
+                    item["retrieved_sha256"] = sha256(raw).hexdigest()
                     if market == "us":
                         from app.domains.scorecards.us_market import filing_excerpt
                         excerpt = await asyncio.to_thread(filing_excerpt, raw)
@@ -530,8 +534,6 @@ async def collect(market, rows, cutoff):
                             from app.domains.scorecards.threat_sources import document_passages
                             extracted = await asyncio.to_thread(document_passages, raw, item["reason"])
                             excerpt = extracted.get("excerpt")
-                    item["document_checked_at"] = datetime.now(UTC).isoformat()
-                    item["retrieved_sha256"] = sha256(raw).hexdigest()
                     if isinstance(excerpt, str) and excerpt.strip():
                         item["excerpt"] = excerpt[:1500]
                         item["document_sha256"] = item["retrieved_sha256"]
