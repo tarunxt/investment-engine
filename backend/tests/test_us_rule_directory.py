@@ -260,3 +260,87 @@ async def test_incomplete_sec_diagnostic_is_retained_after_source_attempt():
     assert attempt["status"] == "Incomplete SEC listing directory"
     assert attempt["coverage"] == {"NASDAQ": 1, "NYSE": 0, "NYSEAMERICAN": 0}
     assert attempt["raw_exchange_labels"] == {"Nasdaq": 1}
+
+
+
+def official_file(rows, stamp="1224202618:01"):
+    lines = ["|".join(directory.OTHERLISTED_FIELDS)]
+    for symbol, exchange, etf, test in rows:
+        lines.append(f"{symbol}|{symbol} Common Stock|{exchange}|{symbol}|{etf}|100|{test}|{symbol}")
+    return ("\n".join([*lines, f"File Creation Time: {stamp}||||||"])+"\n").encode()
+
+
+def test_official_venue_reconciliation_uses_only_unambiguous_exact_american_issues():
+    raw = official_file([("MNO", "A", "N", "N"), ("PQR", "A", "N", "N"),
+                         ("ABC", "A", "Y", "N"), ("DEF", "A", "N", "Y"),
+                         ("CLASH", "A", "N", "N"), ("CLASH", "N", "N", "N"),
+                         ("XYZ", "N", "N", "N")])
+    symbols, receipt = directory.parse_official_american(raw, NOW, LAST_CLOSE)
+    assert symbols == {"MNO", "PQR"}
+    assert receipt["american_non_test_non_etf_rows"] == 3
+    payload = {"fields": ["cik", "ticker", "exchange"],
+               "data": [[i+1, symbol, "Nasdaq" if venue=="NASDAQ" else "NYSE"]
+                        for venue, names in VENUE_SYMBOLS.items() for i, symbol in enumerate(names)]}
+    with pytest.raises(directory.IncompleteSecDirectory):
+        directory.parse_sec(payload)
+    mapped = set()
+    result = directory.parse_sec(payload, official_american=symbols, reconciled=mapped)
+    assert mapped == {"NYSEAMERICAN:MNO", "NYSEAMERICAN:PQR"}
+    assert result["NYSE:XYZ"] == 1 and result["NYSEAMERICAN:MNO"] == 1
+    assert "NYSE:MNO" not in result
+    # A conflicting issuer identity must still be absent after reconciliation.
+    payload["data"].append([999, "MNO", "NYSE"])
+    mapped.clear()
+    result = directory.parse_sec(payload, official_american=symbols, reconciled=mapped)
+    assert "NYSEAMERICAN:MNO" not in result and "NYSEAMERICAN:MNO" not in mapped
+
+
+@pytest.mark.parametrize("stamp", ["1223202618:01", "1226202618:01", "1225202623:55", "invalid"])
+def test_official_venue_evidence_rejects_old_future_or_bad_file(stamp):
+    raw = official_file([("MNO", "A", "N", "N"), ("PQR", "A", "N", "N")], stamp)
+    with pytest.raises(ValueError):
+        directory.parse_official_american(raw, NOW, LAST_CLOSE)
+    with pytest.raises(ValueError, match="Missing Nasdaq Trader"):
+        directory.parse_official_american(raw.split(b"File Creation Time:")[0]+b"broken", NOW, LAST_CLOSE)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nasdaq_available", [True, False])
+async def test_live_sec_collapsed_exchange_reconciles_but_never_substitutes_missing_caps(nasdaq_available):
+    cache, receipt, calls = Cache(), {}, []
+    raw = official_file([("MNO", "A", "N", "N"), ("PQR", "A", "N", "N"),
+                         ("XYZ", "N", "N", "N"), ("UVW", "N", "N", "N")])
+
+    def mock(req):
+        calls.append(req.url.host)
+        if req.url.host == "www.sec.gov":
+            return httpx.Response(200, json={"fields": ["cik", "ticker", "exchange"],
+                "data": [[i+1, symbol, "Nasdaq" if venue=="NASDAQ" else "NYSE"]
+                         for venue, names in VENUE_SYMBOLS.items() for i, symbol in enumerate(names)]})
+        if req.url.host == "www.nasdaqtrader.com":
+            return httpx.Response(200, content=raw)
+        if not nasdaq_available:
+            raise httpx.ReadTimeout("provider missing")
+        venue = next(v for v,p in directory.VENUES.items() if req.url.params["exchange"] == p)
+        return httpx.Response(200, json=response_data(VENUE_SYMBOLS[venue]))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(mock)) as client:
+        if nasdaq_available:
+            rows, _ = await directory.acquire(client, cache, NOW, LAST_CLOSE, limit=6, receipt=receipt, observed_at=NOW)
+            assert len(rows) == 6
+            assert receipt["sec_venue_reconciliation"]["file_date"] == LAST_CLOSE.isoformat()
+            assert receipt["sec_venue_reconciliation"]["reconciled_symbols"] == ["NYSEAMERICAN:MNO", "NYSEAMERICAN:PQR"]
+            saved = directory.snapshot_payload(cache.data[directory.CACHE_KEY])
+            # A stale official venue file cannot be presented as a fresh complete roster.
+            with pytest.raises(ValueError, match="stale SEC venue"):
+                directory.validated(saved, NOW.date(), NOW.date(), limit=None)
+            saved["sec_venue_reconciliation"]["reconciled_symbols"] = ["NYSE:XYZ"]
+            with pytest.raises(ValueError, match="Invalid or stale"):
+                directory.validated(saved, NOW.date(), LAST_CLOSE, limit=None)
+        else:
+            with pytest.raises(directory.DirectoryUnavailable, match="Nasdaq/NASDAQ: timeout"):
+                await directory.acquire(client, cache, NOW, LAST_CLOSE, limit=6, receipt=receipt, observed_at=NOW)
+            assert receipt["sources"]["SEC"][-1]["status"] == "ok"
+            assert receipt["attempted_sec_venue_reconciliation"]["reconciled_symbols"] == ["NYSEAMERICAN:MNO", "NYSEAMERICAN:PQR"]
+            assert directory.CACHE_KEY not in cache.data
+    assert calls.count("www.nasdaqtrader.com") == 1

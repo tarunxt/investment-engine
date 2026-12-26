@@ -35,6 +35,9 @@ CACHE_TTL = 7 * 86400
 PREFETCH_INTERVAL = 15 * 60
 PREFETCH_KEY = CACHE_KEY + ":prefetch-attempt"
 SYMBOL = re.compile(r"[A-Z0-9./^$ -]{1,32}")
+OTHERLISTED = "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt"
+OTHERLISTED_FIELDS = ("ACT Symbol", "Security Name", "Exchange", "CQS Symbol", "ETF",
+                      "Round Lot Size", "Test Issue", "NASDAQ Symbol")
 
 
 class DirectoryUnavailable(ValueError):
@@ -78,7 +81,49 @@ def parse_nasdaq(payload, venue, observed_day):
     return records
 
 
-def parse_sec(payload):
+def parse_official_american(raw, observed_at, earliest):
+    """Independent venue evidence; never supplies price, cap or equity eligibility."""
+    lines = raw.decode("utf-8-sig").splitlines()
+    if len(lines) < 3 or tuple(lines[0].split("|")) != OTHERLISTED_FIELDS:
+        raise ValueError("Invalid Nasdaq Trader directory schema")
+    trailer = lines[-1].split("|")
+    if (len(trailer) not in {len(OTHERLISTED_FIELDS) - 1, len(OTHERLISTED_FIELDS)} or any(trailer[1:])
+            or not trailer[0].startswith("File Creation Time: ")):
+        raise ValueError("Missing Nasdaq Trader file creation time")
+    try:
+        file_time = datetime.strptime(trailer[0].removeprefix("File Creation Time: "), "%m%d%Y%H:%M")
+    except ValueError as exc:
+        raise ValueError("Invalid Nasdaq Trader file creation time") from exc
+    seen_day = observed_at.astimezone(NEW_YORK).date()
+    if (not earliest <= file_time.date() <= seen_day or (seen_day - file_time.date()).days > MAX_AGE_DAYS
+            or file_time > observed_at.astimezone(NEW_YORK).replace(tzinfo=None)):
+        raise ValueError("Stale or future Nasdaq Trader directory")
+    aliases, eligible = {}, set()
+    for line_number, line in enumerate(lines[1:-1], 1):
+        fields = line.split("|")
+        if len(fields) != len(OTHERLISTED_FIELDS):
+            raise ValueError("Invalid Nasdaq Trader directory record")
+        act, name, exchange, cqs, etf, lot, test, nasdaq = fields
+        if not act or not name or not exchange or test not in {"Y", "N"} or etf not in {"Y", "N"}:
+            raise ValueError("Invalid Nasdaq Trader directory record")
+        symbols = {us_ticker(v) for v in (act, cqs, nasdaq) if SYMBOL.fullmatch(v)}
+        for symbol in symbols:
+            aliases.setdefault(symbol, set()).add(line_number)
+        if exchange == "A" and test == "N" and etf == "N":
+            eligible.add(line_number)
+    if len(eligible) < MIN_ROWS["NYSEAMERICAN"]:
+        raise ValueError("Incomplete Nasdaq Trader NYSE American directory")
+    # Reject every symbol that identifies more than one security, even if another
+    # meaning is on NYSE, ARCA, an ETF or a test issue. No blanket NYSE remapping.
+    american = {symbol for symbol, ids in aliases.items()
+                if len(ids) == 1 and next(iter(ids)) in eligible}
+    return american, {"source": OTHERLISTED, "file_date": file_time.date().isoformat(),
+                      "file_creation_time": trailer[0].removeprefix("File Creation Time: "),
+                      "file_sha256": hashlib.sha256(raw).hexdigest(),
+                      "raw_rows": len(lines) - 2, "american_non_test_non_etf_rows": len(eligible)}
+
+
+def parse_sec(payload, *, official_american=(), reconciled=None):
     fields = payload["fields"]
     if not isinstance(fields, list) or len(set(fields)) != len(fields) or not {"cik", "ticker", "exchange"} <= set(fields):
         raise ValueError("Invalid SEC directory schema")
@@ -97,12 +142,20 @@ def parse_sec(payload):
         ticker, cik = row["ticker"], row["cik"]
         if not isinstance(ticker, str) or not SYMBOL.fullmatch(ticker.upper()) or type(cik) is not int or cik <= 0:
             raise ValueError("Invalid SEC listing identity")
+        symbol = us_ticker(ticker)
+        if label == "NYSE" and symbol in official_american:
+            venue = "NYSEAMERICAN"
+            if reconciled is not None:
+                reconciled.add(f"NYSEAMERICAN:{symbol}")
         counts[venue] += 1
-        index.setdefault(f"{venue}:{us_ticker(ticker)}", set()).add(cik)
+        index.setdefault(f"{venue}:{symbol}", set()).add(cik)
     if any(counts[v] < MIN_ROWS[v] for v in VENUES):
         raise IncompleteSecDirectory(counts, raw_counts)
     # Never choose between conflicting issuer identities.
-    return {name: next(iter(ciks)) for name, ciks in index.items() if len(ciks) == 1}
+    verified = {name: next(iter(ciks)) for name, ciks in index.items() if len(ciks) == 1}
+    if reconciled is not None:
+        reconciled.intersection_update(verified)
+    return verified
 
 
 def validated(payload, today, earliest, *, limit, prior_counts=None):
@@ -138,6 +191,22 @@ def validated(payload, today, earliest, *, limit, prior_counts=None):
         raise ValueError("Snapshot source row count mismatch")
     if source_receipts["SEC"][-1]["rows"] != len(issuers):
         raise ValueError("Snapshot SEC identity count mismatch")
+    official = payload.get("sec_venue_reconciliation")
+    if official is not None:
+        file_day = date.fromisoformat(official["file_date"])
+        mapped = official["reconciled_symbols"]
+        if (official["source"] != OTHERLISTED or not re.fullmatch(r"[0-9a-f]{64}", official["file_sha256"])
+                or not earliest <= file_day <= day or (day - file_day).days > MAX_AGE_DAYS
+                or type(official["american_non_test_non_etf_rows"]) is not int
+                or official["american_non_test_non_etf_rows"] < MIN_ROWS["NYSEAMERICAN"]
+                or type(official["raw_rows"]) is not int or official["raw_rows"] < official["american_non_test_non_etf_rows"]
+                or not isinstance(mapped, list) or not mapped or len(set(mapped)) != len(mapped)
+                or any(key not in issuers or not key.startswith("NYSEAMERICAN:") for key in mapped)):
+            raise ValueError("Invalid or stale SEC venue reconciliation evidence")
+        if source_receipts["SEC"][-1].get("venue_reconciliation_sha256") != digest(official):
+            raise ValueError("SEC venue reconciliation receipt mismatch")
+    elif source_receipts["SEC"][-1].get("venue_reconciliation_sha256"):
+        raise ValueError("Missing SEC venue reconciliation evidence")
     sec_counts = Counter()
     for key, cik in issuers.items():
         venue, sep, symbol = key.partition(":")
@@ -178,7 +247,10 @@ def error_label(exc):
             "SEC rate limit cooldown", "Incomplete Nasdaq exchange directory",
             "Invalid Nasdaq listing symbol", "Invalid SEC directory schema",
             "Invalid SEC listing record", "Invalid SEC listing identity",
-            "Incomplete SEC listing directory", "Public source exceeded the response limit"}:
+            "Incomplete SEC listing directory", "Public source exceeded the response limit",
+            "Invalid Nasdaq Trader directory schema", "Missing Nasdaq Trader file creation time",
+            "Invalid Nasdaq Trader file creation time", "Stale or future Nasdaq Trader directory",
+            "Invalid Nasdaq Trader directory record", "Incomplete Nasdaq Trader NYSE American directory"}:
         return str(exc)
     return type(exc).__name__
 
@@ -233,6 +305,8 @@ async def acquire(client, cache, cutoff, earliest, *, limit, receipt, refresh=Fa
         receipt.update(status=status, observed_at=payload["observed_at"], sha256=digest(payload),
                        coverage=counts, roster_size=len(rows), roster_sha256=digest(rows),
                        snapshot_sources=payload["sources"])
+        if payload.get("sec_venue_reconciliation"):
+            receipt["sec_venue_reconciliation"] = payload["sec_venue_reconciliation"]
         log.info("US OG directory status=%s observed=%s roster=%d coverage=%s",
                  status, payload["observed_at"], len(rows), counts)
         return rows, set()
@@ -266,7 +340,10 @@ async def acquire(client, cache, cutoff, earliest, *, limit, receipt, refresh=Fa
                 previous_day = previous_seen.astimezone(NEW_YORK).date()
                 # Verify exact payload structure and coverage even for an older
                 # comparison snapshot; never accept corrupted counts as history.
-                _, prior_counts = validated(prior, previous_day, previous_day, limit=None)
+                # A correctly dated exchange file can be from the preceding
+                # session (weekend/holiday). Prior comparison is structural;
+                # actual reuse below also checks the current required session.
+                _, prior_counts = validated(prior, previous_day, previous_day - timedelta(days=MAX_AGE_DAYS), limit=None)
             except (ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError) as exc:
                 receipt["cache_error"] = str(exc) if type(exc) is ValueError else type(exc).__name__
                 prior, prior_counts = None, None
@@ -285,17 +362,46 @@ async def acquire(client, cache, cutoff, earliest, *, limit, receipt, refresh=Fa
                                         venue, observation_day)
 
                 async def sec():
-                    return parse_sec(await sec_download(client, cache, SEC_NAMES, 4_000_000))
+                    raw = await sec_download(client, cache, SEC_NAMES, 4_000_000)
+                    try:
+                        return parse_sec(raw)
+                    except IncompleteSecDirectory as incomplete:
+                        if not (incomplete.coverage["NYSEAMERICAN"] < MIN_ROWS["NYSEAMERICAN"]
+                                and all(incomplete.coverage[v] >= MIN_ROWS[v] for v in ("NASDAQ", "NYSE"))):
+                            raise
+                        # Live SEC currently groups NYSE American issuers under
+                        # NYSE. Reconcile only an exact, independent listing.
+                        try:
+                            official_bytes = await download(client, OTHERLISTED, 2_500_000, timeout=8)
+                            symbols, evidence = parse_official_american(official_bytes, observed_at, earliest)
+                        except (httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError, OSError) as exc:
+                            receipt["official_venue_error"] = "Nasdaq Trader venue verification: " + error_label(exc)
+                            log.warning("US OG official venue evidence unavailable: %s", error_label(exc))
+                            raise incomplete from exc
+                        mapped = set()
+                        issuers = parse_sec(raw, official_american=symbols, reconciled=mapped)
+                        evidence.update(reconciled_symbols=sorted(mapped),
+                                        original_sec_coverage=incomplete.coverage,
+                                        original_sec_labels=incomplete.raw_labels)
+                        receipt["attempted_sec_venue_reconciliation"] = evidence
+                        log.info("US OG SEC venue reconciled: %d exact NYSE American matches; file=%s",
+                                 len(mapped), evidence["file_date"])
+                        return issuers
 
                 keys = [*VENUES, "SEC"]
                 tasks = [fetch_source(f"Nasdaq/{v}", lambda v=v, p=p: nasdaq(v, p), receipt["sources"])
                          for v, p in VENUES.items()]
                 tasks.append(fetch_source("SEC", sec, receipt["sources"]))
                 results = dict(zip(keys, await asyncio.gather(*tasks), strict=True))
+                official = receipt.get("attempted_sec_venue_reconciliation")
+                if official and results["SEC"] is not None:
+                    receipt["sources"]["SEC"][-1]["venue_reconciliation_sha256"] = digest(official)
                 if all(value is not None for value in results.values()):
                     payload = {"observed_at": observed_at.isoformat(),
                                "nasdaq": {v: results[v] for v in VENUES}, "sec": results["SEC"],
                                "sources": receipt["sources"]}
+                    if official:
+                        payload["sec_venue_reconciliation"] = official
                     try:
                         output = use(payload, "live", previous=prior_counts)
                     except (ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError) as exc:
@@ -320,7 +426,7 @@ async def acquire(client, cache, cutoff, earliest, *, limit, receipt, refresh=Fa
         (" (" + ", ".join(f"{venue}={count}" for venue, count in attempts[-1]["coverage"].items()) + ")"
          if "coverage" in attempts[-1] else "")
         for source, attempts in receipt["sources"].items())
-    diagnostic = "; ".join(filter(None, (outcomes, receipt.get("validation_error"), receipt.get("cache_error"), receipt.get("live_skip"))))
+    diagnostic = "; ".join(filter(None, (outcomes, receipt.get("official_venue_error"), receipt.get("validation_error"), receipt.get("cache_error"), receipt.get("live_skip"))))
     log.warning("US OG directory unavailable: %s", diagnostic)
     raise DirectoryUnavailable(f"US listing universe unavailable; no trusted complete snapshot. {diagnostic}")
 
