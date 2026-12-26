@@ -253,6 +253,9 @@ async def enqueue_evidence_replay(db, original_id, now):
             or original.status not in {"unverified", "partial"} or not original.capture_digest
             or not await request_is_current(db, original)):
         raise ValueError("Original publication or exact snapshot/revision unavailable.")
+    latest = await load_capture(db, owner, original.market)
+    if not latest or capture_fingerprint(latest, original.market) != original.capture_digest:
+        raise ValueError("The original holdings capture has been superseded.")
     # Same immutable request cutoff and roster; fresh lease only. The original
     # owns its original receipt and must remain unchanged.
     key = f"{original.request_key}:evidence-v2"
