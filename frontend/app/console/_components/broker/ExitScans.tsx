@@ -5,7 +5,7 @@ import { AuthContext } from "@/hooks/useAuth";
 import { URLs } from "@/lib/urls";
 import { apiService } from "@/services/api";
 import { ProtectiveShadow } from "@/components/scorecards/ProtectiveShadow";
-import { NativeThreatRun, ThreatEvidenceContext, type ThreatContextRecord, type ThreatContextCheck, type NativeThreatReceipt } from "@/components/shared/NativeThreatStage";
+import { NativeThreatRun, NativeThreatRows, ThreatEvidenceContext, type NativeThreatAssessment, type ThreatContextRecord, type ThreatContextCheck, type NativeThreatReceipt } from "@/components/shared/NativeThreatStage";
 import type { ProtectiveShadowProposal } from "@/lib/independentScorecards";
 
 export type ExitMarket = "india" | "us";
@@ -48,7 +48,7 @@ export type ExitCoverageRow = {
   quote_at?: string | null; last_checked_at?: string | null; technical_reason?: string | null;
   shadow_proposals?: {input_revision: number; research_receipt_id?: number; projection_only?: boolean; reason?: string; proposals: Record<string, ProtectiveShadowProposal>};
 };
-type Track = {status: string; blocker: string | null; assessed: number; legacy_checked_at: string | null; next_scheduled_run?: string | null; ledger?: string; receipt?: NativeThreatReceipt | null};
+type Track = {status: string; blocker: string | null; assessed: number; legacy_checked_at: string | null; next_scheduled_run?: string | null; ledger?: string; receipt?: NativeThreatReceipt | null; frozen_receipt?: NativeThreatReceipt; frozen_rows?: NativeThreatAssessment[]};
 type ExitCoverage = {
   market: ExitMarket; mode: string; capture_key: string | null; captured_at: string | null;
   capture_valid: boolean; shadow_input_revision?: number; expected_holdings: number; reconciled_holdings: number; unaccounted_holdings: number;
@@ -255,6 +255,11 @@ export function ExitScans({market}: {market: ExitMarket}) {
         <h3 className="text-lg font-semibold">Threat-Based Exit Scan</h3>
         <StateHeader track={data.threat} total={data.expected_holdings}/>
         {data.threat.next_scheduled_run && <p className="text-xs">Next three-hour scan · {time(data.threat.next_scheduled_run)}</p>}
+        {!!data.threat.frozen_rows?.length && <details className="space-y-2">
+          <summary className="cursor-pointer font-medium">Saved native assessment report ({data.threat.frozen_rows.length} frozen rows)</summary>
+          <p className="text-xs">Published {time(data.threat.frozen_receipt?.published_at ?? null)} · Receipt {data.threat.frozen_receipt?.request_id}. Native research identity does not change broker reconciliation or order eligibility.</p>
+          <NativeThreatRows rows={data.threat.frozen_rows}/>
+        </details>}
         <div className="overflow-x-auto"><table className="w-full min-w-[42rem] text-left text-sm">
           <thead className="bg-slate-50"><tr>{["Holding / listing identity","Threat Score","Recommendation","Assessment and evidence"].map(label=><th key={label} className="p-2">{label}</th>)}</tr></thead>
           <tbody>{data.rows.map((row, i) => <tr key={`${row.listing}:${row.identity ?? i}`} className="border-t border-slate-200 align-top">
