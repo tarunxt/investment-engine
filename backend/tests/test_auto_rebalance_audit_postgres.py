@@ -436,3 +436,9 @@ async def test_india_basket_chart_reads_saved_calendar_with_aware_final(postgres
         assert await og_advice_routes.basket_chart_review(
             "india", 42, revision.id, Response(), 99, db, OWNER
         ) == {"rows": {}}
+
+
+@pytest.mark.anyio
+async def test_postgres_rotation_retains_both_market_history_and_reverse_rollback(postgres_db, monkeypatch):
+    from test_rebalance_workflow_events import test_rotation_preserves_hot_and_failed_runs_and_search
+    await test_rotation_preserves_hot_and_failed_runs_and_search(postgres_db, monkeypatch)

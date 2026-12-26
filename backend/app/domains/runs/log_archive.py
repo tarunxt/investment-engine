@@ -90,7 +90,7 @@ async def rotate(db, *, after_id=0):
     query = select(Event).join(Workflow, Workflow.id == Event.workflow_id).join(
         ranked, ranked.c.workflow_id == Workflow.id
     ).where(ranked.c.position > hot_runs(), Workflow.status == "completed",
-            Event.id > after_id, Event.details["schema_version"].as_string() == "2",
+            Event.id > after_id, cast(Event.details["schema_version"].as_string(), String) == "2",
             Event.details["archive_encoding"].as_string().is_(None),
             func.length(cast(Event.details, String)) >= MIN_BYTES
     ).order_by(Event.id).limit(maximum).with_for_update(of=(Event, Workflow), skip_locked=True)
