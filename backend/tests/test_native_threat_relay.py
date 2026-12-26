@@ -361,6 +361,14 @@ async def test_accepting_stage2_creates_claim_at_merge_before_any_scorecard(nati
     publish = f"/portfolio-threat-relay/requests/{request_id}/publish"
     unsigned = publication(packet, [submitted(packet)])
     scope = {key: unsigned[key] for key in ("lease", "market", "revision_id", "roster_digest")}
+    from app.domains.portfolio_events import native_threat_collection
+    checkpoint = {"1": {"indices": [], "gap": "No verified index in this fixture", "digest": "b" * 64}}
+    collector = AsyncMock(return_value=checkpoint)
+    monkeypatch.setattr(native_threat_collection, "collect", collector)
+    for _ in range(2):
+        checked = await client.post(publish.removesuffix("publish") + "ready", json={**scope, "collect_rows": ["1"]})
+        assert checked.status_code == 200 and checked.json()["evidence"] == checkpoint
+    collector.assert_awaited_once()
     prepared = await client.post(publish.removesuffix("publish") + "ready", json=scope)
     assert prepared.status_code == 200 and prepared.json()["status"] == "awaiting_publication"
     assert prepared.json()["published_at"] is None and prepared.json()["holdings_quality"] is None
@@ -384,6 +392,17 @@ async def test_accepting_stage2_creates_claim_at_merge_before_any_scorecard(nati
         details = await stage3_status(db, 7, market, 42, include_rows=True)
         assert "rows" not in summary and details["rows"] == saved.result["rows"]
         assert "rows" not in await stage3_status(db, 8, market, 42, include_rows=True)
+        assert saved.result["evidence_packet"] == checkpoint
+        original_digest = saved.result_digest
+        corrected_id = await relay.enqueue_evidence_replay(db, request_id, NOW + timedelta(seconds=1))
+        assert corrected_id != request_id
+        assert await relay.enqueue_evidence_replay(db, request_id, NOW + timedelta(seconds=1)) == corrected_id
+        await db.commit()
+        corrected = await db.get(Request, corrected_id)
+        assert corrected.roster_digest == saved.roster_digest and corrected.requested_at == saved.requested_at
+        assert saved.result_digest == original_digest and saved.published_at is not None
+        assert (await stage3_status(db, 7, market, 42))["request_id"] == corrected_id
+        assert (await stage3_status(db, 7, market, 42, request_id=request_id))["result_digest"] == original_digest
 
 
 @pytest.mark.anyio
