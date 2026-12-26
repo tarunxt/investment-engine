@@ -162,3 +162,8 @@ provider policy or circumvent it.
   downstream results; preserve prior terminal captures and India route parity.
 
 Actual candidate parser executed against the official public response bytes on the production host without installation or writes: otherlisted 7,718 rows, 307 non-test/non-ETF American rows, 272 exact reclassified SEC symbols, unique SEC coverage NASDAQ 4,318 / NYSE 2,949 / NYSE American 272. This verifies issuer/venue coverage, not market-cap coverage or deployed workflow success.
+
+### 26 Dec 2026 D1 production MIME contract
+
+- Release #2733 / `6307e51aa50c92073949ea16c5a81fa9a9437626` activated the directory prefetch and preserved the missing-cap block. Live SSM `d410af69-49a2-4070-8fdf-a9e9ee7655c5` found the official text endpoint returning HTTP 406 because the inherited client advertises JSON. A single corrected-media-type GET (SSM `f810dcb3-faf1-4cfa-bbe5-59b29597aaf9`) returned valid official bytes (24 Dec 18:01 ET, 7,718 rows, 307 non-test/non-ETF American rows). The separate Nasdaq cap endpoint still timed out.
+- The official text request must explicitly accept `text/plain, */*;q=0.1`; JSON source requests remain unchanged. The fixture returns 406 for the inherited JSON header and requires the successful text response; exercise both full roster and unavailable-cap paths. Never waive venue, session, cap, class, or receipt validation. No historical or full source closure claim.
