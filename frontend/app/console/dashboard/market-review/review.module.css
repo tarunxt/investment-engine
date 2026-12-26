@@ -253,3 +253,9 @@
 .events strong {
   display: block;
 }
+.reviewSection { display: grid; gap: 1rem; min-width: 0; }
+.reviewSection > article, .reviewSection > section { min-width: 0; }
+.reviewSection details { margin-top: .65rem; }
+.reviewSection summary { cursor: pointer; }
+.reviewSection td a { text-decoration: underline; overflow-wrap: anywhere; }
+.severity { display: block; font-weight: 600; }
