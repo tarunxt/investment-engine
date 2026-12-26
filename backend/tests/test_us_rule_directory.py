@@ -71,11 +71,11 @@ def sources(calls, failures=None):
     return httpx.MockTransport(mock)
 
 
-async def acquire(cache, *, now=NOW, earliest=LAST_CLOSE, calls=None, failures=None, refresh=False, receipt=None):
+async def acquire(cache, *, now=NOW, earliest=LAST_CLOSE, calls=None, failures=None, refresh=False, receipt=None, prefer_cached=False):
     async with httpx.AsyncClient(transport=sources(calls if calls is not None else [], failures)) as client:
         return await directory.acquire(client, cache, now, earliest, limit=6,
                                        receipt=receipt if receipt is not None else {}, refresh=refresh,
-                                       observed_at=now)
+                                       observed_at=now, prefer_cached=prefer_cached)
 
 
 @pytest.mark.asyncio
@@ -201,3 +201,62 @@ async def test_prepared_closing_roster_checks_hash_and_observed_cutoff():
     assert recovery.usable_prepared_roster(prepared, NOW, "2026-12-24T13:00:00-05:00")
     prepared["universe"][0]["identity"]["share_class"] = "WRONG"
     assert not recovery.usable_prepared_roster(prepared, NOW, "2026-12-24T13:00:00-05:00")
+
+
+@pytest.mark.parametrize("alias", ["AMEX", "NYSEAMER", "NYSE American LLC", "NYSE MKT", "NYSE MKT LLC", "NYSE Amex"])
+def test_sec_amex_alias_is_exact_and_preserves_thresholds(alias):
+    rows = [[i + 1, symbol, alias if venue == "NYSEAMERICAN" else SEC_EXCHANGE[venue]]
+            for venue, symbols in VENUE_SYMBOLS.items() for i, symbol in enumerate(symbols)]
+    payload = {"fields": ["cik", "ticker", "exchange"], "data": rows}
+    assert directory.parse_sec(payload)["NYSEAMERICAN:MNO"] == 1
+    rows[-1][-1] = "NYSE Arca"
+    with pytest.raises(directory.IncompleteSecDirectory) as exc:
+        directory.parse_sec(payload)
+    assert exc.value.coverage == {"NASDAQ": 2, "NYSE": 2, "NYSEAMERICAN": 1}
+    assert exc.value.raw_labels["NYSE Arca"] == 1
+
+
+@pytest.mark.asyncio
+async def test_usable_fallback_avoids_live_provider_and_refresh_lock():
+    cache, calls, receipt = Cache(), [], {}
+    saved, _ = await acquire(cache, now=NOW-timedelta(days=1), earliest=LAST_CLOSE)
+    async with cache.mutex:
+        recovered, _ = await asyncio.wait_for(
+            acquire(cache, calls=calls, receipt=receipt, prefer_cached=True), timeout=1)
+    assert recovered == saved and calls == []
+    assert receipt["status"] == "last-known-good"
+    assert receipt["observed_at"] == (NOW-timedelta(days=1)).isoformat()
+    assert receipt["sources"] == {} and receipt["snapshot_sources"]["SEC"]
+
+
+@pytest.mark.asyncio
+async def test_prefetch_single_fleet_attempt_uses_verified_cache_and_never_overwrites_failure():
+    class ThrottledCache(Cache):
+        async def set(self, key, value, **kwargs):
+            if key == directory.PREFETCH_KEY and kwargs.get("nx") and key in self.data:
+                return False
+            return await super().set(key, value, **kwargs)
+
+    cache, calls = ThrottledCache(), []
+    async with httpx.AsyncClient(transport=sources(calls)) as client:
+        assert await directory.prefetch(client, cache, NOW, LAST_CLOSE) == "live"
+        assert await directory.prefetch(client, cache, NOW, LAST_CLOSE) == "deferred"
+    assert sorted(calls) == ["NASDAQ", "NYSE", "NYSEAMERICAN", "SEC"]
+    original = cache.data[directory.CACHE_KEY]
+    cache.data.pop(directory.PREFETCH_KEY)
+    async with httpx.AsyncClient(transport=sources(calls, {"SEC": 403})) as client:
+        assert await directory.prefetch(client, cache, NOW + timedelta(days=1), LAST_CLOSE) == "last-known-good"
+    assert cache.data[directory.CACHE_KEY] == original
+
+
+@pytest.mark.asyncio
+async def test_incomplete_sec_diagnostic_is_retained_after_source_attempt():
+    receipt = {}
+    async def incomplete():
+        return directory.parse_sec({"fields": ["cik", "ticker", "exchange"],
+                                    "data": [[1, "ABC", "Nasdaq"]]})
+    assert await directory.fetch_source("SEC", incomplete, receipt) is None
+    attempt = receipt["SEC"][0]
+    assert attempt["status"] == "Incomplete SEC listing directory"
+    assert attempt["coverage"] == {"NASDAQ": 1, "NYSE": 0, "NYSEAMERICAN": 0}
+    assert attempt["raw_exchange_labels"] == {"Nasdaq": 1}

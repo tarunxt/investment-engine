@@ -331,3 +331,12 @@ test('the tile credits the output used in the saved Final after another attempt 
   assert.match(render('pairwise'), /Output #1028 contributed scores for 82 listings to Final #1036/);
   assert.doesNotMatch(render('threats'), /contributed scores/);
 });
+
+
+test('shared US directory failures are not mislabelled as request or LLM timeouts', () => {
+  const actual = 'US listing universe unavailable; no trusted complete snapshot. Nasdaq/NASDAQ: timeout; SEC: Incomplete SEC listing directory';
+  assert.equal(ui.formatBriefTileError(actual), 'US listing directory unavailable');
+  assert.equal(ui.getTileErrorDetail(actual), actual);
+  assert.equal(ui.formatBriefTileError('Provider timeout'), 'Request timed out');
+  assert.equal(ui.formatBriefTileError('Market-data scan failed (TimeoutError).'), 'Request timed out');
+});

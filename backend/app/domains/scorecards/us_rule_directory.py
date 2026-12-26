@@ -32,11 +32,22 @@ MIN_MATCHED = {"NASDAQ": 500, "NYSE": 250, "NYSEAMERICAN": 25}
 SOURCE_TIMEOUT = 18
 RETRY_DELAY = 1
 CACHE_TTL = 7 * 86400
+PREFETCH_INTERVAL = 15 * 60
+PREFETCH_KEY = CACHE_KEY + ":prefetch-attempt"
 SYMBOL = re.compile(r"[A-Z0-9./^$ -]{1,32}")
 
 
 class DirectoryUnavailable(ValueError):
-    """Terminal shared acquisition failure; the job must not score a partial roster."""
+    """Shared acquisition failure; the job must not score a partial roster."""
+
+
+class IncompleteSecDirectory(ValueError):
+    """Retain the observed per-venue and raw-label coverage for diagnosis."""
+
+    def __init__(self, counts, raw_counts):
+        super().__init__("Incomplete SEC listing directory")
+        self.coverage = {v: counts[v] for v in VENUES}
+        self.raw_labels = dict(raw_counts.most_common(16))
 
 
 def canonical(value):
@@ -72,12 +83,15 @@ def parse_sec(payload):
     if not isinstance(fields, list) or len(set(fields)) != len(fields) or not {"cik", "ticker", "exchange"} <= set(fields):
         raise ValueError("Invalid SEC directory schema")
     index = {}
-    counts = Counter()
+    counts, raw_counts = Counter(), Counter()
     for raw in payload["data"]:
         if len(raw) != len(fields):
             raise ValueError("Invalid SEC listing record")
         row = dict(zip(fields, raw))
-        venue = SEC_VENUES.get(row.get("exchange"))
+        label = row.get("exchange")
+        if isinstance(label, str):
+            raw_counts[label[:80]] += 1
+        venue = SEC_VENUES.get(label) if isinstance(label, str) else None
         if not venue:
             continue
         ticker, cik = row["ticker"], row["cik"]
@@ -86,7 +100,7 @@ def parse_sec(payload):
         counts[venue] += 1
         index.setdefault(f"{venue}:{us_ticker(ticker)}", set()).add(cik)
     if any(counts[v] < MIN_ROWS[v] for v in VENUES):
-        raise ValueError("Incomplete SEC listing directory")
+        raise IncompleteSecDirectory(counts, raw_counts)
     # Never choose between conflicting issuer identities.
     return {name: next(iter(ciks)) for name, ciks in index.items() if len(ciks) == 1}
 
@@ -181,7 +195,13 @@ async def fetch_source(name, fetch, diagnostics):
             return data
         except (httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError, IndexError, OSError) as exc:
             status = error_label(exc)
-            attempts.append({"attempt": attempt, "at": started.isoformat(), "status": status, "duration_ms": round((monotonic() - tick) * 1000)})
+            diagnostic = ({"coverage": exc.coverage, "raw_exchange_labels": exc.raw_labels}
+                          if isinstance(exc, IncompleteSecDirectory) else {})
+            attempts.append({"attempt": attempt, "at": started.isoformat(), "status": status,
+                             "duration_ms": round((monotonic() - tick) * 1000), **diagnostic})
+            if diagnostic:
+                log.warning("US OG SEC directory coverage=%s raw exchange labels=%s",
+                            exc.coverage, exc.raw_labels)
             log.warning("US OG directory source=%s attempt=%d outcome=%s", name, attempt, status)
             retryable = isinstance(exc, (TimeoutError, httpx.TimeoutException, httpx.TransportError)) or (
                 isinstance(exc, httpx.HTTPStatusError) and 500 <= exc.response.status_code < 600)
@@ -190,7 +210,8 @@ async def fetch_source(name, fetch, diagnostics):
             await asyncio.sleep(RETRY_DELAY)
 
 
-async def acquire(client, cache, cutoff, earliest, *, limit, receipt, refresh=False, observed_at=None):
+async def acquire(client, cache, cutoff, earliest, *, limit, receipt, refresh=False, observed_at=None,
+                  prefer_cached=False):
     """Acquire once, with bounded retries and an atomically retained full snapshot.
 
     A fallback must be no older than the latest completed market session and
@@ -215,6 +236,23 @@ async def acquire(client, cache, cutoff, earliest, *, limit, receipt, refresh=Fa
         log.info("US OG directory status=%s observed=%s roster=%d coverage=%s",
                  status, payload["observed_at"], len(rows), counts)
         return rows, set()
+
+    # A foreground workflow need not wait behind the network refresh when a
+    # complete, checksummed snapshot already covers the last completed session.
+    # Read the immutable Redis value once; re-run every coverage/time gate.
+    if prefer_cached and not refresh:
+        try:
+            payload = snapshot_payload(await cache.get(CACHE_KEY))
+            seen = datetime.fromisoformat(payload["observed_at"])
+            if seen.tzinfo is None or seen > (observed_at if supplied_observation else datetime.now(timezone.utc)):
+                raise ValueError("Directory cache observation is future-dated")
+            if observation_day != today and seen > cutoff:
+                raise ValueError("Fallback was observed after the historical decision")
+            status = "cached-current" if seen.astimezone(NEW_YORK).date() == today else "last-known-good"
+            return use(payload, status)
+        except (RedisError, ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError):
+            # The regular locked path records the exact cache or source error.
+            pass
 
     try:
         # One public roster across concurrent requests/processes. The worst-case
@@ -277,7 +315,29 @@ async def acquire(client, cache, cutoff, earliest, *, limit, receipt, refresh=Fa
     except RedisError as exc:
         receipt["cache_error"] = type(exc).__name__
     receipt["status"] = "failed"
-    outcomes = "; ".join(f"{source}: {attempts[-1]['status']}" for source, attempts in receipt["sources"].items())
+    outcomes = "; ".join(
+        f"{source}: {attempts[-1]['status']}" +
+        (" (" + ", ".join(f"{venue}={count}" for venue, count in attempts[-1]["coverage"].items()) + ")"
+         if "coverage" in attempts[-1] else "")
+        for source, attempts in receipt["sources"].items())
     diagnostic = "; ".join(filter(None, (outcomes, receipt.get("validation_error"), receipt.get("cache_error"), receipt.get("live_skip"))))
     log.warning("US OG directory unavailable: %s", diagnostic)
     raise DirectoryUnavailable(f"US listing universe unavailable; no trusted complete snapshot. {diagnostic}")
+
+
+async def prefetch(client, cache, now, earliest):
+    """One fleet-wide, free directory refresh attempt per bounded interval.
+
+    The same acquire/validation/cache path is used by foreground requests.
+    A failed prefetch never overwrites the complete last-known-good snapshot.
+    No workflow, portfolio, broker or paid analysis is dispatched here.
+    """
+    if not await cache.set(PREFETCH_KEY, "1", nx=True, ex=PREFETCH_INTERVAL):
+        return "deferred"
+    receipt = {}
+    try:
+        await acquire(client, cache, now, earliest, limit=None, receipt=receipt, observed_at=now)
+    except DirectoryUnavailable:
+        # acquire emitted the source-level failure evidence; retain that log.
+        return "unavailable"
+    return receipt["status"]
