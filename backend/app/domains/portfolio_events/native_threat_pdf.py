@@ -1,4 +1,4 @@
-"""Native public PDF text extraction without an OS pdftotext dependency.
+"""Native public PDF text extraction without a runtime package installation.
 
 Untrusted bytes are parsed only in a bounded child process. No credentials,
 network fetches, OCR, timestamp inference, or model calls are needed here.
@@ -11,6 +11,11 @@ import sys
 MAX_INPUT = 2_000_000
 MAX_OUTPUT = 450_000
 MAX_PAGES = 30
+# Reviewed pure-Python source and BSD license shipped in the same source
+# release. Recovery deliberately does not mutate its existing virtualenv.
+PARSER_VERSION = "6.21.4"
+PARSER_BUNDLE_SHA256 = "839b6544a2382a03b8a5eddad590c0539209b3bea1980e8943358cfac5a05887"
+PARSER_BUNDLE = Path(__file__).resolve().parent / "vendor" / f"pypdf-{PARSER_VERSION}-source.zip"
 
 
 def extract_pdf_text(raw):
@@ -18,7 +23,7 @@ def extract_pdf_text(raw):
         return ""
     try:
         result = subprocess.run(
-            [sys.executable, "-I", str(Path(__file__).resolve())],
+            [sys.executable, "-I", "-S", str(Path(__file__).resolve())],
             input=raw, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, check=True,
             # Do not pass application credentials or other inherited settings.
             env={"PATH": os.defpath, "LANG": "C.UTF-8"},
@@ -32,12 +37,23 @@ def extract_pdf_text(raw):
 
 def _child():
     # Production and CI are Linux. Fail closed if process limits cannot be set.
+    import hashlib
     import io
     import resource
 
     resource.setrlimit(resource.RLIMIT_AS, (256 * 1024 * 1024,) * 2)
     resource.setrlimit(resource.RLIMIT_CPU, (3, 4))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    # No site-packages access, no fallback downloads, and no side effects
+    # outside this child. A missing or altered bundle fails closed.
+    with PARSER_BUNDLE.open("rb") as handle:
+        bundle_bytes = handle.read(1_000_001)
+    if len(bundle_bytes) > 1_000_000 or hashlib.sha256(bundle_bytes).hexdigest() != PARSER_BUNDLE_SHA256:
+        return 1
+    sys.path.insert(0, str(PARSER_BUNDLE))
+    import pypdf
+    if pypdf.__version__ != PARSER_VERSION or not str(pypdf.__file__).startswith(str(PARSER_BUNDLE) + "/"):
+        return 1
     from pypdf import PdfReader
 
     raw = sys.stdin.buffer.read(MAX_INPUT + 1)
