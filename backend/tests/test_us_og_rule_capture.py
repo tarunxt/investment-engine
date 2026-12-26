@@ -526,19 +526,30 @@ async def test_wide_public_capture_skips_rate_limited_sources_until_next_attempt
 
 
 @pytest.mark.anyio
-async def test_standalone_refresh_reuses_worker_without_a_workflow_revision(audit_db, monkeypatch):
+@pytest.mark.parametrize("directory_retry", [False, True])
+async def test_standalone_refresh_reuses_worker_without_a_workflow_revision(audit_db, monkeypatch, directory_retry):
     owner = SimpleNamespace(id=7)
     close = next(reversed(us_market.sessions(datetime.now(timezone.utc), 1).values()))
     key = "NASDAQ:ABC"
     listing = {"venue": "NASDAQ", "symbol": "ABC", "name": "ABC Inc", "identity": {"instrument": key}}
-    universe = AsyncMock(return_value=([listing], set()))
+    async def first_failure(*args, **kwargs):
+        from app.domains.scorecards.us_rule_directory import DirectoryUnavailable
+        kwargs["receipt"].update(status="failed", sources={"Nasdaq/NASDAQ": [{"attempt":1,"status":"timeout"}]})
+        raise DirectoryUnavailable("US listing universe unavailable; no trusted complete snapshot.")
+    async def load_universe(*args, **kwargs):
+        if directory_retry and universe.await_count == 1:
+            return await first_failure(*args, **kwargs)
+        kwargs["receipt"].clear()
+        kwargs["receipt"].update(status="live")
+        return [listing], set()
+    universe = AsyncMock(side_effect=load_universe)
     monkeypatch.setattr(us_rule_screeners, "current_universe", universe)
     async def collect(_, listings, cutoff, *args, evidence, **kwargs):
         evidence.update(window_quality={key: (1, 1)}, bars={}, provider_stats={})
         return close, {key: {"current price": 45}}
 
     monkeypatch.setattr(us_rule_screeners, "collect", collect)
-    monkeypatch.setattr(us_rule_recovery, "RETRY_DELAYS", ())
+    monkeypatch.setattr(us_rule_recovery, "RETRY_DELAYS", (0,) if directory_retry else ())
     monkeypatch.setenv("CREDX_RECOVERY_MODE", "1")
     app = FastAPI()
     app.add_middleware(RecoveryMiddleware)
@@ -565,6 +576,14 @@ async def test_standalone_refresh_reuses_worker_without_a_workflow_revision(audi
     job = await screener_runs.claim(audit_db.sessions)
     assert job[2]["us_relaxed_queries"] == screener_queries.US_RELAXED
     await screener_runs.execute(audit_db.sessions, *job)
+    if directory_retry:
+        # The first failure remains queued on the same free capture. Stop
+        # after one verification sweep so a partial chart stays explicit.
+        monkeypatch.setattr(us_rule_recovery, "RETRY_DELAYS", ())
+        retry_job = await screener_runs.claim(audit_db.sessions)
+        assert retry_job[0] == job[0] and retry_job[2]["decision_at"] == job[2]["decision_at"]
+        await screener_runs.execute(audit_db.sessions, *retry_job)
+        assert universe.await_count == 2
     assert universe.await_args.kwargs["limit"] == 500
     async with audit_db.sessions() as db:
         saved = await us_rule_screeners.read_refresh(db, owner)
@@ -1124,7 +1143,8 @@ async def test_cap_reuses_only_exact_same_owner_session_and_prior_completed_rece
 
 
 @pytest.mark.anyio
-async def test_directory_outage_is_one_terminal_shared_capture_blocks_merge(audit_db, monkeypatch):
+@pytest.mark.parametrize("retry", [False, True])
+async def test_directory_outage_is_one_terminal_shared_capture_blocks_merge(audit_db, monkeypatch, retry):
     from app.domains.scorecards.us_rule_directory import DirectoryUnavailable
 
     owner, market = SimpleNamespace(id=7), "indmoney_us"
@@ -1135,6 +1155,7 @@ async def test_directory_outage_is_one_terminal_shared_capture_blocks_merge(audi
         receipt.update(status="failed", sources={"SEC": [{"attempt": 1, "status": "HTTP 403"}]})
         raise DirectoryUnavailable(message)
 
+    monkeypatch.setattr(us_rule_recovery, "RETRY_DELAYS", (0,) if retry else ())
     loader = AsyncMock(side_effect=unavailable)
     collect = AsyncMock()
     monkeypatch.setattr(us_rule_screeners, "read_universe", loader)
@@ -1153,6 +1174,20 @@ async def test_directory_outage_is_one_terminal_shared_capture_blocks_merge(audi
     await screener_runs.execute(audit_db.sessions, *job)
     loader.assert_awaited_once()
     collect.assert_not_awaited()
+    if retry:
+        async with audit_db.sessions() as db:
+            row = await db.get(ActivityLog, job[0])
+            assert row.action == screener_runs.PENDING
+            queued = json.loads(row.details)
+            assert queued["recovery"]["directory_failed"] and queued["retry_at"]
+            outputs = await workflow_screeners.outputs(db, owner.id, run_id)
+            assert {value["status"] for value in outputs.values()} == {"queued"}
+            assert {value["id"] for value in outputs.values()} == {job[0]}
+        next_job = await screener_runs.claim(audit_db.sessions)
+        assert next_job[0] == job[0] and next_job[2]["decision_at"] == job[2]["decision_at"]
+        await screener_runs.execute(audit_db.sessions, *next_job)
+        assert loader.await_count == 2
+        collect.assert_not_awaited()
     async with audit_db.sessions() as db:
         row = await db.get(ActivityLog, job[0])
         assert row.action == screener_runs.FINISHED

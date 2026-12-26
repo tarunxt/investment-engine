@@ -296,6 +296,7 @@ export function isInsufficientBalanceError(error?: string | null) {
 export function formatBriefTileError(error?: string | null) {
   if (!error?.trim() || isSheetExportError(error)) return "-";
   if (/different (?:portfolio )?snapshots|selected portfolio capture is no longer available/i.test(error)) return "Portfolio snapshot mismatch";
+  if (/US listing universe unavailable|US listing universe has unverified exchange coverage|Nasdaq or SEC US listing directory is unavailable/i.test(error)) return "US listing directory unavailable";
   if (/partial(?:ly)?/i.test(error)) return "LLM output partial";
   if (isInsufficientBalanceError(error)) return "Provider credits insufficient";
   if (/timeout|timed?\s*out|deadline/i.test(error)) return "Request timed out";

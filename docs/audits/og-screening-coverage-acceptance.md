@@ -90,3 +90,75 @@ Recurring mandatory checks (every US rule capture and each release):
   Report provider errors and exact source coverage; do not call release
   acceptance green until deployed SHA, both markets and live preview evidence
   are verified and no active production workflow was interrupted.
+
+
+### 26 December 2026 — US run 191 / capture 6500 recurrence
+
+Frozen acceptance scope: observed all three native US OG rule scans failed together
+at 13:10 IST after 33 seconds, with Nasdaq/NASDAQ, Nasdaq/NYSE, Nasdaq/NYSEAMERICAN
+timeouts, SEC incomplete coverage and no validated directory snapshot. Stage 2
+merge was idle and stage 3 awaited verified inputs. Prior #188 evidence remains intact.
+
+A. Test documented exact AMEX/NYSEAMER and former NYSE MKT aliases for NYSE American with unchanged minimum counts,
+   cross-venue coverage, duplicate/CIK and capitalization gates. Retain raw-label
+   counts and per-venue coverage on failures. The SEC exchange registry documents
+   the former American Stock Exchange name
+   (https://www.sec.gov/about/divisions-offices/division-trading-markets/national-securities-exchanges).
+   EDGAR's current exchange code is NYSEAMER (https://www.sec.gov/files/edgar/filer-information/specifications/xbrl-guide-2026-11-20.pdf).
+   Verify the exact live SEC payload and Nasdaq transport from production before
+   crediting provider recovery.
+B. Exercise the free, fleet-throttled directory prefetch independently of workflows;
+   no paid call, broker sync or order. Require validated hash/coverage/session age
+   on the cache fast path and preserve the source observation timestamp. Never
+   overwrite the complete cache with incomplete evidence. Existing durable
+   closing archive and owner-scoped roster provenance remain unchanged.
+C. Supersede the single terminal attempt only for new, unfrozen US captures:
+   bounded same-decision-day retry using the same capture ID, token/lease and
+   original cutoff; retain failed attempt diagnostics, never rerun Swing or
+   downstream stages until the mandatory verified roster is complete. Terminal
+   prior captures, including #191, are immutable. Exhaustion still blocks merge.
+D. Assert terminal tiles name US listing directory unavailability rather than
+   generic request timeout; show retry stage and detailed source failure while
+   queued. India retains its existing fresh Screener.in/Upstox guards and shared
+   generic timeout/terminal semantics. Test shared formatting and both market
+   Stage 2 contracts, including unchanged India source and failure behavior.
+E. Require exact-head CI, release-window safety, deployed backend/frontend SHA,
+   scheduled prefetch receipt, successful live source validation, authenticated
+   US rule-only continuation using verified saved Swing/holdings where possible,
+   both markets' persisted screens, scorecards/Final and preview evidence. No
+   trading logic, security changes or new charges; no live orders. Record
+   blocked/unverified items in the audit register; do not close based on CI alone.
+
+
+### 26 December 2026 — confirmed source shape and exact venue recovery
+
+AWS Core incident evidence confirms two attempts per Nasdaq venue and terminal shared
+capture 6500. SEC HTTP 200 returned Nasdaq=4318, NYSE=3221, OTC=2569,
+TXSE=14, CBOE=50, missing exchange=142, with no separate NYSE American label.
+Nasdaq Trader's official otherlisted file (creation 24 Dec 18:01) returned 312
+exchange-A raw records; 272 unambiguous non-test/non-ETF SEC records labelled
+NYSE joined to that exchange. The file does **not** provide market capitalization
+or prove common-equity eligibility. Existing Nasdaq per-venue caches were absent;
+the older 23 Dec archive did not have the required current-session validated
+directory provenance. Do not reuse it as current. Nasdaq transport connected and
+completed TLS but HTTP/2 returned an INTERNAL_ERROR with no response body; original
+HTTP-timeout behavior was independently reproduced. Do not infer a transport
+provider policy or circumvent it.
+
+- Use official https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt only when
+  SEC collapses the NYSE American label, with exact independent code A, file creation
+  date/time, header/trailer, no test issues or ETFs and unambiguous normalized symbol.
+  Definitions: https://nasdaqtrader.com/Trader.aspx?id=SymbolDirDefs.
+  Preserve the original SEC CIK, reject conflicting CIKs, never reassign unrelated
+  NYSE/ARCA/OTC securities. Keep the file SHA and reconciled symbol list in the source
+  receipt. Revalidate earliest completed session and receipt on cache reuse.
+- Independently assert verified current market cap, common-equity eligibility,
+  all three complete Nasdaq rosters and cross-verified issuer coverage. Nasdaq Trader
+  listing metadata cannot substitute for missing cap data, and a successful SEC
+  reconciliation alone is not a completed rule scan. Fail closed, label provider
+  availability, and retry in the existing bounded scheduler without paid model jobs.
+- Full release acceptance remains open until a free verified cap source actually
+  produces the complete current roster, rule-only continuation and persisted
+  downstream results; preserve prior terminal captures and India route parity.
+
+Actual candidate parser executed against the official public response bytes on the production host without installation or writes: otherlisted 7,718 rows, 307 non-test/non-ETF American rows, 272 exact reclassified SEC symbols, unique SEC coverage NASDAQ 4,318 / NYSE 2,949 / NYSE American 272. This verifies issuer/venue coverage, not market-cap coverage or deployed workflow success.

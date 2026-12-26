@@ -4,6 +4,8 @@ import asyncio
 import json
 import logging
 import os
+
+import httpx
 from math import isfinite
 from datetime import datetime, timedelta, timezone
 
@@ -17,7 +19,7 @@ from .og_chart_advice import TIGHT_BASE, TIGHT_BASE_CHANNEL_POLICY
 from .og_setup_gate import FIELDS as SETUP_FIELDS, POLICY as SETUP_POLICY
 from .us_bottom_edition import next_window
 from .us_market import sessions as completed_sessions
-from .us_rule_directory import DirectoryUnavailable, MAX_AGE_DAYS, digest
+from .us_rule_directory import DirectoryUnavailable, MAX_AGE_DAYS, digest, prefetch
 
 ARCHIVE_RESOURCE = "us-og-closing-bars"
 PUBLICATION_DELAY = timedelta(minutes=17)
@@ -78,6 +80,26 @@ async def serve(sessions, wake):
                 wake.set()
         except Exception:
             log.exception("US rule closing-history preparation could not be queued")
+        await asyncio.sleep(60)
+
+
+async def serve_directory(sessions):
+    """Refresh public listing evidence independently of any rebalance."""
+    from .us_market_sessions import completed_sessions as completed_days
+
+    while True:
+        try:
+            async with sessions() as db:
+                owner = await closing_edition.publisher(db)
+            if owner is not None:
+                now = datetime.now(timezone.utc)
+                days, _ = completed_days(now, 1)
+                if days:
+                    async with rules.redis_client() as cache, httpx.AsyncClient(
+                            timeout=7, headers=rules.REQUEST_HEADERS) as client:
+                        await prefetch(client, cache, now, days[-1])
+        except Exception:
+            log.exception("US rule directory prefetch failed")
         await asyncio.sleep(60)
 
 
@@ -371,7 +393,7 @@ async def execute_job(sessions, record_id, owner, data):
     except DirectoryUnavailable as exc:
         directory_failed = True
         error = str(exc)
-        log.warning("US rule directory acquisition %s terminal: %s", record_id, error)
+        log.warning("US rule directory acquisition %s attempt %s: %s", record_id, attempt, error)
     except (ValueError, TimeoutError) as exc:
         error = str(exc) or "The US price-history request timed out."
         log.warning("US rule price recovery %s attempt %s: %s", record_id, attempt, error)
@@ -383,7 +405,12 @@ async def execute_job(sessions, record_id, owner, data):
     finished = datetime.now(timezone.utc)
     due = None
     if pending or error:
-        if not directory_failed and attempt <= len(RETRY_DELAYS):
+        # An unfrozen directory failure may recover within the original US
+        # decision day. Never substitute a later-day roster or change a frozen
+        # listing set. Retry the same ActivityLog capture, not the paid Swing.
+        directory_retry = (directory_failed and "universe" not in data
+                           and cutoff.astimezone(rules.NEW_YORK).date() == finished.astimezone(rules.NEW_YORK).date())
+        if (not directory_failed or directory_retry) and attempt <= len(RETRY_DELAYS):
             delay = retry_delay(attempt, previous_pending, pending, stats, error)
             due = finished + timedelta(seconds=delay)
         elif close and data.get("closing_archive"):
@@ -401,6 +428,7 @@ async def execute_job(sessions, record_id, owner, data):
                                                  for item in item["listing_coverage"]
                                                  if "current price" in item["missing_fields"]}),
                        next_retry_at=due, provider_stats=stats, error=error,
+                         directory_failed=directory_failed,
                         **({"directory_provenance": data["directory_provenance"]} if data.get("directory_provenance") else {}))
     previous_checks = data.get("price_history_checks", [])[-7:]
     terminal = "failed" if failed else "partial" if data.get("closing_archive") and pending else "completed"
@@ -420,6 +448,7 @@ async def execute_job(sessions, record_id, owner, data):
         if data.get("workflow_id") == row.resource_id and row.resource_id:
             if retry:
                 record(db, row.resource_id, "screeners.price_retry", "screeners", record_id=row.id,
+                       directory_failed=directory_failed,
                        market_as_of=close, attempt=attempt, missing=len(pending), retry_at=due, error=error,
                        resolved=diagnostics["resolved"], archive_read_seconds=stats.get("archive_read_seconds"),
                        archive_write_seconds=stats.get("archive_write_seconds"))
