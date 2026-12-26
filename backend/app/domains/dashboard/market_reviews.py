@@ -1,6 +1,6 @@
 """Verify a repository-authorized content digest before persisting the private report."""
 import asyncio
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 from hashlib import sha256
 from time import monotonic
 from uuid import NAMESPACE_URL, uuid5
@@ -13,6 +13,8 @@ from sqlalchemy import String, case, cast, func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.domains.auth.dependencies import get_current_user
+from app.domains.dashboard.market_review_v2 import CombinedEdition, EditionSlot, PortfolioItem, slot_for, receipt_key
+from app.domains.dashboard.market_review_access import worker_owner, owner_matches
 from app.domains.dashboard.market_review_schema import COLUMNS, IST, Edition
 from app.infrastructure.database.outbox.models import OutboxMessage as Publication
 from app.infrastructure.database.session import get_async_db
@@ -20,7 +22,9 @@ from app.infrastructure.database.session import get_async_db
 router = APIRouter(prefix="/market-reviews")
 TOPIC = "dashboard.market_review.published.v1"
 EARLY_TOPIC = "dashboard.market_review.early.v1"
-Slot = Literal["daily", "early"]
+TOPICS = {"daily": TOPIC, "early": EARLY_TOPIC, "morning": "dashboard.market_review.morning.v2",
+          "evening": "dashboard.market_review.evening.v2"}
+Slot = Literal["daily", "early", "morning", "evening"]
 MAX_BYTES = 192 * 1024
 RECEIPTS = "https://raw.githubusercontent.com/tarunxt/investment-engine/market-review-receipts/receipts"
 _lookup_lock = asyncio.Lock()
@@ -48,7 +52,7 @@ async def authorized_digest(key: str):
 
 
 def edition_key(day: date, slot: Slot):
-    return day.isoformat() + (".early" if slot == "early" else "")
+    return receipt_key(day, slot)
 
 
 def edition_id(day: date, slot: Slot):
@@ -57,10 +61,13 @@ def edition_id(day: date, slot: Slot):
 
 async def stored_receipt(db, day, slot: Slot):
     query = select(Publication.payload["sha256"].as_string(), Publication.published_at).where(
-        Publication.id == edition_id(day, slot), Publication.topic == (EARLY_TOPIC if slot == "early" else TOPIC))
+        Publication.id == edition_id(day, slot), Publication.topic == TOPICS[slot])
     row = (await db.execute(query)).one_or_none()
     if row is not None:
-        return {"date": day, "sha256": row[0], "published_at": row[1].replace(tzinfo=timezone.utc)}
+        result = {"date": day, "sha256": row[0], "published_at": row[1].replace(tzinfo=timezone.utc)}
+        if slot in ("morning", "evening"):
+            result["slot"] = slot
+        return result
     return None
 
 
@@ -73,21 +80,51 @@ async def get_receipt(day: date, response: Response, slot: Slot = "daily", db=De
     return row
 
 
+@router.get("/context/{day}/{slot}")
+async def producer_context(day: date, slot: EditionSlot, request: Request, response: Response, db=Depends(get_async_db)):
+    from .market_review_context import market_context
+    owner = await worker_owner(db, day, slot, request.headers.get("authorization"), authorized_digest)
+    response.headers["Cache-Control"] = "private, no-store"
+    cutoff = datetime.combine(day, time(6 if slot == "morning" else 18), IST)
+    return {market: await market_context(db, owner.id, market, cutoff) for market in ("india", "us")}
+
+
+@router.post("/preflight/{day}/{slot}")
+async def preflight(day: date, slot: EditionSlot, request: Request, db=Depends(get_async_db)):
+    owner = await worker_owner(db, day, slot, request.headers.get("authorization"), authorized_digest)
+    return await save(request, db, day=day, requested_slot=slot, owner_id=owner.id, preflight=True)
+
+
+@router.post("/publish/{day}/{slot}")
+async def publish_combined(day: date, slot: EditionSlot, request: Request, db=Depends(get_async_db)):
+    owner = await worker_owner(db, day, slot, request.headers.get("authorization"), authorized_digest, publication=True)
+    return await save(request, db, day=day, requested_slot=slot, owner_id=owner.id)
+
+
 @router.post("/publish")
 async def publish(request: Request, db=Depends(get_async_db)):
+    return await save(request, db)
+
+
+async def save(request, db, *, day=None, requested_slot=None, owner_id=None, preflight=False):
     body = bytearray()
     async for chunk in request.stream():
-        if len(body) + len(chunk) > MAX_BYTES:
+        if len(body) + len(chunk) > (2 * MAX_BYTES if owner_id else MAX_BYTES):
             raise HTTPException(413, "Edition is too large")
         body.extend(chunk)
     try:
-        edition = Edition.model_validate_json(bytes(body))
+        edition = (CombinedEdition if owner_id else Edition).model_validate_json(bytes(body))
     except ValidationError as error:
-        raise HTTPException(422, error.errors(include_input=False, include_context=False)) from error
+        raise HTTPException(422, "Invalid edition. Validate the file locally with the producer.") from error
     if edition.cutoff > datetime.now(timezone.utc):
         raise HTTPException(422, "The edition cutoff is in the future")
     digest = sha256(body).hexdigest()
-    slot: Slot = "early" if edition.cutoff.astimezone(IST).hour < 6 else "daily"
+    slot = slot_for(edition)
+    if owner_id and (edition.date != day or slot != requested_slot):
+        raise HTTPException(422, "Edition differs from authorized date or slot")
+    if preflight:
+        await verify_archived_inputs(db, owner_id, edition)
+        return {"date": day, "slot": slot, "sha256": digest, "status": "validated"}
     existing = await stored_receipt(db, edition.date, slot)
     if existing:
         if existing["sha256"] != digest:
@@ -98,7 +135,7 @@ async def publish(request: Request, db=Depends(get_async_db)):
     # Pre-published events have no job, dispatch state or worker side effects.
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     statement = insert(Publication).values(
-        id=edition_id(edition.date, slot), topic=EARLY_TOPIC if slot == "early" else TOPIC, payload={**edition.model_dump(mode="json"), "sha256": digest},
+        id=edition_id(edition.date, slot), topic=TOPICS[slot], payload={**edition.model_dump(mode="json"), "sha256": digest, **({"owner_id": owner_id} if owner_id else {})},
         created_at=now, published_at=now, attempts=0)
     await db.execute(statement.on_conflict_do_nothing(index_elements=[Publication.id]))
     await db.commit()
@@ -108,6 +145,23 @@ async def publish(request: Request, db=Depends(get_async_db)):
     if saved["sha256"] != digest:
         raise HTTPException(409, "A different edition is already archived")
     return saved
+
+
+async def verify_archived_inputs(db, owner_id, edition):
+    from .market_review_context import market_context
+    for market in ("india", "us"):
+        submitted = getattr(edition.portfolios, market)
+        actual = await market_context(db, owner_id, market, edition.cutoff)
+        # A partially unassessed editorial report can still be published, but its
+        # claims about holdings, existing notifications and threat receipts must match.
+        for key in ("captured_at", "freshness", "holdings_count", "listings", "notifications", "threats"):
+            value = getattr(submitted, key)
+            if key in ("notifications", "threats"):
+                value = value.model_dump()
+            if value != actual[key]:
+                raise HTTPException(409, "Owner inputs differ from the retained edition; check its cutoff context")
+        if any(PortfolioItem.model_validate(item) not in submitted.items for item in actual["items"]):
+            raise HTTPException(409, "Edition omits recorded portfolio observations")
 
 
 @router.get("")
@@ -127,9 +181,40 @@ async def list_editions(response: Response, q: str = Query("", max_length=100),
     return [{"date": day, "bias": bias, "character": character} for day, bias, character in rows]
 
 
+@router.get("/archive")
+async def archive(response: Response, q: str = Query("", max_length=100), db=Depends(get_async_db), user=Depends(get_current_user)):
+    response.headers["Cache-Control"] = "private, no-store"
+    # Include early as a distinct choice even after a daily issue was published.
+    content = Publication.payload
+    allowed = Publication.topic.in_([TOPIC, EARLY_TOPIC])
+    if owner_matches(user):
+        allowed = allowed | (Publication.topic.in_([TOPICS["morning"], TOPICS["evening"]]) &
+                             (content["owner_id"].as_integer() == user.id))
+    query = select(Publication.topic, content["date"].as_string(), content["bias"].as_string(),
+                   content["character"].as_string(), content["india"]["bias"].as_string(),
+                   content["india"]["character"].as_string()).where(allowed)
+    if q.strip():
+        query = query.where(cast(content, String).icontains(q.strip(), autoescape=True))
+    slots = {v:k for k,v in TOPICS.items()}
+    entries = [{"date": d, "slot": slots[t], "bias": bias or ib, "character": character or ic}
+               for t, d, bias, character, ib, ic in (await db.execute(query)).all()]
+    order = {"evening": 3, "morning": 2, "daily": 1, "early": 0}
+    return sorted(entries, key=lambda e: (e["date"], order[e["slot"]]), reverse=True)
+
+
 @router.get("/{day}")
 async def get_edition(day: date, response: Response, slot: Slot | None = None, db=Depends(get_async_db), user=Depends(get_current_user)):
     response.headers["Cache-Control"] = "private, no-store"
+    if slot in ("morning", "evening"):
+        if not owner_matches(user):
+            raise HTTPException(403, "Private owner edition")
+        row = (await db.execute(select(Publication.payload, Publication.published_at).where(
+            Publication.id == edition_id(day, slot), Publication.topic == TOPICS[slot],
+            Publication.payload["owner_id"].as_integer() == user.id))).one_or_none()
+        if row is None:
+            raise HTTPException(404, "No published edition for this slot")
+        return {"edition": {k:v for k,v in row.payload.items() if k not in ("owner_id", "sha256")},
+                "published_at": row.published_at.replace(tzinfo=timezone.utc), "columns": COLUMNS}
     slots: tuple[Slot, ...] = (slot,) if slot else ("daily", "early")
     query = select(Publication.payload, Publication.published_at).where(
         Publication.id.in_([edition_id(day, item) for item in slots]),
