@@ -86,7 +86,12 @@ def sec_index(row, payload, cik, checked, cutoff):
         times.append(at)
         if not cutoff - LOOKBACK <= at <= cutoff:
             continue
-        if not re.fullmatch(r"\d{10}-\d{2}-\d{6}", accession or "") or not re.fullmatch(r"[\w.-]+\.html?", doc or ""):
+        # EDGAR Form 144 and ownership forms can use a relative XSL rendering
+        # directory and XML primary document. Keep official accession paths
+        # exact; reject traversal, URL components, encoding and arbitrary hosts.
+        safe_document = (isinstance(doc, str) and len(doc) <= 240 and
+                         re.fullmatch(r"(?:[A-Za-z0-9_-]+/)?[A-Za-z0-9][A-Za-z0-9_.-]*\.(?:html?|xml|txt)", doc, re.I))
+        if not re.fullmatch(r"\d{10}-\d{2}-\d{6}", accession or "") or not safe_document:
             invalid = True
             continue
         link = f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession.replace('-', '')}/{doc}"
