@@ -100,8 +100,14 @@ try {
    assert.equal(await heading.getByRole('link').getAttribute('href'),
      '/console/'+portfolio+'?threat_run=215#exit-scans');
    assert.deepEqual(await card.locator('dt').allTextContents(),[
-     'Last Run','LLM Used','Stocks Analyzed','Score Quality','Duration',
+     'Last Run','LLM Used','Holdings Analyzed','Frozen Universe','Universe Quality','Evidence Checkpoints','Score Quality','Duration',
    ]);
+   for (const label of ['Holdings Analyzed','Frozen Universe','Universe Quality','Evidence Checkpoints']) {
+     // The isolated fixture has no authenticated receipt. Unknown evidence
+     // must render as unavailable, never as a fabricated zero-risk result.
+     const metric=card.getByText(label,{exact:true}).locator('..');
+     assert.equal(await metric.locator('dd').innerText(),'—');
+   }
  }
  await verifyThreatTile('zerodha');
  const expandTiles=board.getByRole('button',{name:/^Expand .+ details$/});
@@ -324,3 +330,4 @@ try {
  console.log('PASS: 7 rows; value inventory; India/US; partial row and summary; all evidence callbacks; loading/empty/failed/stale/zero/selection; repeated dialogs; Escape/focus/keyboard; back navigation; narrow scroll; market-specific orders; no execution callbacks triggered.');
  console.log('Screenshots: '+evidence);
 }finally{await browser?.close();if(server)await new Promise(resolve=>server.close(resolve));await rm(temporary,{recursive:true,force:true});}
+

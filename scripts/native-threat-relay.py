@@ -51,7 +51,7 @@ def open_state(directory, request_id, attempt, *, create):
     return path, state
 
 
-def relay_call(request_id, attempt, token, path, *, body=None, retry_proof=False):
+def relay_call(request_id, attempt, token, path, *, body=None, retry_proof=False, timeout=20):
     headers = {"Authorization": f"Bearer {token}", HEADER: str(request_id), ATTEMPT_HEADER: str(attempt)}
     if body is not None:
         headers["Content-Type"] = "application/json"
@@ -59,7 +59,7 @@ def relay_call(request_id, attempt, token, path, *, body=None, retry_proof=False
     opener = build_opener(NoRedirect())
     for retry in range(8):
         try:
-            with opener.open(request, timeout=20) as response:
+            with opener.open(request, timeout=timeout) as response:
                 return json.load(response)
         except HTTPError as exc:
             retry_codes = {401, 429, 502, 503, 504} if retry_proof else {429, 502, 503, 504}
@@ -84,6 +84,44 @@ def claim(request_id, attempt, path, state):
     if stored or "claim" in state:
         save(path, state)
     return {key: value for key, value in packet.items() if key != "lease"}
+
+
+def collect(request_id, attempt, state, report_path):
+    scope = state.get("claim")
+    if not scope:
+        raise ValueError("Claim the exact request before collecting.")
+    body = {key: scope[key] for key in ("market", "revision_id", "lease", "roster_digest")}
+    rows = sorted(scope["rows"], key=lambda row: not row["held"])
+    packet = {}
+    for offset in range(0, len(rows), 8):
+        keys = [row["row_id"] for row in rows[offset:offset + 8]]
+        result = relay_call(request_id, attempt, state["token"], f"/requests/{request_id}/ready",
+                            body={**body, "collect_rows": keys}, timeout=90)
+        if result.get("request_id") != str(request_id) or set(result.get("evidence", {})) != set(keys):
+            raise ValueError("Evidence checkpoint did not match the claimed rows.")
+        packet.update(result["evidence"])
+        # Checkpoint locally too. Server-side saved rows are the authoritative
+        # packet; re-running collects only rows not yet stored by the server.
+        save(report_path, packet)
+    return {"request_id": str(request_id), "evidence_rows": len(packet)}
+
+
+def checkpoint(request_id, attempt, state, rows, path):
+    scope = state.get("claim")
+    if not scope or not isinstance(rows, list):
+        raise ValueError("Claim the request and supply a private array of native research rows.")
+    body = {key: scope[key] for key in ("market", "revision_id", "lease", "roster_digest")}
+    digests = {}
+    for offset in range(0, len(rows), 12):
+        batch = rows[offset:offset + 12]
+        keys = {row["row_id"] for row in batch}
+        result = relay_call(request_id, attempt, state["token"], f"/requests/{request_id}/ready",
+                            body={**body, "research_rows": batch})
+        if result.get("request_id") != str(request_id) or set(result.get("research_digests", {})) != keys:
+            raise ValueError("Native evidence checkpoint did not match the claimed rows.")
+        digests.update(result["research_digests"])
+        save(path, digests)
+    return {"request_id": str(request_id), "research_rows": len(digests)}
 
 
 def publish(request_id, attempt, state, report):
@@ -114,7 +152,7 @@ def publish(request_id, attempt, state, report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["prepare", "claim", "publish", "receipt"])
+    parser.add_argument("mode", choices=["prepare", "claim", "collect", "checkpoint", "publish", "receipt"])
     parser.add_argument("request_id", type=UUID)
     parser.add_argument("--attempt", required=True, type=int, choices=(1, 2, 3))
     parser.add_argument("--work", required=True, type=Path)
@@ -127,6 +165,15 @@ def main():
                       "digest": worker_digest(args.request_id, args.attempt, state["token"])}
         elif args.mode == "claim":
             result = claim(args.request_id, args.attempt, path, state)
+        elif args.mode == "collect":
+            # Always keep private source evidence next to the request state,
+            # not in a repository, email or standard output.
+            result = collect(args.request_id, args.attempt, state, args.work / f"{args.request_id}-{args.attempt}-evidence.json")
+        elif args.mode == "checkpoint":
+            if args.report is None:
+                parser.error("checkpoint requires --report with the research-only rows")
+            result = checkpoint(args.request_id, args.attempt, state, json.loads(args.report.read_text()),
+                                args.work / f"{args.request_id}-{args.attempt}-research-digests.json")
         elif args.mode == "publish":
             if args.report is None:
                 parser.error("publish requires --report")
@@ -142,3 +189,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
