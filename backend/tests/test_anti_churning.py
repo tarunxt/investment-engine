@@ -256,7 +256,7 @@ def test_risk_admission_read_preserves_declined_ceiling(monkeypatch):
     monkeypatch.setattr(spend_guard, "request_quote", lambda *args: (500, "fixture"))
     assert asyncio.run(risk.quoted_model(None, 1, 500)) == ("deepseek", "deepseek-v4-flash")
 
-    final = SimpleNamespace(id=88, data={"revision_id": 77}, row=SimpleNamespace(workflow_id=9))
+    final = SimpleNamespace(id=88, data={"revision_id": 77}, result_json={}, row=SimpleNamespace(workflow_id=9))
     monkeypatch.setattr(risk, "enabled_for", AsyncMock(return_value=True))
     monkeypatch.setattr(risk.storage, "lookup", AsyncMock(return_value=final))
     monkeypatch.setattr(risk.storage, "latest_final", AsyncMock(return_value=final))

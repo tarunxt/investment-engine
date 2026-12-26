@@ -104,7 +104,7 @@ async def add_us_holding_directory(owner, holdings, registry, now):
     return await add_us_input_directory(owner, {us_holding_key(holding) for holding in holdings}, registry, now)
 
 
-async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify_us_holdings=False, us_identity_roster=()):
+async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify_us_holdings=False, us_identity_roster=(), frozen_only=False):
     india = workflow.portfolio == "india"
     market = "india" if india else "us"
     latest = uses_latest_snapshot(body, workflow.portfolio)
@@ -169,8 +169,14 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
         requested.update(normalized_key(dict(obs.source_values).get("exchange_symbol"),
                                         dict(obs.source_values).get("stock_symbol"))
                          for _, _, source in swing_sources for obs in source.rows)
-        identity_sources = await add_us_input_directory(owner, requested, registry, datetime.now(timezone.utc),
-                                                       frozen_roster=us_identity_roster)
+        if frozen_only:
+            from .us_merge_identity import admit_verified_inputs
+
+            identity_sources = admit_verified_inputs(registry, requested, us_identity_roster,
+                                                     "Frozen same-run verified roster")
+        else:
+            identity_sources = await add_us_input_directory(owner, requested, registry, datetime.now(timezone.utc),
+                                                           frozen_roster=us_identity_roster)
 
     def listing(venue, ticker, name, origin, *, job_id=None, screener_run=None):
         venue, ticker = str(venue or "").strip().upper(), str(ticker or "").strip().upper()
@@ -246,7 +252,7 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
 
                 attach(row, reference, match)
     aliases = {}
-    if india:
+    if india and not frozen_only:
         from .rebalance_identity import publication_aliases
 
         active_inputs = getattr(body, "include_run_parameters", False) or getattr(body, "workflow_screen_batch", False)
@@ -263,7 +269,7 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
         identity_coverage = reconciliation(snap.holdings_count, listings.values(), unresolved)
     captured = utc(snap.captured_at)
     cash = None
-    if not research_only and not any(row["origin"] == "holding" for row in unresolved):
+    if not frozen_only and not research_only and not any(row["origin"] == "holding" for row in unresolved):
         if india:
             from app.domains.zerodha.cash_evidence import read_equity_delivery_receipt
 

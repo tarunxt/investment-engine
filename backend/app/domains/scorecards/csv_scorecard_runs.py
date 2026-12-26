@@ -171,6 +171,8 @@ async def start(db, user, revision_id, body, portfolio="india", card=csv_scoreca
                                     sequence=body.sequence, card=card)
     if not revision:
         raise HTTPException(404, "The Stage 2 revision is unavailable for this workflow.")
+    if revision.manifest.get("analysis_only"):
+        raise HTTPException(409, "Use the saved deterministic partial-analysis receipt; no new dispatch.")
     if theme and revision.manifest.get("strategy", "og") != "og":
         raise HTTPException(422, "Select a Stage 2 revision from OG Strategy.")
     identity = f"{card}/workflow-{body.sequence}"
@@ -220,6 +222,11 @@ async def save_attempt(db, parent, revision, card, preferences, *, recovered_fro
     status = "completed" if no_matches else "unassessed"
     if scored:
         status = "completed" if all(row["coverage"] == "Complete" for row in rows) else "partial"
+    analysis_only = bool(revision.manifest.get("analysis_only"))
+    if analysis_only:
+        no_matches = False
+        status = "partial" if scored else "unassessed"
+        rows = [{**row, "coverage": "Provisional" if row.get("score") is not None else "Unassessed"} for row in rows]
     attempt = await storage.append(db, parent.id, "attempt", identity, {"card": card, "settings": {
         "weights": preferences["weights"], "version": preferences["version"], "method": version,
     }, **({"recovered_from": recovered_from} if recovered_from else {})}, revision_id=revision_id)
@@ -228,6 +235,10 @@ async def save_attempt(db, parent, revision, card, preferences, *, recovered_fro
               "input_count": len(rows), "as_of": revision.manifest.get("as_of"),
               "weights": preferences["weights"], "method": version,
               "attempt_elapsed_seconds": (finished - started).total_seconds()}
+    if analysis_only:
+        from .degraded_stage2_policy import BLOCKER
+
+        result.update(analysis_only=True, error=BLOCKER)
     from .protective_shadow import card_output
 
     result["technical_protection"] = card_output(revision.manifest, card)

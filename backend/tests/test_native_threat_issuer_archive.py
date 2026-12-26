@@ -152,3 +152,48 @@ def test_date_only_document_cannot_be_promoted_to_score_or_alert():
     assert result["recommendation"] == "Unverified"
     assert result["score"] is None and "alert" not in result
     assert not any(source["archive_match"] for source in result["sources"])
+
+
+def test_reviewed_pdf_bundle_matches_pinned_distribution():
+    """Independently compare every shipped source byte with CI's installed pin."""
+    import hashlib
+    from importlib.metadata import distribution
+    from zipfile import ZipFile
+    from app.domains.portfolio_events.native_threat_pdf import (
+        PARSER_BUNDLE, PARSER_BUNDLE_SHA256, PARSER_VERSION,
+    )
+
+    dist = distribution("pypdf")
+    assert dist.version == PARSER_VERSION
+    assert hashlib.sha256(PARSER_BUNDLE.read_bytes()).hexdigest() == PARSER_BUNDLE_SHA256
+    metadata = f"pypdf-{PARSER_VERSION}.dist-info/"
+    expected = {str(f): f for f in dist.files if f.hash and (
+        str(f).startswith("pypdf/") or str(f) in {
+            metadata + "METADATA", metadata + "licenses/LICENSE"
+        })}
+    with ZipFile(PARSER_BUNDLE) as archive:
+        assert len(archive.namelist()) == len(expected)
+        assert set(archive.namelist()) == set(expected)
+        for name, entry in expected.items():
+            assert archive.read(name) == entry.locate().read_bytes()
+
+
+def test_missing_or_altered_bundle_is_not_replaced_by_site_packages(tmp_path):
+    import shutil
+    import subprocess
+    import sys
+    from app.domains.portfolio_events import native_threat_pdf as parser
+
+    copy = tmp_path / "native_threat_pdf.py"
+    shutil.copyfile(parser.__file__, copy)
+    archive = tmp_path / "vendor" / parser.PARSER_BUNDLE.name
+    archive.parent.mkdir()
+    for corrupt in (False, True):
+        if corrupt:
+            archive.write_bytes(b"tampered zip")
+        else:
+            assert not archive.exists()
+        result = subprocess.run([sys.executable, "-I", "-S", str(copy)],
+                                input=pdf("This source is not available."),
+                                stdout=subprocess.PIPE, timeout=5)
+        assert result.returncode != 0 and not result.stdout

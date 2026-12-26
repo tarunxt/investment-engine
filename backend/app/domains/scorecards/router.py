@@ -318,6 +318,9 @@ async def card_methodology(portfolio:Portfolio, card:Card | Literal["bottom"] | 
 @router.post("/{portfolio}/revisions/{revision_id}/custom/{card}/start")
 async def start_custom(background:BackgroundTasks,revision_id:int,card:board.CustomKey | Literal["bottom"] | CsvCardId,body:custom.Launch,
                        db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user),portfolio:Portfolio="india"):
+    revision = await owned(db, user.id, portfolio, "revision", revision_id)
+    if revision.manifest.get("analysis_only"):
+        raise HTTPException(409, "Partial Stage 2 is analysis-only; no new scorecard dispatch.")
     if card == "bottom":
         from . import bottom
         return await bottom.start(db, user, revision_id, body, background, portfolio)
@@ -465,6 +468,14 @@ async def technical_execution_review(observations:list[ExecutionObservation],db:
     return await evaluate(db,user.id,datetime.now(timezone.utc).date(),executions=observations)
 
 
+@router.post("/{portfolio}/workflows/{sequence}/degraded-merge")
+async def degraded_merge(portfolio:Portfolio, sequence:int, db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
+    from .degraded_stage2 import recover
+
+    parent = await workflow(db, user.id, portfolio, sequence)
+    return await recover(db, user, parent)
+
+
 @router.get("/{portfolio}/workflows/{sequence}/coverage")
 async def workflow_coverage(portfolio:Portfolio, sequence:int, db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
     from .coverage import available
@@ -584,6 +595,9 @@ async def publish(portfolio:Portfolio, body:Publication, db:AsyncSession=Depends
 
 @router.post("/india/revisions/{revision_id}/refresh-screeners")
 async def refresh_screeners(revision_id:int, db:AsyncSession=Depends(get_async_db), user:User=Depends(get_current_user)):
+    revision = await owned(db, user.id, "india", "revision", revision_id)
+    if revision.manifest.get("analysis_only"):
+        raise HTTPException(409, "Partial analysis revision is immutable.")
     from .screener_manifest import refresh
     return {"id": await refresh(db, user, revision_id)}
 
@@ -821,6 +835,8 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
     if card in current_board.get("removed", []):
         raise HTTPException(409, "Add this scorecard to the strategy before starting a new attempt.")
     rev = await owned(db,owner,portfolio,"revision",revision_id,card=card)
+    if rev.manifest.get("analysis_only"):
+        raise HTTPException(409, "Partial Stage 2 is analysis-only; no new scorecard dispatch.")
     pair_v3 = card == "pairwise" and (portfolio == "india" or shared_us(card))
     if not rev.manifest["stocks"] and not pair_v3:
         raise HTTPException(422,"Resolve the flagged Stage 2 listing identities before scoring")
@@ -1919,6 +1935,8 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
 
     w=await workflow(db,user.id,portfolio,body.sequence)
     rev=await owned(db,user.id,portfolio,"revision",revision_id)
+    if rev.manifest.get("analysis_only"):
+        raise HTTPException(409, "Use the immutable saved partial-analysis final; full finalization is blocked.")
     if body.pending_cards and not body.redistribute_unavailable:
         raise HTTPException(422, "Pending scorecards require progressive calculation")
     if body.redistribute_unavailable and w.status == "cancelled":

@@ -340,3 +340,16 @@ test('shared US directory failures are not mislabelled as request or LLM timeout
   assert.equal(ui.formatBriefTileError('Provider timeout'), 'Request timed out');
   assert.equal(ui.formatBriefTileError('Market-data scan failed (TimeoutError).'), 'Request timed out');
 });
+
+
+test('degraded merge and final are partial, while original source outcomes and other displayed runs stay independent', () => {
+  const marker={analysis_only:true,status:'partial'};
+  const original={state:'failed',workflowSequence:192,stage2Partial:marker,error:'timeout'};
+  assert.equal(ui.getStageOutcome(original),'failed');
+  assert.equal(ui.getStageOutcome({...original,state:'completed',error:undefined}),'completed');
+  assert.equal(ui.getStageOutcome({...original,runStatus:'PARTIAL / ANALYSIS-ONLY'}),'partial');
+  assert.equal(ui.getStageOutcome({...original,state:'completed',frozenFinal:{final_id:7},finalSummary:{assessed:24,complete:24}}),'partial');
+  const {sameSequencePartial}=load('../components/shared/WorkflowStageLedger.tsx',['sameSequencePartial']);
+  assert.equal(sameSequencePartial(original,192),marker);
+  for(const sequence of [191,193,undefined,null]) assert.equal(sameSequencePartial(original,sequence),undefined);
+});

@@ -201,6 +201,9 @@ async def available(db, owner, portfolio, sequence, *, technical_only=False):
             from .technical_queue import summary as work_summary
             technical["technical_recovery"]=work_summary(work)
     out={"revision_id":rev,"listing_count":listing_count,"cards":cards}
+    stage2_coverage = await db.scalar(scoped(data["manifest"]["stage2_coverage"]).where(Stage.id == rev, storage.of_kind("revision")))
+    if stage2_coverage:
+        out["stage2_coverage"] = stage2_coverage
     if technical_only:
         return out
     pair = cards.get("pairwise")
