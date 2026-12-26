@@ -39,6 +39,10 @@ async def venue_archive_download(client, venue, day, *, preferred_url=None, atte
     archive = archive_url(venue, day)
     if venue == "NSE":
         first, second = archive.replace("nsearchives.", "archives."), archive
+        if attempts is None:
+            # Keep the existing Bullpen archive transport contract; chart
+            # recovery passes a receipt list and records each actual endpoint.
+            return await archive_download(client, first, second), archive
     else:
         direct = market_archive.bse_bar_csv_url(day)
         first, second = (archive, direct) if preferred_url == archive else (direct, archive)

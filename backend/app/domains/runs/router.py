@@ -1131,9 +1131,11 @@ async def update_auto_rebalance_stage(
             and status in {"completed", "partial"} and existing_status not in AUTO_REBALANCE_TERMINAL_STATUSES):
         from app.domains.mails.completion_events import add_completion_event
         from app.domains.mails.completion_preferences import STOCK_STAGES, stock_segment
-        outbox = add_completion_event(db, user_id=current_user.id, resource_id=workflow.id, payload={
+        # Preserve the existing NULL resource_id for stage notices: the
+        # overall notice has its own resource_id-based deduplication contract.
+        outbox = add_completion_event(db, user_id=current_user.id, payload={
             "schema_version": 1, "segment": stock_segment(portfolio), "stage": stage,
-            "workflow_sequence": workflow.sequence,
+            "workflow_id": workflow.id, "workflow_sequence": workflow.sequence,
             "label": dict(STOCK_STAGES)[stage],
             "run_id": str(stage_record.run_id or f"{portfolio}:{sequence}"),
             "completed_at": stage_record.completed_at.isoformat(),
@@ -1343,8 +1345,9 @@ async def queue_auto_rebalance_completion_email(
         await redis.aclose()
     if legacy_queued:
         return {"status": "already_queued"}
-    add_completion_event(db, user_id=current_user.id, resource_id=workflow.id, payload={
+    outbox = add_completion_event(db, user_id=current_user.id, resource_id=workflow.id, payload={
         "schema_version": 1, "kind": "auto_rebalance_success",
+        "workflow_id": workflow.id, "workflow_sequence": workflow.sequence,
         "segment": "zerodha" if body.portfolio == "india" else "indmoney",
         "stage": "overall", "label": "Overall completion",
         "run_id": f"{body.portfolio}:{body.sequence}", "portfolio": body.portfolio,
@@ -1352,6 +1355,9 @@ async def queue_auto_rebalance_completion_email(
         "total_cost_inr": body.total_cost_inr, "total_llm_time": body.total_llm_time,
         "stages_completed": completed_stages,
     })
+    await db.flush()
+    workflow_events.record(db, workflow.id, "notification.queued", "overall",
+                           record_id=outbox.id, status="queued")
     await db.commit()
     return {"status": "queued"}
 

@@ -88,12 +88,15 @@ def wakeup_details(session, row, data):
 
 def record_workflow_delivery(session, row, data, status, *, error_type=None):
     """Link only explicitly identified stock workflow notifications."""
-    if "workflow_sequence" not in data or row.resource_id is None:
+    workflow_id = data.get("workflow_id")
+    if "workflow_sequence" not in data or not isinstance(workflow_id, int):
+        return
+    if row.resource_id is not None and row.resource_id != workflow_id:
         return
     from app.domains.runs.models import AutoRebalanceWorkflow
     from app.domains.runs.workflow_events import record
     from app.domains.mails.completion_preferences import stock_segment
-    workflow = session.get(AutoRebalanceWorkflow, row.resource_id)
+    workflow = session.get(AutoRebalanceWorkflow, workflow_id)
     if (workflow is None or workflow.user_id != row.user_id or workflow.sequence != data["workflow_sequence"]
             or stock_segment(workflow.portfolio) != data.get("segment")):
         return
