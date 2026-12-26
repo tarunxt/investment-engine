@@ -235,12 +235,15 @@ def recovery_http_allowed(method, path):
     }:
         return True
     if method in {"GET", "HEAD"} and (
-        path == "/dashboard/market-reviews" or re.fullmatch(
+        path in {"/dashboard/market-reviews", "/dashboard/market-reviews/archive"} or re.fullmatch(
+            r"/dashboard/market-reviews/context/[0-9]{4}-[0-9]{2}-[0-9]{2}/(?:morning|evening)", path
+        ) or re.fullmatch(
             r"/dashboard/market-reviews/(?:receipts/)?[0-9]{4}-[0-9]{2}-[0-9]{2}", path
         )
     ):
         return True
-    if method == "POST" and path == "/dashboard/market-reviews/publish":
+    if method == "POST" and (path == "/dashboard/market-reviews/publish" or re.fullmatch(
+            r"/dashboard/market-reviews/(?:publish|preflight)/[0-9]{4}-[0-9]{2}-[0-9]{2}/(?:morning|evening)", path)):
         # Digest-authorized editorial archive. No execution, portfolio or broker side effects.
         return True
     if method == "POST" and path == "/dashboard/performance/us/prices":
