@@ -14,7 +14,7 @@ from app.domains.jobs.models import Job
 from app.domains.runs.models import AutoRebalanceWorkflow as Workflow
 from app.domains.runs.models import AutoRebalanceWorkflowEvent as Event
 from app.domains.runs.models import Run, RunJob
-from app.domains.runs.log_safety import safe_details, severity
+from app.domains.runs.log_safety import partial_source_receipts, safe_details, severity
 from app.domains.runs.log_archive import ENCODING, matches_search, unpack
 
 
@@ -94,6 +94,7 @@ def stage_facts(stage):
 # Exact deterministic reasons from final.calculate_final/rebalance_sizing.
 # Never persist a raw payload or arbitrary exception/message in this receipt.
 _SIZING_CODES = {
+    "PARTIAL / ANALYSIS-ONLY — failed Stage 2 sources; no executable orders": "partial_analysis_only_no_orders",
     "Hold": "hold", "Subject to broker order checks": "broker_order_checks_pending",
     "Technical evidence incomplete or execution constrained": "technical_evidence_constrained",
     "Incomplete positive-weight scores": "incomplete_positive_weight_scores",
@@ -148,6 +149,8 @@ def actionable_listing_receipts(rows):
         result.append({
             "listing": row["listing"], "status": row.get("status") if row.get("status") in ("Complete", "Provisional", "Unassessed") else None,
             "action": row.get("action") if row.get("action") in ("Hold", "Buy New", "Add more", "Trim", "Sell All") else None,
+            "analysis_only": row.get("analysis_only") is True,
+            "analysis_action": row.get("analysis_action") if row.get("analysis_only") is True and row.get("analysis_action") in ("Hold", "Buy New", "Add more", "Trim", "Sell All") else None,
             "allocation_state": allocation,
             "trade_eligible": row.get("trade_eligible") is True,
             "reason": (code or "sizing_reason_unclassified") if reason else "sizing_reason_unavailable",
@@ -178,19 +181,29 @@ def record_artifact(db, row, kind: str):
                    content_sha256=csv.get("content_sha256"), manifest_sha256=data.get("digest"))
             return
         listings, unresolved, sources = (manifest.get(key) for key in ("stocks", "unresolved", "screener_runs"))
+        partial = manifest.get("analysis_only") is True
+        coverage = manifest.get("stage2_coverage") or {} if partial else {}
+        if not isinstance(coverage, dict):
+            coverage = {}
         record(db, row.workflow_id, "merge.saved", "merge", **details,
+               status="partial" if partial else None, analysis_only=partial,
+               successful_sources=coverage.get("successful"), failed_sources=coverage.get("failed"),
                strategy=manifest.get("strategy"), snapshot_id=manifest.get("snapshot_id"),
                snapshot_at=manifest.get("snapshot_at"), manifest_sha256=data.get("digest"),
                listings=len(listings) if isinstance(listings, list) else None,
                unresolved=len(unresolved) if isinstance(unresolved, list) else None,
                swing_job_ids=manifest.get("swing_job_ids"),
                screener_run_ids=list(sources) if isinstance(sources, dict) else None)
+        for receipt in partial_source_receipts(manifest):
+            record(db, row.workflow_id, "merge.source_outcome", "merge", **details, **receipt)
     elif kind == "final":
         result = data.get("result") or {}
         rows = [entry for entry in (result.get("rows") or ()) if isinstance(entry, dict)]
         pending = result.get("pending_cards", [])
+        partial = result.get("analysis_only") is True
         record(db, row.workflow_id, "actionables.saved", "actionables", **details,
-               provisional=bool(pending), pending_cards=pending, attempts=result.get("attempts"),
+               provisional=bool(pending) or partial, status="partial" if partial else None,
+               analysis_only=partial, pending_cards=pending, attempts=result.get("attempts"),
                source_runs=result.get("source_runs"), effective_weights=result.get("available_weights"),
                formula_version=(result.get("policy") or {}).get("formula_version"),
                listings=len(rows), scored=sum(row.get("final") is not None for row in rows),

@@ -14,6 +14,7 @@ export function basketScorecardScore(row: FinalRow | undefined, card: string) {
 }
 
 export function indiaBasketSourceNotice(final: BasketFinal, label: (card: string) => string) {
+  if (final.analysis_only) return final.stage2_coverage?.reason ?? "PARTIAL / ANALYSIS-ONLY — no executable orders";
   if (final.pending_cards?.length) return `Results from this run. Waiting for ${final.pending_cards.map(label).join(", ")}.`;
   if (!("preview" in final)) return undefined;
   const sources = Object.entries(final.source_sequences ?? {}).map(([card, sequence]) => `${label(card)} #${sequence}`).join(", ");
@@ -125,7 +126,7 @@ export function bindIndependentBasket(rows:DashboardActionRow[], final:BasketFin
       units,amount:units == null ? null : calculatedPlan ? calculatedPlan.gross_amount
         : price!=null&&Number.isFinite(price)&&price>0 ? units*price : null};
     return [{...row,formulaScore:source.signed,formulaAction:action,formulaEstimate:estimate,
-      independentEligible:(source.trade_eligible ?? (source.sizing_reason == null || source.sizing_reason === "Subject to broker order checks" || source.sizing_reason === "Hold")) && source.status==="Complete" && source.signed!=null && source.settled!=null && source.action!=null,
+      independentEligible:!final.analysis_only && (source.trade_eligible ?? (source.sizing_reason == null || source.sizing_reason === "Subject to broker order checks" || source.sizing_reason === "Hold")) && source.status==="Complete" && source.signed!=null && source.settled!=null && source.action!=null,
       detail:{...row.detail,calculationPolicy:final.schema,calculatedScore:source.signed,detailedRationaleFinalScore:source.signed,
         calculatedAction:action,calculatedUnitsChange:units==null?null:action==="Sell All"||action==="Trim"?-units:units,
         technicalScanSourceRunId:final.source_runs.technical??null}}];

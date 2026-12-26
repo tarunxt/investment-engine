@@ -44,7 +44,7 @@ delay_ms drafts pending eligible ineligible unscored holds delivery_id scored in
 latest_close_missing archive_read_seconds archive_write_seconds size batches remaining_in_sweep
 verified_short_window_rejections history_ineligible metrics total_llms completed_llms passed_llms partial_llms
 failed_llms portfolio_stock_count recommended_stocks common_stocks cancelled_jobs unresolved
-search_result_count tariff_estimated_cost_usd token_cost cost_paise row_count source_rows source_count
+search_result_count tariff_estimated_cost_usd token_cost cost_paise row_count source_rows source_count source_record_id successful_sources failed_sources admitted_listings
 batch_index batch_count total_rows assessed schema_version details_omitted fields_omitted
 session_files_checked session_files_waiting session_files_no_match cached_session_files
 missing_bars completed required multiplier sizing_version line valid_rows rejected_rows duplicate_rows identity_conflicts duration_seconds source_row private_cached_action_windows""".split())
@@ -52,12 +52,12 @@ _CODES = frozenset("""status previous_status reason error_type error_code phase 
 requested_provider actual_provider requested_model actual_model provider venue cache session market_as_of
 started_at finished_at checked_at capture_at received_at retry_at next_retry_at requested_at uploaded_at
 chart_checked_at csv_as_of session_start session_end snapshot_at snapshot_date market strategy policy_mode
-listing reported_listing isin previous_isin identity listing_date provider_issue action sizing_reason allocation_state currency price_as_of cash_as_of basis feed series action_kind attempt_id parent_attempt_id retry_of_attempt_id duplicate_of_attempt_id trace_id task_id
+listing reported_listing isin previous_isin identity listing_date provider_issue action analysis_action sizing_reason allocation_state currency price_as_of cash_as_of basis feed series action_kind attempt_id parent_attempt_id retry_of_attempt_id duplicate_of_attempt_id trace_id task_id
 first_trade parent_id threat_request_id trigger result_digest file function transaction_status instrumentation_scope finish_reason prompt_hash schema_hash evidence_hash
 content_sha256 manifest_sha256 formula_version tariff_version operation previous_stage""".split())
 _BOOLEANS = frozenset("""directory_failed iex_volume has_diagnostic provisional retry
 available_margin_present cache_hit persisted_with_parent_transaction details_limited
-fallback_used short_rejection too_new trade_eligible""".split())
+fallback_used short_rejection too_new trade_eligible analysis_only""".split())
 _LISTS = frozenset("""missing_sessions missing_volume_sessions normalization_missing_sessions
 backfilled_sessions missing_fields restored_fields selected scans pending_cards swing_job_ids
 screener_run_ids warnings reason_codes reported_listings fields""".split())
@@ -225,6 +225,32 @@ def exception_frames(exc):
     """Traceback coordinates only: no error payload, locals or source text."""
     return [{"file": os.path.basename(frame.filename), "line": frame.lineno, "function": frame.name}
             for frame in traceback.extract_tb(exc.__traceback__)[-12:]]
+
+
+def partial_source_receipts(manifest):
+    """Project exact partial-mode sources without copying provider error bodies."""
+    coverage = manifest.get("stage2_coverage")
+    if manifest.get("analysis_only") is not True or not isinstance(coverage, dict):
+        return []
+    sources = coverage.get("sources")
+    if not isinstance(sources, dict):
+        return []
+    receipts = []
+    for source, state in sources.items():
+        if not isinstance(state, dict) or state.get("status") not in ("completed", "partial", "failed", "cancelled"):
+            continue
+        status = state["status"]
+        receipt = {"source": source, "source_record_id": state.get("id"),
+                   "status": status, "analysis_only": True}
+        if status in ("completed", "partial"):
+            receipt.update(row_count=state.get("count"), source_rows=state.get("source_rows"),
+                           admitted_listings=state.get("admitted_listings"))
+        elif status == "failed":
+            receipt["error_code"] = "stage2_source_failed"
+        else:
+            receipt["reason"] = "stage2_source_cancelled"
+        receipts.append(safe_details(receipt))
+    return receipts
 
 
 def severity(event_type, details):

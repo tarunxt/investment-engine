@@ -41,6 +41,8 @@ async def latest_output(db, owner, card):
         async for row, sequence in stream:
             item = storage.Document(row)
             result = item.result_json or {}
+            if result.get("analysis_only"):
+                continue
             if any(usable_card_row(card, row, result) for row in result.get("rows", ())):
                 return item, sequence
     finally:
@@ -49,6 +51,10 @@ async def latest_output(db, owner, card):
 
 
 async def latest_basket(db, owner, selected, *, reuse_final=True):
+    latest = await storage.latest_final(db, owner, "india")
+    if latest and (latest.result_json or {}).get("analysis_only"):
+        # Do not silently replace the latest degraded result with old full-run scorecards.
+        return await final_response(db, latest, owner, "india")
     current = await board.read_board(db, owner)
     rollout = threat_stage4("india", owner)
     assigned_weights = {card: current["weights"].get(card, 0) for card in current["enabled"] if card in selected}
@@ -206,6 +212,11 @@ async def workflow_basket_preview(db, owner, sequence, portfolio, selected=None)
         return None
     revision = storage.Document(latest)
     manifest = revision.manifest
+    if manifest.get("analysis_only"):
+        # A read may race with the atomic recovery commit after the route first
+        # checked for a saved final. Do not make a fresh mixed/provisional basket.
+        final = await storage.latest_final(db, owner, portfolio, sequence)
+        return await final_response(db, final, owner, portfolio) if final and (final.result_json or {}).get("analysis_only") else None
     scorecard_mean = uses_scorecard_mean(portfolio, manifest)
     current = await board.read_board(db, owner, portfolio, legacy_us=portfolio == "indmoney_us" and not scorecard_mean)
     saved_weights = {card: weight for card, weight in current["weights"].items()
@@ -286,6 +297,8 @@ async def recovered_basket_preview(db, pinned, owner, portfolio):
     from .final_recovery import recovered_outputs
 
     result = pinned.result_json or {}
+    if result.get("analysis_only"):
+        return None
     attempt_ids = result.get("attempts") or {}
     revision_id = pinned.data.get("revision_id")
     technical_id = attempt_ids.get("technical")

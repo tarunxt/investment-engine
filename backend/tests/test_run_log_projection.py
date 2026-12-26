@@ -2,7 +2,7 @@
 import json
 import unittest
 
-from app.domains.runs.log_safety import MAX_DETAIL_BYTES, safe_details, severity
+from app.domains.runs.log_safety import MAX_DETAIL_BYTES, partial_source_receipts, safe_details, severity
 
 
 class LogContract(unittest.TestCase):
@@ -115,6 +115,27 @@ class LogContract(unittest.TestCase):
         self.assertEqual(row["action_receipts"][0]["multiplier"], 5)
         self.assertEqual(row["action_sources"][0]["url"], "https://nsearchives.nseindia.com/content/circulars/CMPT77842.pdf")
         self.assertNotIn("private", repr(projected))
+
+    def test_partial_source_receipts_both_markets(self):
+        for market in ("india", "us"):
+            for successful in (0, 4):
+                manifest = {"market": market, "analysis_only": True, "stage2_coverage": {
+                    "sources": {"trend": {"id": 12, "status": "failed", "count": 0,
+                                           "error": "Authorization: private-marker"},
+                                "tight": {"id": 13, "status": "completed", "count": successful},
+                                "swing": {"id": 14, "status": "partial", "count": 2,
+                                           "admitted_listings": 1}}}}
+                failed, complete, swing = partial_source_receipts(manifest)
+                self.assertEqual(failed["source_record_id"], 12)
+                self.assertEqual(failed["error_code"], "stage2_source_failed")
+                self.assertNotIn("row_count", failed)
+                self.assertEqual(severity("merge.source_outcome", failed), "error")
+                self.assertEqual(complete["row_count"], successful)
+                self.assertEqual(swing["admitted_listings"], 1)
+                self.assertTrue(swing["analysis_only"])
+                self.assertNotIn("private-marker", str((failed, complete, swing)))
+                manifest["analysis_only"] = False
+                self.assertEqual(partial_source_receipts(manifest), [])
 
 
 if __name__ == "__main__":
