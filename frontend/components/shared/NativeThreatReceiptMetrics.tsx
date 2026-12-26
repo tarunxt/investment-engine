@@ -12,3 +12,11 @@ export function NativeThreatReceiptMetrics({
     Duration: {duration ?? "Unavailable"}
   </p>;
 }
+
+export function nativeHoldingCoverage(receipt?: NativeThreatReceipt | null) {
+  const total = receipt?.holdings_expected;
+  const quality = receipt?.holdings_quality;
+  if (!receipt?.published_at || total == null || !quality) return null;
+  const assessed = quality.complete + quality.provisional;
+  return assessed + quality.unassessed === total ? {assessed, total} : null;
+}
