@@ -3,6 +3,7 @@ from decimal import Decimal
 import pytest
 
 from app.domains.scorecards.final import (
+    SCORECARD_MEAN,
     calculate_final,
     compare_rebalance_sizing,
     pin_rebalance_policy,
@@ -185,3 +186,104 @@ def test_valuation_only_partial_blocks_both_buy_and_sell_sizing(deterministic):
     assert any(row["final"] is not None for row in rows)
     assert all(row["action"] is None and row["suggested_units"] is None and not row["trade_eligible"]
                and "Portfolio totals do not reconcile" in row["sizing_reason"] for row in rows)
+
+
+def og_scenario(market):
+    manifest, old_outputs, config = scenario(market)
+    # Four OG rule cards are independent of the legacy Rebalance sizing rows.
+    # Keep scenario's server-validated receipts on frozen manifest stocks.
+    score_rows = old_outputs["rebalance"]["rows"]
+    for stock, score in zip(manifest["stocks"], score_rows, strict=True):
+        stock["og_sizing_price"] = score["price_evidence"]
+    cards = {
+        card: {"rows": [{"listing": row["listing"], "score": row["score"], "coverage": "Complete"}
+                        for row in score_rows]}
+        for card in ("csv-rule", "trend-rule", "tight-base-rule", "reclaim-rule")
+    }
+    return manifest, cards, {**config, "aggregation": SCORECARD_MEAN}
+
+
+@pytest.mark.parametrize("market", ["india", "us"])
+def test_og_rule_mean_uses_archived_receipts_without_legacy_rebalance_card(market):
+    manifest, outputs, config = og_scenario(market)
+    pinned = pin_rebalance_policy(config, outputs)
+    assert pinned["rebalance_sizing_version"] == 1
+    rows = calculate_final(manifest, outputs, pinned)
+    assert len(rows) == 13 and all(row["trade_eligible"] for row in rows)
+    assert all(row["final"] == 99 - i and row["suggested_units"] > 0
+               for i, row in enumerate(rows))
+    assert all(row["sizing_plan"]["price_listing"] == row["listing"] for row in rows)
+    assert all(row["sizing_plan"]["currency"] == ("INR" if market == "india" else "USD") for row in rows)
+    assert rows[0]["suggested_units"] < 100
+    assert sum(Decimal(str(row["sizing_plan"][key])) for row in rows
+               for key in ("gross_amount", "fee_buffer")) <= Decimal(95000)
+    if market == "india":
+        assert all(isinstance(row["suggested_units"], int) for row in rows)
+    else:
+        assert any(not isinstance(row["suggested_units"], int) for row in rows)
+
+
+@pytest.mark.parametrize("market", ["india", "us"])
+def test_og_absent_or_late_price_and_missing_cash_fail_closed(market):
+    manifest, outputs, config = og_scenario(market)
+    first, second, *_ = manifest["stocks"]
+    first.pop("og_sizing_price")
+    second["og_sizing_price"]["observed_at"] = "2026-07-03T01:00:00+00:00"
+    rows = final(manifest, outputs, config)
+    assert all(not row["trade_eligible"] and row["suggested_units"] is None
+               and row["sizing_reason"] == "Verified decision-session price unavailable" for row in rows[:2])
+    assert all(row["trade_eligible"] for row in rows[2:])
+    manifest.pop("spendable_cash")
+    assert {row["sizing_reason"] for row in final(manifest, outputs, config)[2:]} == {
+        "Verified spendable cash unavailable",
+    }
+
+
+@pytest.mark.parametrize("market", ["india", "us"])
+def test_og_pending_scorecards_keep_scores_but_remove_trade_quantities(market):
+    manifest, outputs, config = og_scenario(market)
+    # A buy signal from completed cards is still a progressive result.
+    config["sizing_pending_cards"] = ["tight-base-rule"]
+    outputs.pop("tight-base-rule")
+    rows = final(manifest, outputs, config)
+    assert all(row["final"] is not None and row["action"] == "Buy New" for row in rows)
+    assert all(not row["trade_eligible"] and row["suggested_units"] is None
+               and row["sizing_reason"] == "Awaiting remaining scorecard outputs" for row in rows)
+
+
+@pytest.mark.parametrize("market", ["india", "us"])
+def test_og_partial_score_and_old_policy_do_not_gain_trade_eligibility(market):
+    manifest, outputs, config = og_scenario(market)
+    outputs["csv-rule"]["rows"][0]["coverage"] = "Partial"
+    rows = final(manifest, outputs, config)
+    first = next(row for row in rows if row["listing"] == manifest["stocks"][0]["listing"])
+    assert first["status"] == "Provisional" and not first["trade_eligible"] and first["suggested_units"] is None
+    assert all(not row["trade_eligible"] for row in calculate_final(manifest, outputs, config))
+    assert all("sizing_plan" not in row for row in calculate_final(manifest, outputs, config))
+
+
+def test_og_us_unverified_holdings_preserve_original_research_only_fence():
+    manifest, outputs, config = og_scenario("us")
+    manifest["holdings_reconciliation"] = "valuation_only_partial"
+    rows = final(manifest, outputs, config)
+    assert all(row["action"] is None and row["suggested_units"] is None
+               and not row["trade_eligible"] for row in rows)
+
+
+@pytest.mark.parametrize("market", ["india", "us"])
+def test_og_archive_receipt_accepts_only_exact_known_listing_close(market):
+    from datetime import datetime
+    from app.domains.scorecards.og_sizing_price import receipt
+
+    manifest, outputs, config = og_scenario(market)
+    stock = manifest["stocks"][0]
+    evidence = stock["og_sizing_price"]
+    identity = evidence["instrument_id"]
+    bar = {"kind": "daily_bar", "listing": stock["listing"], "isin": identity,
+           "security_identity": identity, "close": 101, "volume": 100, "as_of": CLOSE,
+           "received_at": SEEN, "url": evidence["source_url"], "basis": evidence["adjustment_basis"]}
+    cutoff = datetime.fromisoformat(CUTOFF)
+    assert receipt(stock, market, "2026-07-02", bar, cutoff) == evidence
+    assert receipt(stock, market, "2026-07-02", {**bar, "received_at": "2026-07-03T00:00:00+00:00"}, cutoff) is None
+    assert receipt(stock, market, "2026-07-02", {**bar, "isin": "other", "security_identity": "other"}, cutoff) is None
+    assert receipt(stock, market, "2026-07-01", bar, cutoff) is None
