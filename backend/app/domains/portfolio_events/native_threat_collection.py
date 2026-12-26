@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import json
 import re
-from urllib.parse import urlencode
+from urllib.parse import urlencode, quote, urljoin, urlsplit
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -86,7 +86,12 @@ def sec_index(row, payload, cik, checked, cutoff):
         times.append(at)
         if not cutoff - LOOKBACK <= at <= cutoff:
             continue
-        if not re.fullmatch(r"\d{10}-\d{2}-\d{6}", accession or "") or not re.fullmatch(r"[\w.-]+\.html?", doc or ""):
+        # EDGAR Form 144 and ownership forms can use a relative XSL rendering
+        # directory and XML primary document. Keep official accession paths
+        # exact; reject traversal, URL components, encoding and arbitrary hosts.
+        safe_document = (isinstance(doc, str) and len(doc) <= 240 and
+                         re.fullmatch(r"(?:[A-Za-z0-9_-]+/)?[A-Za-z0-9][A-Za-z0-9_.-]*\.(?:html?|xml|txt)", doc, re.I))
+        if not re.fullmatch(r"\d{10}-\d{2}-\d{6}", accession or "") or not safe_document:
             invalid = True
             continue
         link = f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession.replace('-', '')}/{doc}"
@@ -119,7 +124,7 @@ def india_index(row, payload, channel, symbol, url, checked, cutoff):
             if item.get("symbol") != symbol or (item.get("isin") and item["isin"] != row["identity"]):
                 invalid = True
                 continue
-            at, link = stamp(item.get("exchdisstime") or item.get("an_dt"), indian=True), item.get("attchmntFile")
+            at, link = stamp(item.get("exchdisstime"), indian=True), item.get("attchmntFile")
             fact = item.get("desc") or item.get("attchmntText")
         else:
             if str(item.get("SCRIP_CD")) != symbol:
@@ -130,11 +135,18 @@ def india_index(row, payload, channel, symbol, url, checked, cutoff):
             folder = "AttachHis" if str(item.get("OLD")) == "1" else "AttachLive"
             link = f"https://www.bseindia.com/xml-data/corpfiling/{folder}/{name}" if re.fullmatch(r"[A-Za-z0-9_.-]+\.pdf", name, re.I) else None
             fact = item.get("NEWSSUB") or item.get("HEADLINE")
-        if not at:
-            invalid = True
-            continue
         if not isinstance(link, str) or host_group(link, "india") not in PRIMARY["india"] or not isinstance(fact, str) or not fact.strip():
             invalid = True
+            continue
+        if not at:
+            invalid = True
+            # Receipt time is not exchange dissemination time. Retain it as
+            # explicitly ineligible context, never substitute it for publication.
+            receipt = stamp(item.get("an_dt"), indian=True) if channel == "NSE" else None
+            if receipt and receipt <= cutoff:
+                context.append({**record(row, link, receipt, checked, fact, channel=channel),
+                                "published_at": None, "discovery_timestamp": receipt.isoformat(),
+                                "exclusion": "Exchange dissemination time unavailable; receipt time is not publication"})
             continue
         item_record = record(row, link, at, checked, fact, channel=channel)
         if cutoff - LOOKBACK <= at <= cutoff:
@@ -160,9 +172,154 @@ async def get_bytes(client, url):
     return bytes(data)
 
 
+def failure_reason(error):
+    if isinstance(error, httpx.HTTPStatusError):
+        return f"HTTP {error.response.status_code}"
+    if isinstance(error, (httpx.TimeoutException, TimeoutError)):
+        return "Request timed out"
+    if isinstance(error, httpx.HTTPError):
+        return f"Transport failure ({type(error).__name__})"
+    return f"Response schema, identity or size validation failed ({type(error).__name__})"
+
+
+# Exact identity registry, not a search result or user-supplied network URL.
+# Additional issuer archives require separately verified identity, domain and
+# parser. An issuer calendar date cannot prove exchange dissemination time.
+ISSUER_ARCHIVES = {"INE257A01026": "https://www.bhel.com/announcements?page=0"}
+
+
+def issuer_context(row, raw, url, checked, cutoff):
+    from lxml import html, etree
+    if ISSUER_ARCHIVES.get(row["identity"]) != url or row["listing"] not in {"NSE:BHEL", "BSE:BHEL"}:
+        return []
+    try:
+        root = html.fromstring(raw)
+    except (etree.ParserError, ValueError):
+        return []
+    result = []
+    for link in root.xpath("//a[@href]"):
+        target = urljoin(url, link.get("href"))
+        p = urlsplit(target)
+        if p.scheme != "https" or p.netloc != "www.bhel.com" or not re.fullmatch(r"/sites/default/files/[A-Za-z0-9_.%-]+\.pdf", p.path, re.I) or p.query or p.fragment:
+            continue
+        # A single link and a single published-date marker in the same
+        # record. Ambiguous markup fails closed.
+        for parent in list(link.iterancestors())[:5]:
+            body = " ".join(" ".join(parent.itertext()).split())
+            matches = re.findall(r"Published on\s*:\s*(\d{2}-\d{2}-\d{4})", body, re.I)
+            if len(matches) != 1 or len(parent.xpath(".//a[contains(translate(@href,'PDF','pdf'),'.pdf')]")) != 1:
+                continue
+            try:
+                day = datetime.strptime(matches[0], "%d-%m-%Y").date()
+            except ValueError:
+                break
+            if (cutoff - LOOKBACK).astimezone(INDIA).date() <= day < cutoff.astimezone(INDIA).date():
+                result.append({"listing": row["listing"], "identity": row["identity"],
+                               "source_url": target, "index_url": url, "channel": "Issuer IR",
+                               "published_at": None, "publication_date": day.isoformat(),
+                               "received_at": checked.isoformat(), "reason": " ".join(" ".join(link.itertext()).split())[:600],
+                               "critical_eligible": False,
+                               "exclusion": "Issuer publication date only; precise dissemination time unverified"})
+            break
+    return result[:3]
+
+
+def discovery_context(row, raw, code, url, checked, cutoff):
+    from app.domains.scorecards.threat_issuer import indexed_filings
+    result = []
+    for item in indexed_filings(raw, code, cutoff):
+        at = stamp(item["as_of"])
+        if not at or at > cutoff:
+            continue
+        result.append({"listing": row["listing"], "identity": row["identity"],
+                       "source_url": item["url"], "index_url": url, "channel": "Secondary BSE discovery",
+                       "published_at": None, "discovery_timestamp": at.isoformat(), "received_at": checked.isoformat(),
+                       "reason": item["title"], "critical_eligible": False,
+                       "exclusion": ("Before frozen assessment window; context only" if at < cutoff - LOOKBACK else
+                                     "Third-party discovery time; official BSE dissemination and attachment match unverified")})
+    return result
+
+
 async def get_index(client, url):
     data = await get_bytes(client, url)
     return json.loads(data), sha256(data).hexdigest()
+
+
+SEC_VENUES = {"nasdaq": ("NASDAQ", "XNAS"), "nyse": ("NYSE", "XNYS"),
+              "nyse american": ("NYSEAMERICAN", "XASE"), "nyse arca": ("NYSEARCA", "ARCX")}
+
+
+def sec_identity_candidates(payload, requested):
+    """Only unique exact symbol/venue candidates from the official SEC directory."""
+    fields = payload["fields"]
+    positions = [fields.index(field) for field in ("cik", "ticker", "exchange")]
+    candidates = {}
+    for item in payload["data"]:
+        cik, symbol, label = (item[i] for i in positions)
+        venue = SEC_VENUES.get(str(label).lower())
+        if not venue or not str(cik).isdigit() or int(cik) <= 0:
+            continue
+        symbol = str(symbol).upper()
+        if not re.fullmatch(r"[A-Z0-9.\-]{1,24}", symbol):
+            continue
+        candidates.setdefault(symbol, set()).add((venue[0], venue[1], int(cik)))
+    matched = {}
+    for venue, symbol in requested:
+        choices = {candidate for candidate in candidates.get(symbol, set()) if venue == "US" or venue == candidate[0]}
+        if len(choices) == 1:
+            choice = next(iter(choices))
+            matched[(venue, symbol)] = choice
+    return matched
+
+
+def sec_identity_row(symbol, match, payload, proof):
+    venue, mic, cik = match
+    labels = {key: value[0] for key, value in SEC_VENUES.items()}
+    tickers, exchanges = payload.get("tickers", []), payload.get("exchanges", [])
+    if (int(payload.get("cik") or 0) != cik or not tickers or len(tickers) != len(exchanges) or
+            (symbol, venue) not in {(str(ticker).upper(), labels.get(str(exchange).lower()))
+                                    for ticker, exchange in zip(tickers, exchanges)}):
+        return None
+    return {"exchange": venue, "symbol": symbol, "name": payload.get("name") or symbol,
+            "identity": {"instrument": f"{venue}:{symbol}", "symbol": symbol, "listing_mic": mic,
+                         "security_id": f"SEC:{cik}:{symbol}", "share_class": symbol},
+            "directory": "SEC exchange directory and exact issuer submissions identity",
+            "identity_proof": proof}
+
+
+async def sec_identity_rows(requested):
+    """Native periodic research only. Do not change saved broker/order registry.
+
+    Within the isolated worker's deadline, independently confirm the exact
+    ticker and exchange in the issuer submissions record; never infer a CIK
+    from a symbol, a company name, or a similarly named share class.
+    """
+    results = {}
+    try:
+        async with asyncio.timeout(17), httpx.AsyncClient(timeout=4,
+                headers={"User-Agent": "Cred-X Market Research (https://cred-x.in)"}, follow_redirects=False) as client:
+            payload, directory_hash = await get_index(client, SEC_DIRECTORY)
+            directory_checked = datetime.now(UTC).isoformat()
+            candidates = sec_identity_candidates(payload, sorted(set(requested)))
+            gate = asyncio.Semaphore(3)
+            async def verify(symbol, match):
+                async with gate:
+                    await asyncio.sleep(.35)  # bounded request rate, no retries
+                    try:
+                        url = f"{SEC}CIK{match[2]:010}.json"
+                        issuer, issuer_hash = await get_index(client, url)
+                        proof = {"directory_url": SEC_DIRECTORY, "directory_sha256": directory_hash,
+                                 "directory_checked_at": directory_checked, "issuer_url": url,
+                                 "issuer_sha256": issuer_hash, "issuer_checked_at": datetime.now(UTC).isoformat()}
+                        if row := sec_identity_row(symbol, match, issuer, proof):
+                            results[row["identity"]["instrument"]] = row
+                    except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, IndexError):
+                        pass
+            await asyncio.gather(*(verify(symbol, match) for symbol, match in
+                                  sorted({(symbol, match) for (_, symbol), match in candidates.items()})[:32]))
+    except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, IndexError, TimeoutError):
+        pass
+    return list(results.values())
 
 
 async def collect(market, rows, cutoff):
@@ -241,6 +398,27 @@ async def collect(market, rows, cutoff):
                         continue
                     listings.append((channel, url, symbol))
 
+            async def document(item):
+                try:
+                    raw = await get_bytes(client, item["source_url"])
+                    if market == "us":
+                        from app.domains.scorecards.us_market import filing_excerpt
+                        excerpt = await asyncio.to_thread(filing_excerpt, raw)
+                    else:
+                        from app.domains.scorecards.threat_sources import document_passages
+                        extracted = await asyncio.to_thread(document_passages, raw, item["reason"])
+                        excerpt = extracted.get("excerpt")
+                    item["document_checked_at"] = datetime.now(UTC).isoformat()
+                    item["document_sha256"] = sha256(raw).hexdigest()
+                    if isinstance(excerpt, str) and excerpt.strip():
+                        item["excerpt"] = excerpt[:1500]
+                    else:
+                        item["document_error"] = "No readable factual excerpt"
+                        # Do not imply verified document coverage from bytes alone.
+                        item.pop("document_sha256")
+                except (httpx.HTTPError, OSError, ValueError, TypeError, RuntimeError) as error:
+                    item["document_error"] = failure_reason(error)
+
             async def read(channel, url, identifier):
                 async with gate:
                     try:
@@ -252,32 +430,56 @@ async def collect(market, rows, cutoff):
                         # Bound document reads. An incomplete publication index or
                         # unreadable attachment must not masquerade as full review.
                         for item in receipt["records"][:3]:
-                            try:
-                                raw = await get_bytes(client, item["source_url"])
-                                if market == "us":
-                                    from app.domains.scorecards.us_market import filing_excerpt
-                                    excerpt = await asyncio.to_thread(filing_excerpt, raw)
-                                else:
-                                    from app.domains.scorecards.threat_sources import document_passages
-                                    extracted = await asyncio.to_thread(document_passages, raw, item["reason"])
-                                    excerpt = extracted.get("excerpt")
-                                if isinstance(excerpt, str) and excerpt.strip():
-                                    item["excerpt"] = excerpt[:1500]
-                                    item["document_sha256"] = sha256(raw).hexdigest()
-                                    item["document_checked_at"] = datetime.now(UTC).isoformat()
-                            except (httpx.HTTPError, OSError, ValueError, TypeError, RuntimeError):
-                                pass
+                            await document(item)
                         receipt["documents_complete"] = all(item.get("document_sha256") for item in receipt["records"])
                         return receipt
-                    except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError):
+                    except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError) as error:
                         return index_result(row, channel, url, datetime.now(UTC), cutoff, [], complete=False,
-                                            reason="Primary index unavailable or failed schema/identity verification")
+                                            reason="Primary index unavailable: " + failure_reason(error))
             indices = await asyncio.gather(*(read(*item) for item in listings))
-            return {"indices": indices, "gap": None if indices else "Exact official issuer query identity unavailable."}
+            context, context_checks = [], []
+            if market == "india" and (not indices or not all(i.get("complete") and i.get("documents_complete") for i in indices)):
+                # Discover candidates only, scoped to the already verified BSE
+                # identity. The third-party mirror may be incomplete and cannot
+                # qualify a primary record or raise an alert.
+                bse_codes = [identifier for channel, _, identifier in listings if channel == "BSE"]
+                nse_symbols = [identifier for channel, _, identifier in listings if channel == "NSE"]
+                if len(bse_codes) == 1:
+                    symbol = nse_symbols[0] if len(nse_symbols) == 1 else bse_codes[0]
+                    url = "https://www.screener.in/company/" + quote(symbol, safe="") + "/"
+                    try:
+                        async with asyncio.timeout(4), gate:
+                            raw = await get_bytes(client, url)
+                            checked = datetime.now(UTC)
+                            found = discovery_context(row, raw, bse_codes[0], url, checked, cutoff)
+                            context.extend(found)
+                            context_checks.append({"source_url": url, "checked_at": checked.isoformat(),
+                                                   "response_sha256": sha256(raw).hexdigest(),
+                                                   "reason": "Discovery only; exact BSE candidates: " + str(len(found))})
+                    except (httpx.HTTPError, OSError, ValueError, TypeError, TimeoutError) as error:
+                        context_checks.append({"source_url": url, "checked_at": datetime.now(UTC).isoformat(),
+                                               "reason": failure_reason(error)})
+                if url := ISSUER_ARCHIVES.get(row["identity"]):
+                    try:
+                        async with asyncio.timeout(8), gate:
+                            raw = await get_bytes(client, url)
+                            checked = datetime.now(UTC)
+                            found = issuer_context(row, raw, url, checked, cutoff)
+                            context.extend(found)
+                            for item in found:
+                                await document(item)
+                            context_checks.append({"source_url": url, "checked_at": checked.isoformat(),
+                                                   "response_sha256": sha256(raw).hexdigest(),
+                                                   "reason": "Issuer archive; date-only context: " + str(len(found))})
+                    except (httpx.HTTPError, OSError, ValueError, TypeError, TimeoutError) as error:
+                        context_checks.append({"source_url": url, "checked_at": datetime.now(UTC).isoformat(),
+                                               "reason": failure_reason(error)})
+            return {"indices": indices, "context_records": context, "context_checks": context_checks,
+                    "gap": None if indices else "Exact official issuer query identity unavailable."}
 
         async def store(row):
             try:
-                async with asyncio.timeout(45):
+                async with asyncio.timeout(60):
                     result[row["row_id"]] = await one(row)
             except TimeoutError:
                 result[row["row_id"]] = {"indices": [], "gap": "Bounded primary index request timed out."}
