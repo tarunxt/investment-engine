@@ -7232,7 +7232,7 @@ ${zerodhaExecutionMode === "direct_market"
       }
       if (saved?.revision_id) {
         const swing = nextByPortfolio[portfolio].swing;
-        Object.assign(swing, {sourceRevision:saved.revision_id, sourceListingCount:saved.listing_count,
+        Object.assign(swing, {workflowSequence:sequence, sourceRevision:saved.revision_id, sourceListingCount:saved.listing_count,
           stage2Partial:saved.stage2_coverage});
         if (!workflowExecution.current[portfolio].executing && !runningPortfolios[portfolio]) {
           const [readiness, pending] = await Promise.all([
@@ -8943,7 +8943,7 @@ ${zerodhaExecutionMode === "direct_market"
                 try {
                   const partial = await scorecardApi(apiService, runMetadata.auto_rebalance_portfolio).degradedMerge(runMetadata.auto_rebalance_sequence);
                   if (stopped()) return;
-                  updateStage(portfolio, "swing", {sourceRevision:partial.revision_id, sourceMergeRevision:partial.revision_id,
+                  updateStage(portfolio, "swing", {workflowSequence:runMetadata.auto_rebalance_sequence, sourceRevision:partial.revision_id, sourceMergeRevision:partial.revision_id,
                     sourceListingCount:partial.coverage.admitted, stage2Partial:partial.coverage});
                   updateStage(portfolio, "actionables", {workflowSequence:runMetadata.auto_rebalance_sequence,
                     partialNotice:partial.coverage.reason, recommendedStocks:0, stage2Partial:partial.coverage,
@@ -10130,7 +10130,7 @@ ${zerodhaExecutionMode === "direct_market"
         <TileRunSelection.Provider value={{checked,toggle,select:preferences.select,disabled:selectionDisabled}}><WorkflowStageLedger workflowSequence={displayedWorkflowSequence} onOpenStage={openStage} scorecardBoard={board}
           recoverPartial={displayedWorkflowSequence != null && latestWorkflow?.sequence === displayedWorkflowSequence && latestWorkflow?.status === "failed" && !states[section.portfolio].swing.sourceRevision && !isBusy ? async () => {
             const partial = await scorecardApi(apiService, broker).degradedMerge(displayedWorkflowSequence);
-            updateStage(section.portfolio, "swing", {sourceRevision:partial.revision_id, sourceMergeRevision:partial.revision_id,
+            updateStage(section.portfolio, "swing", {workflowSequence:displayedWorkflowSequence, sourceRevision:partial.revision_id, sourceMergeRevision:partial.revision_id,
               sourceListingCount:partial.coverage.admitted, stage2Partial:partial.coverage});
             updateStage(section.portfolio, "actionables", {workflowSequence:displayedWorkflowSequence, stage2Partial:partial.coverage,
               partialNotice:partial.coverage.reason, recommendedStocks:0});

@@ -21,6 +21,7 @@ import { isCard, type CardKey } from "@/lib/independentScorecards";
 import { libraryPath, usLibraryPath, type Board } from "@/lib/scorecardBoard";
 import { cardNames, scorecardHref } from "@/lib/scorecardNavigation";
 import type { StageNavigation } from "@/lib/workflowStageNavigation";
+import { formatCompactStageTime } from "@/lib/datetime";
 
 type Stage = ComponentProps<typeof WorkflowStageTile>;
 const compactFields = new Set([
@@ -43,6 +44,10 @@ function kiteBoardRows(item: Stage, rebalance: Stage["info"] | undefined) {
     rows.splice(1, 0, { label: "Stocks synced", value: String(item.info.portfolioStockCount ?? "n/a") });
   }
   return rows;
+}
+
+function sameSequencePartial(info: Stage["info"] | undefined, sequence?: number | null) {
+  return sequence != null && info?.workflowSequence === sequence ? info.stage2Partial : undefined;
 }
 
 function mergeSummary(info: Stage["info"], kite: boolean, expanded: boolean) {
@@ -216,8 +221,8 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
     const parameterStage = children.find(child => child.props.stage === "swing")?.props;
     const mergeInfo = active && workflowSequence != null && parameterStage?.info.workflowSequence === workflowSequence
       ? parameterStage.info : swing?.info;
-    const partial = mergeInfo?.stage2Partial;
-    const merged = mergeInfo?.sourceRevision != null;
+    const partial = sameSequencePartial(mergeInfo, workflowSequence);
+    const merged = mergeInfo?.sourceRevision != null && (!mergeInfo.stage2Partial || Boolean(partial));
     const mergeBlocked = !active && !merged && mergeInfo && workflowSequence != null &&
       mergeInfo.workflowSequence === workflowSequence && getStageOutcome(mergeInfo) === "failed";
     const mergeState = partial ? "idle" : merged ? "completed" : mergeBlocked ? "failed" : "idle";
@@ -308,10 +313,10 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
                 ? swing.info.state === "queued" ? "queued" : "idle" : undefined}/>}
             <div className={`mt-4 rounded-lg border-t-2 p-3 text-sm ${partial ? "border-amber-400 bg-amber-50 dark:bg-amber-950/40" : mergeState === "idle" ? "border-indigo-300 bg-indigo-50" : getStageClasses(mergeState)}`}>
               <p className={`mb-1 text-xs font-semibold ${partial ? "text-amber-800 dark:text-amber-200" : merged ? "text-emerald-800" : mergeBlocked ? "text-red-800" : "text-indigo-700"}`}>Stage 2 output</p>
-              {tileHeader("merge", partial ? "Merge contenders · PARTIAL / ANALYSIS-ONLY" : "Merge contenders", [...(onManageSource ? [{label:"Manage Stage 2 inputs",onSelect:onManageSource}] : []), ...(parametersLink ? [{label:"Get Technical and Fundamental parameters", ...parametersLink}] : []), { label: "Stock Flow", onSelect: onStockFlowClick }, { label: "History", href: historyHref }], { state: mergeState }, onManageSource ? { onSelect: onManageSource } : undefined)}
+              {tileHeader("merge", partial ? "Merge contenders · PARTIAL / ANALYSIS-ONLY" : "Merge contenders", [...(onManageSource ? [{label:"Manage Stage 2 inputs",onSelect:onManageSource}] : []), ...(parametersLink ? [{label:"Get Technical and Fundamental parameters", ...parametersLink}] : []), { label: "Stock Flow", onSelect: onStockFlowClick }, { label: "History", href: historyHref }], { state: mergeState, ...(partial ? {runStatus: "PARTIAL / ANALYSIS-ONLY", stage2Partial: partial, partialNotice: partial.reason} : {}) }, onManageSource ? { onSelect: onManageSource } : undefined)}
               <div id={`${detailId}-merge`}>
                 <p>{partial ? `${partial.admitted} verified listings · ${partial.successful}/${partial.selected} sources usable · ${partial.failed} failed · 0 executable orders` : mergeBlocked ? "Merge blocked by Swing Scan" : mergeSummary(mergeInfo, true, Boolean(expandedTiles.merge))}</p>
-                {partial && <details className="mt-2 text-xs"><summary>Same-run source coverage and exclusions ({partial.exclusions})</summary><ul>{Object.entries(partial.sources).map(([key, source]) => <li key={key}>{key}: {source.status} · {source.count == null ? "not available" : source.count} rows{source.error ? " · " + source.error : ""}</li>)}</ul></details>}
+                {partial && <><p className="mt-2 text-xs">{partial.holdings} held listings · {partial.contenders} additional contenders</p><p className="text-xs">Holdings capture: {partial.snapshot_at ? formatCompactStageTime(partial.snapshot_at) + " IST" : "Not available"} · Age at sync: {partial.snapshot_age_at_sync_seconds != null && partial.snapshot_age_at_sync_seconds >= 0 ? Math.floor(partial.snapshot_age_at_sync_seconds / 3600) + "h " + Math.floor(partial.snapshot_age_at_sync_seconds % 3600 / 60) + "m" : "Not available"}{partial.snapshot_provenance ? " · " + partial.snapshot_provenance : ""}</p><details className="mt-2 text-xs"><summary>Same-run source coverage and exclusions ({partial.exclusions})</summary><ul>{Object.entries(partial.sources).map(([key, source]) => <li key={key}>{key}: {source.status} · {source.count == null ? "not available" : source.count} rows{source.admitted_listings != null ? " · " + source.admitted_listings + " admitted" : ""}{source.error ? " · " + source.error : ""}</li>)}</ul></details></>}
                 {!partial && recoverPartial && <button type="button" disabled={partialRecovering} className={control+" mt-2"} onClick={async () => {setPartialRecovering(true);setPartialError(null);try {await recoverPartial();} catch (error) {setPartialError(error instanceof Error ? error.message : "Partial recovery unavailable");} finally {setPartialRecovering(false);}}}>{partialRecovering ? "Checking saved sources…" : "Recover saved sources (analysis only)"}</button>}
                 {partialError && <p role="alert" className="mt-2 text-xs text-red-700">{partialError}</p>}
                 {expandedTiles.merge && <p className="text-xs">Swing listings · {mergeInfo.recommendedStocks ?? "Not available"}</p>}

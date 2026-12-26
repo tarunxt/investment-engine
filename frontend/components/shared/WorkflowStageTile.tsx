@@ -316,6 +316,8 @@ export function getTileErrorDetail(error?: string | null) {
 /** Execution state and saved result are distinct: an idle page can still show a terminal result. */
 export function getStageOutcome(info: StageInfo) {
   const status = info.runStatus?.trim().toLowerCase() ?? "";
+  // Only the separate merge/final publication is partial; original source tiles keep their execution outcome.
+  if (info.stage2Partial?.analysis_only && (status === "partial / analysis-only" || info.frozenFinal)) return "partial";
   const technical = info.published?.technical_counts;
   if (technical && !info.activeRunId && (info.published?.run_id == null || technical.jobs_dispatched === 0) && !info.published?.preview) {
     return technical.expected > 0 && technical.complete === technical.expected ? "completed" : technical.complete || technical.provisional ? "partial" : "unassessed";

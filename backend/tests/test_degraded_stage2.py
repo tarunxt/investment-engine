@@ -78,6 +78,9 @@ def test_unresolved_same_run_holdings_block_partial_publication(market):
         admit_identities({"market": market, "stocks": [held], "unresolved": []}, 1)
     with pytest.raises(ValueError, match="did not reconcile"):
         admit_identities({"market": market, "stocks": [], "unresolved": []}, 1)
+    identity = "IN0000000001" if market == "india" else 'us:["one","XNAS","common"]'
+    with pytest.raises(ValueError, match="Duplicate held security identities"):
+        admit_identities({"market": market, "stocks": [stock(market,"A",identity,held=True), stock(market,"B",identity,held=True)], "unresolved": []}, 2)
 
 
 @pytest.mark.parametrize("market", ["india", "us"])

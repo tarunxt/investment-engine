@@ -73,6 +73,8 @@ def admit_identities(manifest, expected_holdings):
            or stock.get("units") is None or stock.get("settled") is None for stock in held):
         raise ValueError("Same-run held listing identity or settled quantity is unverified")
     seen = {identity(stock) for stock in held}
+    if len(seen) != len(held):
+        raise ValueError("Duplicate held security identities require quantity reconciliation before partial publication")
     accepted, excluded = list(held), []
     for row in sorted(manifest["stocks"], key=lambda r: r["listing"]):
         if row["origin"] in ("holding", "both"):
