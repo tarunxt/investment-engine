@@ -10,7 +10,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi import Request as HTTPRequest
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import AwareDatetime, model_validator
+from pydantic import AwareDatetime, Field, model_validator
 from sqlalchemy import select
 
 from app.core.config import settings
@@ -33,6 +33,12 @@ class WorkerAccess:
     owner: int
     request_id: UUID | None = None
     attempt: int | None = None
+
+
+class Ready(PublicationScope):
+    # Optional bounded server-owned evidence checkpoint over the existing
+    # admitted route. No arbitrary URLs or additional recovery routes.
+    collect_rows: list[str] | None = Field(default=None, min_length=1, max_length=8)
 
 
 class Claim(RelayModel):
@@ -183,12 +189,28 @@ async def require_publication_scope(db, request, body, now):
 
 
 @router.post("/requests/{request_id}/ready")
-async def ready(request_id: UUID, body: PublicationScope, response: Response,
+async def ready(request_id: UUID, body: Ready, response: Response,
                 access: WorkerAccess = Depends(admitted_owner), db=Depends(get_async_db)):
     response.headers["Cache-Control"] = "private, no-store"
     now = datetime.now(UTC)
     request = await owned_request(db, access, request_id, lock=True)
     await require_publication_scope(db, request, body, now)
+    if body.collect_rows is not None:
+        indexed = {row["row_id"]: row for row in request.roster}
+        if len(set(body.collect_rows)) != len(body.collect_rows) or any(key not in indexed for key in body.collect_rows):
+            raise HTTPException(422, "Evidence collection must match unique frozen rows.")
+        # Save before native scoring; retry an identical batch without another
+        # network read. The same claim and containment gate apply.
+        saved = dict((request.result or {}).get("evidence_packet", {}))
+        pending = [indexed[key] for key in body.collect_rows if key not in saved]
+        if pending:
+            from .native_threat_collection import collect
+            collected = await collect(request.market, pending, utc_stamp(request.requested_at))
+            await require_publication_scope(db, request, body, datetime.now(UTC))
+            saved.update(collected)
+            request.result = {**(request.result or {}), "evidence_packet": saved}
+        await db.commit()
+        return {"request_id": str(request_id), "evidence": {key: saved[key] for key in body.collect_rows if key in saved}}
     request.status = "publishing"
     await db.commit()
     return relay.receipt(request, now)
@@ -208,7 +230,8 @@ async def publish(request_id: UUID, body: Publication, response: Response,
     await require_publication_scope(db, request, body, now)
     try:
         status, result = evaluate(request.roster, body, cutoff=utc_stamp(request.requested_at), now=now,
-                                  archived=await relay.archived_evidence(db, request))
+                                  archived=await relay.archived_evidence(db, request),
+                                  evidence=(request.result or {}).get("evidence_packet"))
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     if settings.native_threat_scheduler_identity:
@@ -225,3 +248,4 @@ async def read_receipt(request_id: UUID, response: Response, access: WorkerAcces
                        db=Depends(get_async_db)):
     response.headers["Cache-Control"] = "private, no-store"
     return relay.receipt(await owned_request(db, access, request_id), datetime.now(UTC))
+

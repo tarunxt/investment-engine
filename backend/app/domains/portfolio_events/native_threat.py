@@ -176,10 +176,38 @@ async def enqueue_from_scorecard(db, workflow, revision):
         return None
 
 
-async def enqueue_periodic(db, owner, now):
-    """The server clock owns the slot. No price feed, exchange session or rebalance prerequisite."""
+async def periodic_rows(db, owner, market, capture, now):
     from .exit_read import saved_roster
 
+    rows = []
+    if capture and valid_capture(capture, market):
+        holdings, gaps, records = await saved_roster(db, owner, market, capture)
+        if market == "us" and gaps:
+            # Only the existing exact official directory admission path;
+            # never infer security IDs from a symbol or change a frozen
+            # request after it has been queued.
+            from .exit_read import saved_us_registry
+            from .risk_evidence import snapshot_holdings_with_gaps
+            from app.domains.scorecards.csv_import_identity import directory_for
+            from app.domains.scorecards.universe import us_holding_key
+            from app.domains.scorecards.us_merge_identity import admit_verified_inputs, missing_symbols
+            registry = await saved_us_registry(db, owner, capture, records)
+            requested = [us_holding_key(raw) for raw in capture.holdings if isinstance(raw, dict)]
+            if missing_symbols(registry, requested):
+                directory, _ = await directory_for("us", owner, now)
+                admitted = admit_verified_inputs(registry, requested, directory, "Nasdaq and SEC equity directories")
+                if admitted:
+                    holdings, gaps = snapshot_holdings_with_gaps(capture, market, registry)
+        rows = [{"listing": row.listing, "identity": row.identity, "held": True} for row in holdings]
+        rows += [{"listing": row["listing"], "identity": None, "held": True, "gap": row["reason"]} for row in gaps]
+    elif capture and isinstance(capture.holdings, list):
+        rows = [{"listing": f"Unverified holding row {index}", "identity": None, "held": True}
+                for index in range(1, max(len(capture.holdings), capture.holdings_count) + 1)]
+    return rows
+
+
+async def enqueue_periodic(db, owner, now):
+    """The server clock owns the slot. No price feed, exchange session or rebalance prerequisite."""
     slot = periodic_slot(now)
     if now >= slot + REQUEST_TIME:
         return
@@ -190,14 +218,7 @@ async def enqueue_periodic(db, owner, now):
         if exists:
             continue
         capture = await load_capture(db, owner, market)
-        rows = []
-        if capture and valid_capture(capture, market):
-            holdings, gaps, _ = await saved_roster(db, owner, market, capture)
-            rows = [{"listing": row.listing, "identity": row.identity, "held": True} for row in holdings]
-            rows += [{"listing": row["listing"], "identity": None, "held": True, "gap": row["reason"]} for row in gaps]
-        elif capture and isinstance(capture.holdings, list):
-            rows = [{"listing": f"Unverified holding row {index}", "identity": None, "held": True}
-                    for index in range(1, max(len(capture.holdings), capture.holdings_count) + 1)]
+        rows = await periodic_rows(db, owner, market, capture, now)
         await enqueue(db, owner=owner, market=market, trigger="periodic", key=key,
                       now=now, rows=rows, capture=capture, slot=slot)
 
@@ -220,6 +241,44 @@ async def request_is_current(db, request):
                               .order_by(storage.Stage.id.desc()).limit(1))
     return current == request.revision_id
 
+
+
+async def enqueue_evidence_replay(db, original_id, now):
+    """Explicit owner-scoped correction, never automatically duplicate a request."""
+    owner = settings.native_threat_owner_id
+    if admission(owner) or not await relay_owner(db, owner):
+        raise ValueError("Native relay owner is not admitted.")
+    original = await db.get(Request, original_id, with_for_update=True)
+    if (not original or original.user_id != owner or not original.published_at
+            or original.status not in {"unverified", "partial"} or not original.capture_digest
+            or not await request_is_current(db, original)):
+        raise ValueError("Original publication or exact snapshot/revision unavailable.")
+    # Same immutable request cutoff and roster; fresh lease only. The original
+    # owns its original receipt and must remain unchanged.
+    key = f"{original.request_key}:evidence-v2"
+    if len(key) > 96 or original.request_key.endswith(":evidence-v2"):
+        raise ValueError("Evidence correction is already scoped to a replay.")
+    existing = await db.scalar(select(Request.id).where(Request.user_id == owner,
+                               Request.market == original.market, Request.request_key == key))
+    if existing:
+        return existing
+    rows = original.roster
+    if original.trigger == "periodic":
+        capture = await load_capture(db, owner, original.market, original.capture_id)
+        refreshed = await periodic_rows(db, owner, original.market, capture, now)
+        if (len(refreshed) == len(rows) == original.holdings_expected and
+                sum(bool(row["identity"]) for row in refreshed) > sum(bool(row["identity"]) for row in rows)):
+            rows = [{"row_id": str(index), **row} for index, row in enumerate(refreshed, 1)]
+    correction = Request(id=str(uuid4()), user_id=owner, market=original.market, trigger=original.trigger,
+                         request_key=key, workflow_id=original.workflow_id, sequence=original.sequence,
+                         revision_id=original.revision_id, capture_id=original.capture_id,
+                         captured_at=original.captured_at, capture_digest=original.capture_digest,
+                         holdings_expected=original.holdings_expected, roster=rows,
+                         roster_digest=digest(rows), requested_at=original.requested_at,
+                         expires_at=now + REQUEST_TIME, status="queued", wake_after=now)
+    db.add(correction)
+    await db.flush()
+    return correction.id
 
 async def archived_evidence(db, request):
     """Read exact frozen-membership primary receipts. Never fetch URLs from a submission."""
@@ -268,7 +327,7 @@ def receipt(request, now):
     holdings_expected = request.holdings_expected
     holdings_quality = coverage_counts(held_rows) if holdings_expected and len(held_rows) == holdings_expected else None
     return {"request_id": request.id, "trigger": request.trigger, "market": request.market,
-            "scheduled_for": request.request_key.removeprefix("periodic:") if request.trigger == "periodic" else None,
+            "scheduled_for": request.request_key.removeprefix("periodic:").removesuffix(":evidence-v2") if request.trigger == "periodic" else None,
             "sequence": request.sequence, "revision_id": request.revision_id, "capture_id": request.capture_id,
             "captured_at": archive.utc_stamp(request.captured_at) if request.captured_at else None,
             "requested_at": archive.utc_stamp(request.requested_at),
@@ -278,4 +337,9 @@ def receipt(request, now):
             "scheduler_identity": result.get("scheduler_identity"),
             "score_version": SCORE_VERSION, "status": status, "detail": detail, "attempts": request.attempts,
             "wake_status": request.wake_status, "assessed": result.get("assessed", 0), "expected": len(request.roster),
-            "result_digest": request.result_digest, "external_model_spend_paise": 0}
+            "result_digest": request.result_digest, "external_model_spend_paise": 0,
+            "universe_quality": coverage_counts(result["rows"]) if request.published_at and "rows" in result else None,
+            "evidence_rows": len(result.get("evidence_packet", {})),
+            "evidence_digest": digest(result["evidence_packet"]) if result.get("evidence_packet") else None,
+            "is_evidence_correction": request.request_key.endswith(":evidence-v2")}
+

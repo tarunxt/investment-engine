@@ -521,3 +521,87 @@ async def test_missing_and_reported_failure_have_distinct_receipts(native, monke
     assert missing["status"] == "failed" and missing["published_at"] is None and missing["holdings_quality"] is None
     assert missing["scheduler_identity"] is None
     assert (await client.post(us_route + "/publish", json=publication(us))).status_code == 409
+
+
+
+@pytest.mark.parametrize("market, listing, identity, channels", [
+    ("india", "NSE:ABC", ISIN, ("NSE", "BSE")),
+    ("us", "NASDAQ:ABC", US_IDENTITY, ("SEC EDGAR",)),
+])
+def test_native_evidence_receipt_allows_bounded_no_signal_and_keeps_partial_unknown(market, listing, identity, channels):
+    from app.domains.portfolio_events.native_threat_collection import digest
+
+    row = {"row_id": "1", "listing": listing, "identity": identity, "held": True}
+    indices = [{"listing": listing, "identity": identity, "channel": channel,
+                "window_start": (NOW - timedelta(days=7)).isoformat(), "window_end": NOW.isoformat(),
+                "checked_at": NOW.isoformat(), "response_sha256": "a" * 64,
+                "complete": True, "documents_complete": True, "records": []} for channel in channels]
+    packet = {"indices": indices, "gap": None}
+    packet["digest"] = digest(packet)
+    data = submitted({"rows": [row]}, recommendation="No Exit Signal")
+    data.update(impact=0, coverage_digest=packet["digest"], reviewed_channels=["issuer_ir", "regulators", "independent_news"])
+    report = Assessment.model_validate(data)
+    complete = evaluate_row(row, report, market=market, cutoff=NOW, now=NOW, archived={}, evidence=packet)
+    assert complete["quality"] == "complete" and complete["score"] == 0
+    assert complete["recommendation"] == "No Exit Signal" and "alert" not in complete
+    partial = {**packet, "indices": [{**index, "complete": False} for index in indices]}
+    result = evaluate_row(row, report, market=market, cutoff=NOW, now=NOW, archived={}, evidence=partial)
+    assert result["quality"] == "provisional" and result["score"] is None
+    missing = evaluate_row(row, report, market=market, cutoff=NOW, now=NOW, archived={})
+    assert missing["recommendation"] == "Unverified" and missing["score"] is None
+    stale = {**packet, "indices": [{**index, "checked_at": (NOW - timedelta(days=1)).isoformat()} for index in indices]}
+    assert evaluate_row(row, report, market=market, cutoff=NOW, now=NOW, archived={}, evidence=stale)["score"] is None
+
+
+def test_bpcl_fixture_window_uses_broadcast_not_filename_and_keeps_context():
+    from app.domains.portfolio_events.native_threat_collection import india_index
+
+    cutoff = datetime.fromisoformat("2026-12-26T13:30:58+05:30")
+    row = {"listing": "NSE:BPCL", "identity": "INE029A01011"}
+    first = "https://archives.nseindia.com/corporate/BPCL26_18122026163714_stexinimationtaxscn181226sd.pdf"
+    second = "https://nsearchives.nseindia.in/corporate/BPCL26_23122026100727_SEintimationpressrelease23122026sd.pdf"
+    receipts = india_index(row, [
+        {"symbol": "BPCL", "an_dt": "18-Dec-2026 16:37:59", "attchmntFile": first,
+         "desc": "Show cause notices concerning proposed tax penalty"},
+        {"symbol": "BPCL", "an_dt": "23-Dec-2026 10:10:47", "attchmntFile": second,
+         "desc": "Clarification concerning the same proposed penalty"},
+    ], "NSE", "BPCL", "https://www.nseindia.com/api/corporate-announcements", cutoff, cutoff)
+    assert len(receipts["records"]) == len(receipts["context_records"]) == 1
+    assert receipts["records"][0]["source_url"] == second
+    assert receipts["records"][0]["published_at"] == "2026-12-23T10:10:47+05:30"
+    assert receipts["context_records"][0]["source_url"] == first
+    assert not receipts["records"][0]["critical_eligible"]
+
+
+def test_bhel_date_only_never_invents_dissemination_time():
+    from app.domains.portfolio_events.native_threat_collection import india_index
+
+    row = {"listing": "NSE:BHEL", "identity": "INE257A01026"}
+    index = india_index(row, [{"symbol": "BHEL", "an_dt": "2026-12-22",
+                               "attchmntFile": "https://nsearchives.nseindia.com/corporate/BHEL_22122026171811_TBGfine22122026.pdf",
+                               "desc": "GST demand order"}], "NSE", "BHEL",
+                        "https://www.nseindia.com/api/corporate-announcements", NOW, NOW)
+    assert not index["complete"] and not index["records"]
+
+
+@pytest.mark.anyio
+async def test_evidence_checkpoint_is_fenced_persisted_and_idempotent(native, monkeypatch):
+    from app.domains.portfolio_events import native_threat_collection
+
+    sessions, _, client = native
+    packet = (await client.post("/portfolio-threat-relay/claim", json={"trigger": "periodic"})).json()["requests"][0]
+    result = {"1": {"indices": [], "gap": "Fixture unavailable", "digest": "a" * 64}}
+    collector = AsyncMock(return_value=result)
+    monkeypatch.setattr(native_threat_collection, "collect", collector)
+    route = f"/portfolio-threat-relay/requests/{packet['request_id']}"
+    body = {key: packet[key] for key in ("market", "revision_id", "lease", "roster_digest")}
+    assert (await client.post(route + "/ready", json={**body, "collect_rows": ["2"]})).status_code == 422
+    for _ in range(2):
+        response = await client.post(route + "/ready", json={**body, "collect_rows": ["1"]})
+        assert response.status_code == 200 and response.json()["evidence"] == result
+    collector.assert_awaited_once()
+    await client.post(route + "/publish", json=publication(packet))
+    async with sessions() as db:
+        saved = await db.get(Request, packet["request_id"])
+        assert saved.result["evidence_packet"] == result
+        assert saved.result["rows"][0]["quality"] == "unassessed"

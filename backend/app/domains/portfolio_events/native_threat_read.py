@@ -31,7 +31,7 @@ async def stage3_status(db, owner, market, sequence, *, include_rows=False, requ
             query = select(Request).where(Request.user_id == owner, Request.market == market, Request.workflow_id == parent.id)
             if request_id:
                 query = query.where(Request.id == str(request_id))
-            request = await db.scalar(query.order_by(Request.revision_id.desc()).limit(1))
+            request = await db.scalar(query.order_by(Request.revision_id.desc(), Request.expires_at.desc()).limit(1))
             if request:
                 now = datetime.now(UTC)
                 receipt = relay.receipt(request, now)
@@ -66,7 +66,7 @@ async def add_native_assessment(db, owner, market, snapshot, projection):
             matching = (await db.scalars(select(Request).where(Request.user_id == owner, Request.market == market,
                 Request.capture_id == snapshot.id, Request.captured_at == snapshot.captured_at,
                 Request.requested_at >= now - relay.SLOT - relay.REQUEST_TIME,
-            ).order_by(Request.requested_at.desc(), Request.revision_id.desc()).limit(24))).all()
+            ).order_by(Request.requested_at.desc(), Request.expires_at.desc(), Request.revision_id.desc()).limit(24))).all()
             recent = (await db.scalars(select(Request).where(Request.user_id == owner, Request.market == market,
                 Request.published_at.is_not(None), Request.requested_at >= now - relay.LOOKBACK,
             ).order_by(Request.requested_at.desc()).limit(80))).all()
@@ -110,3 +110,4 @@ async def add_native_assessment(db, owner, market, snapshot, projection):
             row["risk_exit_status"] = "Urgent Exit Review"
     projection["threat"]["assessed"] = assessed
     return projection
+
