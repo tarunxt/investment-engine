@@ -137,12 +137,20 @@ def evaluate_row(expected, submitted, *, market, cutoff, now, archived, evidence
         group = host_group(source.url, market)
         if group and cutoff - LOOKBACK <= source.published_at <= cutoff and source.published_at <= source.checked_at <= now:
             archive = qualified.get(source.url)
-            archive_match = archive is not None and timestamp(archive.get("published_at")) == source.published_at
-            if archive_match and (source.url in archived or archive.get("document_sha256")):
+            timestamp_match = archive is not None and timestamp(archive.get("published_at")) == source.published_at
+            archive_match = bool(timestamp_match and (source.url in archived or archive.get("document_sha256")))
+            if archive_match:
                 verified_source_urls.add(source.url)
-            sources.append({**source.model_dump(mode="json"), "primary": group in PRIMARY[market],
+            saved_source = {**source.model_dump(mode="json"), "primary": group in PRIMARY[market],
                             "archive_match": archive_match,
-                            "fact": archive["reason"] if archive_match else source.fact})
+                            "fact": archive["reason"] if archive_match else source.fact}
+            if archive_match and archive.get("document_sha256"):
+                saved_source.update(document_sha256=archive["document_sha256"],
+                                    excerpt=archive.get("excerpt"),
+                                    document_checked_at=archive.get("document_checked_at"))
+            if timestamp_match and not archive_match:
+                saved_source["rejection"] = "Index timestamp matched but primary document was not verified"
+            sources.append(saved_source)
         else:
             # Retain diagnostics without exposing an unsafe clickable URL.
             sources.append({"url": source.url if group else None, "published_at": source.published_at.isoformat(),
@@ -261,6 +269,11 @@ def evaluate(roster, publication, *, cutoff, now, archived, evidence=None, resea
                                         ("channel", "source_url", "checked_at", "window_start", "window_end",
                                          "complete", "documents_complete", "reason", "response_sha256")}
                                        for index in packet.get("indices", [])]
+            # Context is displayed and retained, but never enters the
+            # qualified source list or the score/critical-event decision.
+            row["coverage_context"] = list(packet.get("context_records", [])) + [
+                context for index in packet.get("indices", []) for context in index.get("context_records", [])]
+            row["coverage_context_checks"] = packet.get("context_checks", [])
             if packet.get("gap"):
                 row["coverage_gap"] = packet["gap"]
         row.setdefault("quality", "unassessed" if row["recommendation"] == "Unverified" else
