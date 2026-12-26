@@ -591,9 +591,9 @@ def test_bpcl_fixture_window_uses_broadcast_not_filename_and_keeps_context():
     first = "https://archives.nseindia.com/corporate/BPCL26_18122026163714_stexinimationtaxscn181226sd.pdf"
     second = "https://nsearchives.nseindia.in/corporate/BPCL26_23122026100727_SEintimationpressrelease23122026sd.pdf"
     receipts = india_index(row, [
-        {"symbol": "BPCL", "an_dt": "18-Dec-2026 16:37:59", "attchmntFile": first,
+        {"symbol": "BPCL", "exchdisstime": "18-Dec-2026 16:37:59", "an_dt": "18-Dec-2026 16:37:14", "attchmntFile": first,
          "desc": "Show cause notices concerning proposed tax penalty"},
-        {"symbol": "BPCL", "an_dt": "23-Dec-2026 10:10:47", "attchmntFile": second,
+        {"symbol": "BPCL", "exchdisstime": "23-Dec-2026 10:10:47", "an_dt": "23-Dec-2026 10:07:27", "attchmntFile": second,
          "desc": "Clarification concerning the same proposed penalty"},
     ], "NSE", "BPCL", "https://www.nseindia.com/api/corporate-announcements", cutoff, cutoff)
     assert len(receipts["records"]) == len(receipts["context_records"]) == 1
@@ -612,6 +612,76 @@ def test_bhel_date_only_never_invents_dissemination_time():
                                "desc": "GST demand order"}], "NSE", "BHEL",
                         "https://www.nseindia.com/api/corporate-announcements", NOW, NOW)
     assert not index["complete"] and not index["records"]
+
+
+@pytest.mark.parametrize(("market", "listing", "identity", "host"), [
+    ("india", "NSE:ABC", ISIN, "www.nseindia.com"),
+    ("us", "NASDAQ:ABC", US_IDENTITY, "www.sec.gov"),
+])
+def test_index_without_document_and_discovery_context_are_not_archived_matches(market, listing, identity, host):
+    row = {"row_id": "1", "listing": listing, "identity": identity, "held": True}
+    url = f"https://{host}/fixture/outlook"
+    at = (NOW - timedelta(hours=1)).isoformat()
+    source = {"url": url, "checked_at": NOW.isoformat(), "fact": "Issuer lowered its outlook.",
+              "published_at": at}
+    data = submitted({"rows": [row]}, recommendation="Monitor", source=source)
+    index_record = {"listing": listing, "identity": identity, "source_url": url,
+                    "published_at": at, "received_at": NOW.isoformat(), "reason": source["fact"]}
+    packet = {"indices": [{"listing": listing, "identity": identity, "records": [index_record]}],
+              "context_records": [{**index_record, "document_sha256": "a" * 64}]}
+    result = evaluate_row(row, Assessment.model_validate(data), market=market,
+                          cutoff=NOW, now=NOW, archived={}, evidence=packet)
+    assert result["score"] is None and result["recommendation"] == "Unverified"
+    assert not result["sources"][0]["archive_match"] and result["sources"][0]["rejection"]
+    assert "alert" not in result
+
+
+def test_nse_receipt_time_without_broadcast_is_context_only():
+    from app.domains.portfolio_events.native_threat_collection import india_index
+
+    cutoff = datetime.fromisoformat("2026-12-26T13:30:58+05:30")
+    row = {"listing": "NSE:BPCL", "identity": "INE029A01011"}
+    receipt = india_index(row, [{"symbol": "BPCL", "an_dt": "23-Dec-2026 10:07:27",
+        "attchmntFile": "https://archives.nseindia.com/corporate/fixture.pdf",
+        "desc": "Proposed penalty clarification"}], "NSE", "BPCL",
+        "https://www.nseindia.com/api/corporate-announcements", cutoff, cutoff)
+    assert not receipt["complete"] and not receipt["records"]
+    context = receipt["context_records"][0]
+    assert context["published_at"] is None
+    assert context["discovery_timestamp"] == "2026-12-23T10:07:27+05:30"
+    assert not context["critical_eligible"]
+
+
+def test_bhel_official_date_only_is_context_and_identity_fenced():
+    from app.domains.portfolio_events.native_threat_collection import issuer_context, ISSUER_ARCHIVES
+
+    cutoff = datetime.fromisoformat("2026-12-26T13:30:58+05:30")
+    row = {"listing": "NSE:BHEL", "identity": "INE257A01026"}
+    url = ISSUER_ARCHIVES[row["identity"]]
+    raw = b"""<ul><li><div><span><a href="/sites/default/files/TBGfine22122026.pdf"><span>GST order</span></a></span></div><div><span>Published on :</span><div>22-12-2026</div></div></li>
+       <li><a href="https://example.com/other.pdf">Other document</a><span>Published on : 22-12-2026</span></li>
+       <li><a href="/sites/default/files/future.pdf">Future document</a><span>Published on : 27-12-2026</span></li></ul>"""
+    records = issuer_context(row, raw, url, cutoff, cutoff)
+    assert len(records) == 1
+    assert records[0]["source_url"] == "https://www.bhel.com/sites/default/files/TBGfine22122026.pdf"
+    assert records[0]["publication_date"] == "2026-12-22"
+    assert records[0]["published_at"] is None and not records[0]["critical_eligible"]
+    assert not issuer_context({**row, "listing": "NSE:OTHER"}, raw, url, cutoff, cutoff)
+
+
+def test_secondary_discovery_never_qualifies_as_primary_dissemination():
+    from app.domains.portfolio_events.native_threat_collection import discovery_context
+
+    cutoff = datetime.fromisoformat("2026-12-26T13:30:58+05:30")
+    row = {"listing": "BSE:BPCL", "identity": "INE029A01011"}
+    raw = b"""<div id="company-announcements-tab">
+      <a href="https://www.bseindia.com/stock-share-price/bpcl/500547/corp-announcements/">BSE</a>
+      <a href="https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=00000000-0000-0000-0000-000000000001.pdf">Clarification<time datetime="2026-12-23T10:08:32+05:30"></time></a></div>"""
+    context = discovery_context(row, raw, "500547", "https://www.screener.in/company/BPCL/", cutoff, cutoff)
+    assert len(context) == 1
+    assert context[0]["published_at"] is None and not context[0]["critical_eligible"]
+    assert context[0]["discovery_timestamp"] == "2026-12-23T10:08:32+05:30"
+    assert not discovery_context(row, raw, "123456", "https://www.screener.in/company/BPCL/", cutoff, cutoff)
 
 
 @pytest.mark.anyio
