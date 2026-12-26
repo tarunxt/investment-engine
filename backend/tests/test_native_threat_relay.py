@@ -403,6 +403,17 @@ async def test_accepting_stage2_creates_claim_at_merge_before_any_scorecard(nati
         assert saved.result_digest == original_digest and saved.published_at is not None
         assert (await stage3_status(db, 7, market, 42))["request_id"] == corrected_id
         assert (await stage3_status(db, 7, market, 42, request_id=request_id))["result_digest"] == original_digest
+        current_capture = await relay.load_capture(db, 7, market)
+        replacement = relay.CAPTURE_MODELS[market](
+            user_id=7, captured_at=NOW, snapshot_date=NOW.date(),
+            holdings=current_capture.holdings, holdings_count=current_capture.holdings_count,
+            **({} if market == "india" else {"raw_text": "replacement offline fixture"}),
+        )
+        db.add(replacement)
+        await db.commit()
+        with pytest.raises(ValueError, match="superseded"):
+            await relay.enqueue_evidence_replay(db, request_id, NOW + timedelta(seconds=2))
+        assert (await db.get(Request, request_id)).result_digest == original_digest
 
 
 @pytest.mark.anyio
@@ -643,3 +654,20 @@ def test_native_research_without_server_match_is_provisional_only(market, listin
     assert result["recommendation"] == "Monitor" and "alert" not in result
     invalid = {**research, "sources": [{**research["sources"][0], "eligible_context": False}]}
     assert evaluate_row(row, report, market=market, cutoff=NOW, now=NOW, archived={}, research=invalid)["recommendation"] == "Unverified"
+
+
+def test_cold_native_replay_cli_registers_canonical_models_without_database_connection():
+    backend = Path(__file__).resolve().parents[1]
+    script = backend.parent / "scripts" / "native-threat-evidence-replay.py"
+    result = subprocess.run(
+        [sys.executable, "-c", """
+import runpy
+import sys
+from sqlalchemy.orm import configure_mappers
+
+runpy.run_path(sys.argv[1])
+configure_mappers()
+""", str(script)],
+        cwd=backend, env=dict(os.environ), capture_output=True, text=True, timeout=45,
+    )
+    assert result.returncode == 0, result.stderr
