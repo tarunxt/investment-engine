@@ -90,5 +90,20 @@ class LogContract(unittest.TestCase):
         self.assertNotIn("isin", receipts[1])
 
 
+    def test_normalization_fault_and_public_corporate_action_source(self):
+        url = ("https://www.nseindia.in/api/corporates-corporateActions?"
+               "index=equities&from_date=11-12-2026&to_date=24-12-2026&token=private-marker")
+        detail = safe_details({"listing_coverage": [{"listing": "NSE:FIXTURE",
+            "normalization_faults": {"corporate_action_basis_unresolved": 122},
+            "action_receipts": [{"session": "2026-12-18", "action_kind": "rights",
+                                 "reason": "corporate_action_basis_unresolved"}],
+            "action_sources": [{"url": url}]}]})
+        row = detail["listing_coverage"][0]
+        self.assertEqual(row["normalization_faults"]["corporate_action_basis_unresolved"], 122)
+        self.assertEqual(row["action_receipts"][0]["action_kind"], "rights")
+        self.assertNotIn("private-marker", str(detail))
+        self.assertIn("from_date=11-12-2026", row["action_sources"][0]["url"])
+
+
 if __name__ == "__main__":
     unittest.main()

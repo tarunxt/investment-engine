@@ -11,7 +11,7 @@ import os
 import re
 import logging
 import traceback
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 VERSION = 2
 def _event_limit():
@@ -52,7 +52,7 @@ _CODES = frozenset("""status previous_status reason error_type error_code phase 
 requested_provider actual_provider requested_model actual_model provider venue cache session market_as_of
 started_at finished_at checked_at capture_at received_at retry_at next_retry_at requested_at uploaded_at
 chart_checked_at csv_as_of session_start session_end snapshot_at snapshot_date market strategy policy_mode
-listing reported_listing isin identity provider_issue basis feed series attempt_id parent_attempt_id retry_of_attempt_id duplicate_of_attempt_id trace_id task_id
+listing reported_listing isin identity provider_issue basis feed series action_kind attempt_id parent_attempt_id retry_of_attempt_id duplicate_of_attempt_id trace_id task_id
 first_trade parent_id threat_request_id trigger result_digest file function transaction_status instrumentation_scope finish_reason prompt_hash schema_hash evidence_hash
 content_sha256 manifest_sha256 formula_version tariff_version operation previous_stage""".split())
 _BOOLEANS = frozenset("""directory_failed iex_volume has_diagnostic provisional retry
@@ -63,9 +63,9 @@ backfilled_sessions missing_fields restored_fields selected scans pending_cards 
 screener_run_ids warnings reason_codes reported_listings fields""".split())
 _NESTED = frozenset("""archive_check session_file_receipts attempts listings unverified_listings
 listing_coverage history_wait batch gaps coverage actions effective_weights source_runs provider_stats
-recovery_batch stack_frames session_file_failures""".split())
+recovery_batch stack_frames session_file_failures normalization_faults action_receipts action_sources""".split())
 # Dynamic keys only for code-keyed numeric summary maps, not arbitrary data.
-_COUNTERS = frozenset({"gaps", "coverage", "actions", "effective_weights", "source_runs", "provider_stats", "attempts", "session_file_failures"})
+_COUNTERS = frozenset({"gaps", "coverage", "actions", "effective_weights", "source_runs", "provider_stats", "attempts", "session_file_failures", "normalization_faults"})
 _CODE = re.compile(r"[A-Za-z0-9_.:/+ &()\-]{1,160}\Z")
 _KEY = re.compile(r"[A-Za-z0-9_.:\- ]{1,80}\Z")
 _SECRET = re.compile(r"(?i)bearer|password|token|secret|cookie|api[-_ ]?key|authorization|credential|private[-_ ]?key")
@@ -93,6 +93,15 @@ def _url(value):
             and parts.path.startswith(("/content/cm/", "/download/BhavCopy/Equity/"))
             and not _SECRET.search(parts.path)):
         return f"https://{parts.hostname}{parts.path}"[:300]
+    if (parts.scheme == "https" and parts.hostname in {"www.nseindia.in", "www.nseindia.com"}
+            and not parts.username and not parts.password and parts.path == "/api/corporates-corporateActions"):
+        query = parse_qs(parts.query, keep_blank_values=True)
+        params = {key: values[0] for key, values in query.items()
+                  if key in {"index", "from_date", "to_date"} and len(values) == 1}
+        if (params.get("index") == "equities"
+                and all(re.fullmatch(r"\d{2}-\d{2}-\d{4}", params.get(key, ""))
+                        for key in ("from_date", "to_date"))):
+            return f"https://{parts.hostname}{parts.path}?{urlencode(params)}"
     return None
 
 

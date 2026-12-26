@@ -154,12 +154,30 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                 continue
             days, raw = zip(*rows, strict=True)
             basis = actions["actions"] if market == "india" else ()
-            prices, _ = technical_v3.normalise(raw, days, basis, decision.isoformat())
+            prices, faults = technical_v3.normalise(raw, days, basis, decision.isoformat())
             session, last = rows[-1]
             if gap_details is not None:
                 gap_details[listing]["normalized_sessions"] = len(prices)
                 gap_details[listing]["normalization_missing_sessions"] = sorted(set(days) - prices.keys())
                 gap_details[listing].update(basis=last.get("basis"), feed=last.get("feed"))
+                reason_map = {"Corporate action price basis unresolved": "corporate_action_basis_unresolved",
+                              "Invalid OHLC": "invalid_ohlc",
+                              "Conflicting daily observations": "conflicting_daily_observations"}
+                if faults:
+                    gap_details[listing]["normalization_faults"] = dict(Counter(
+                        reason_map.get(reason, "invalid_normalization_input") for reason in faults.values()))
+                if market == "india" and faults:
+                    action_receipts = []
+                    for action in basis:
+                        if action.get("multiplier") is not None:
+                            continue
+                        kind = str(action.get("kind", "")).lower()
+                        action_kind = ("rights" if "rights" in kind else "demerger" if "demerger" in kind
+                                       else "merger" if "merger" in kind else "other")
+                        action_receipts.append({"session": action.get("date"), "reason": "corporate_action_basis_unresolved",
+                                                "action_kind": action_kind})
+                    gap_details[listing]["action_receipts"] = action_receipts
+                    gap_details[listing]["action_sources"] = [{"url": url} for url in actions.get("sources", [])]
             if session not in prices or prices[session][4] == 0:
                 if gaps is not None and len(rows) >= required_sessions:
                     gaps[listing] = "basis_or_volume"
