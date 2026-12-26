@@ -363,6 +363,10 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=None, max_s
     policy_settings = PolicyValues.from_policy(policy).model_dump()
     market = "india" if portfolio == "india" else "us"
     final = await storage.lookup(db, owner, portfolio, "final", final_id)
+    if final and isinstance(final.result_json, dict) and final.result_json.get("analysis_only"):
+        from app.domains.scorecards.degraded_stage2_policy import BLOCKER
+
+        raise ValueError(BLOCKER)
     if final is None or final.row.status != "completed" or not isinstance(final.result_json, dict):
         raise ValueError("Saved final unavailable for this portfolio")
     result = final.result_json
@@ -665,6 +669,10 @@ async def guard_saved_final(db, owner, portfolio, final_id, orders):
     final = await storage.lookup(db, owner, portfolio, "final", final_id)
     if not final or not isinstance(final.result_json, dict):
         raise ValueError("Saved final unavailable for this portfolio")
+    if final.result_json.get("analysis_only"):
+        from app.domains.scorecards.degraded_stage2_policy import BLOCKER
+
+        raise ValueError(BLOCKER)
     if not any(row.get("aggregation") == "scorecard-mean-v1" for row in final.result_json.get("rows", ())):
         return None
     revision = await storage.lookup(db, owner, portfolio, "revision", final.result_json["revision_id"])

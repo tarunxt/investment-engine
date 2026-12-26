@@ -1,0 +1,364 @@
+"""Same-workflow, immutable, analysis-only Stage 2 recovery.
+
+No provider calls, model dispatch, broker snapshot refresh or order admission.
+Failed sources remain failed; a partial merge is not a successful workflow.
+"""
+import json
+from datetime import datetime, timezone
+
+from fastapi import HTTPException
+from sqlalchemy import select
+
+from app.domains.auth.models import ActivityLog
+from app.domains.jobs.models import Job
+from app.domains.jobs.output_contracts.normalize import normalize_output
+from app.domains.runs.models import Run, RunJob, AutoRebalanceWorkflowStage
+from app.domains.runs.run_identity import analysis_run_identity
+from . import board, csv_evidence, csv_scorecard, csv_scorecard_runs, market_archive, storage
+from .csv_scorecard_themes import THEMES
+from .final import SCORECARD_MEAN, calculate_final, policy
+from .run_parameter_coverage import assess
+from .screener_library import CSV_SCREENER
+from .screener_queries import NAMES as RULE_NAMES
+from .universe import digest, publish_manifest, publication_snapshot, utc
+from .universe_scope import FULL_UNIVERSE
+from .workflow_holdings import workflow_sync_capture_at
+from .workflow_screeners import BATCH, outputs
+
+from .degraded_stage2_policy import BLOCKER, SUCCESS, TERMINAL, classify
+
+
+async def swing_receipt(db, owner, workflow):
+    runs = list(await db.scalars(select(Run).where(
+        Run.user_id == owner, Run.auto_rebalance_sequence == workflow.sequence,
+        Run.auto_rebalance_portfolio == workflow.portfolio,
+    ).order_by(Run.id)))
+    market = "india" if workflow.portfolio == "india" else "us"
+    matching = [run for run in runs if analysis_run_identity(run).stage == "swing"
+                and analysis_run_identity(run).market == market]
+    if not matching:
+        return None, [], None
+    if len(matching) != 1:
+        raise HTTPException(409, "Multiple same-run Swing executions require exact source review")
+    run = matching[0]
+    jobs = list(await db.scalars(select(Job).join(RunJob, RunJob.job_id == Job.id).where(
+        Job.user_id == owner, RunJob.run_id == run.id,
+    ).order_by(Job.id)))
+    if any(job.status not in TERMINAL for job in jobs):
+        raise HTTPException(409, "Same-run Swing jobs have not all reached a terminal state")
+    admitted, count = [], 0
+    for job in jobs:
+        ident = analysis_run_identity(job)
+        if job.status not in SUCCESS or not job.response or (ident.stage, ident.market) != ("swing", market):
+            continue
+        rows = normalize_output(job.response, "swing").rows
+        if rows:
+            admitted.append(job.id)
+            count += len(rows)
+    state = "completed" if admitted and len(admitted) == len(jobs) else "partial" if admitted else "failed"
+    return run, admitted, {"id": run.id, "status": state, "count": count if admitted else None,
+                           "error": None if admitted else "No usable same-run Swing output",
+                           "job_ids": admitted, "failed_or_unusable_jobs": len(jobs) - len(admitted)}
+
+
+def admit_identities(manifest, expected_holdings):
+    market = manifest["market"]
+    held = [row for row in manifest["stocks"] if row["origin"] in ("holding", "both")]
+    if (len(held) != expected_holdings or manifest.get("holdings_reconciliation") == "valuation_only_partial"
+            or any(row.get("origin") in ("holding", "both") for row in manifest["unresolved"])):
+        raise ValueError("Stage 1 holdings or quantities did not reconcile to the same-run snapshot")
+    def identity(stock):
+        return stock.get("isin") if market == "india" else stock.get("identity")
+    if any(not market_archive.identity_matches(market, stock["listing"], identity(stock))
+           or stock.get("units") is None or stock.get("settled") is None for stock in held):
+        raise ValueError("Same-run held listing identity or settled quantity is unverified")
+    seen = {identity(stock) for stock in held}
+    if len(seen) != len(held):
+        raise ValueError("Duplicate held security identities require quantity reconciliation before partial publication")
+    accepted, excluded = list(held), []
+    for row in sorted(manifest["stocks"], key=lambda r: r["listing"]):
+        if row["origin"] in ("holding", "both"):
+            continue
+        key = identity(row)
+        reason = None
+        if not market_archive.identity_matches(market, row["listing"], key):
+            reason = "Exact listing identity unverified"
+        elif key in seen:
+            reason = "Duplicate verified security identity already represented"
+        if reason:
+            excluded.append({"listing": row["listing"], "symbol": row["symbol"], "exchange": row["exchange"],
+                             "origin": "contender", "reason": reason, "job_ids": row.get("sources", []),
+                             "screener_runs": row.get("screener_runs", [])})
+        else:
+            seen.add(key)
+            accepted.append(row)
+    accepted.sort(key=lambda row: row["listing"])
+    admitted = {row["listing"] for row in accepted}
+    manifest["stocks"] = accepted
+    manifest["unresolved"].extend(excluded)
+    # Preserve the original evidence for exclusions, separated from admitted inputs.
+    evidence = manifest.get("evidence", [])
+    manifest["excluded_swing_evidence"] = [item for item in evidence if item["listing"] not in admitted]
+    manifest["evidence"] = [item for item in evidence if item["listing"] in admitted]
+    return {"holdings": len(held), "contenders": len(accepted) - len(held),
+            "admitted": len(accepted), "exclusions": len(manifest["unresolved"]),
+            "duplicate_held_identities": len(held) - len({identity(stock) for stock in held})}
+
+
+def add_india_rows(manifest, source_rows, refs):
+    stocks = {row["listing"]: row for row in manifest["stocks"]}
+    for reference, rows in source_rows:
+        for row in rows:
+            venue, symbol = row.get("exchange"), row.get("symbol")
+            listing = f"{venue}:{symbol}"
+            if venue not in ("NSE", "BSE") or not isinstance(symbol, str) or not symbol:
+                manifest["unresolved"].append({"origin": "contender", "screener_run": reference,
+                                               "reason": "Invalid exchange-qualified listing"})
+                continue
+            stock = stocks.setdefault(listing, {"listing": listing, "identity": listing, "exchange": venue,
+                "symbol": symbol, "name": row.get("name") or symbol, "origin": "contender",
+                "units": 0, "settled": 0, "average_cost": None, "price": None, "value": 0, "weight": 0,
+                "sector": None, "sources": [], "currency": "INR", "position_status": "absent"})
+            if row.get("isin"):
+                if stock.get("isin") and stock["isin"] != row["isin"]:
+                    manifest["unresolved"].append({"origin": "contender", "listing": listing, "screener_run": reference,
+                                                   "reason": "Conflicting same-listing identity"})
+                    continue
+                stock["isin"] = row["isin"]
+            if stock["origin"] == "holding":
+                stock["origin"] = "both"
+            if reference not in stock.setdefault("screener_runs", []):
+                stock["screener_runs"].append(reference)
+            csv_evidence.attach(stock, reference, row)
+    manifest["stocks"] = list(stocks.values())
+
+
+async def build_sources(db, owner, workflow, batch, states, sync_at):
+    """Only load IDs from the workflow's own batch/attempt records."""
+    from .csv_imports import output as csv_output
+    from .screener_runs import WORKFLOW_ACTIONS, bulk_candidates_ready
+    from .screener_inputs import source_outputs
+    from .us_rule_screeners import RESOURCE
+    from app.domains.bottom_fishing.actionables import screen_review_only
+
+    market = "india" if workflow.portfolio == "india" else "us"
+    logs = list(await db.scalars(select(ActivityLog).where(
+        ActivityLog.user_id == owner, ActivityLog.resource_id == workflow.id,
+        ActivityLog.action.in_(WORKFLOW_ACTIONS),
+    ).order_by(ActivityLog.id)))
+    by_id = {log.id: log for log in logs}
+    sources, refs, exclusions = [], {}, []
+    frozen_roster = ()
+    for source in batch.get("screen_ids", []):
+        state = states.get(source) or {}
+        if state.get("status") not in SUCCESS:
+            continue
+        capture_id = state["id"]
+        reference = f"{source}:{capture_id}"
+        if market == "india" and source in RULE_NAMES:
+            pinned = batch.get("csv_import") if source == CSV_SCREENER else batch.get("csv_scans", {}).get(source)
+            started = market_archive.timestamp((pinned or {}).get("started_at"))
+            if not pinned or pinned["id"] != capture_id or not started or started < sync_at:
+                state.update(status="failed", error="No fresh same-run Screener.in receipt", count=None)
+                continue
+            result = await csv_output(db, owner, market, source if source != CSV_SCREENER else "og", capture_id)
+            sources.append((reference, result["rows"]))
+            refs[reference] = {key: value for key, value in result.items() if key not in {"rows", "unmatched"}}
+            exclusions.extend(csv_evidence.unresolved(reference, result))
+        else:
+            record = by_id.get(capture_id)
+            if not record:
+                state.update(status="failed", error="Missing same-run source record", count=None)
+                continue
+            data = json.loads(record.details)
+            if record.resource_type == RESOURCE:
+                directory = data.get("directory_provenance") or {}
+                captured = (data.get("report") or {}).get("scans", {}).get(source)
+                if (not captured or directory.get("status") not in {"live", "cached-current", "last-known-good"}
+                        or not directory.get("observed_at") or not directory.get("sha256") or data.get("unavailable_venues")):
+                    state.update(status="failed", error="Unverified directory or missing native capture", count=None)
+                    continue
+                frozen_roster = data.get("universe", ())
+                rows = captured["rows"]
+                refs[reference] = {"jobs": [], "csv": captured["csv"], "native_capture": True,
+                                   "source": captured["csv"]["source"], "total": len(rows)}
+            else:
+                report = data.get("report") or {}
+                if report.get("stale") or screen_review_only(report) or (
+                        source == "bottom-bulk" and not bulk_candidates_ready(state["status"], report)):
+                    state.update(status="failed", error="Saved report is stale or review-only", count=None)
+                    continue
+                if market == "us":
+                    rows = [row for row in report.get("rows", []) if isinstance(row.get("identity"), dict)]
+                    if len(rows) != len(report.get("rows", [])):
+                        exclusions.append({"origin": "contender", "screener_run": reference,
+                                           "reason": "US source rows lack verified listing identity",
+                                           "count": len(report.get("rows", [])) - len(rows)})
+                else:
+                    output = await source_outputs(db, owner, source, {capture_id})
+                    if capture_id not in output:
+                        state.update(status="failed", error="Saved source output is unavailable", count=None)
+                        continue
+                    rows = output[capture_id]["rows"]
+                refs[reference] = {"jobs": [], "source": report.get("source"), "total": len(rows)}
+            sources.append((reference, rows))
+    return sources, refs, exclusions, frozen_roster
+
+
+async def exact_sync_receipt(db, workflow):
+    """Read the completed same-run capture, including INDmoney's historical receipt.
+    
+    INDmoney imports can precede the workflow; the exact timestamp is the
+    recorded Stage 1 selection, never a lookup of today's latest snapshot.
+    """
+    sync_at = await workflow_sync_capture_at(db, workflow)
+    stage = await db.scalar(select(AutoRebalanceWorkflowStage).where(
+        AutoRebalanceWorkflowStage.workflow_id == workflow.id,
+        AutoRebalanceWorkflowStage.stage == "sync",
+        AutoRebalanceWorkflowStage.status == "completed",
+    ))
+    if stage is None:
+        return None, None, None
+    summary = stage.summary_json or {}
+    count = summary.get("portfolio_stock_count")
+    if sync_at is None and workflow.portfolio == "indmoney_us":
+        sync_at = market_archive.timestamp(summary.get("portfolio_snapshot_at"))
+        # Legacy US sync receipt must prove how many holdings it selected.
+        if type(count) is not int or count < 0:
+            return None, None, None
+    if sync_at is None or (stage.completed_at and sync_at > utc(stage.completed_at)):
+        return None, None, None
+    return sync_at, count if type(count) is int else None, stage.completed_at
+
+
+async def recover(db, user, workflow):
+    from .router import Publication
+    from .screener_parameters import seed_rows, selected_sources
+
+    if workflow.status == "cancelled":
+        raise HTTPException(409, "Cancelled workflow cannot be recovered automatically")
+    owner, portfolio = user.id, workflow.portfolio
+    existing_revisions = list(await db.scalars(select(storage.Stage).where(
+        storage.Stage.workflow_id == workflow.id, storage.of_kind("revision"),
+    )))
+    if any(not storage.Document(row).manifest.get("analysis_only") for row in existing_revisions):
+        raise HTTPException(409, "A verified Stage 2 revision already exists for this workflow.")
+    market = "india" if portfolio == "india" else "us"
+    sync_at, sync_count, sync_completed = await exact_sync_receipt(db, workflow)
+    if not sync_at:
+        raise HTTPException(409, "Exact completed same-run Stage 1 snapshot unavailable")
+    marker = await db.scalar(select(ActivityLog).where(
+        ActivityLog.user_id == owner, ActivityLog.resource_id == workflow.id, ActivityLog.action == BATCH,
+    ))
+    if not marker:
+        raise HTTPException(409, "Same-run Stage 2 selection was not durably frozen")
+    batch = json.loads(marker.details)
+    states = await outputs(db, owner, workflow.id)
+    run, jobs, swing = await swing_receipt(db, owner, workflow)
+    try:
+        classify(batch["screen_ids"], states, swing)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    source_rows, refs, exclusions, roster = await build_sources(db, owner, workflow, batch, states, sync_at)
+    try:
+        receipt = classify(batch["screen_ids"], states, swing)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    body = Publication(sequence=workflow.sequence, request_key="degraded-analysis", strategy="og",
+                       captured_at=sync_at, swing_job_ids=jobs, workflow_swing_id=run.id if run else None,
+                       workflow_screen_batch=True, include_run_parameters=True, use_screeners=True)
+    snapshot = await publication_snapshot(db, owner, workflow, body, latest=False)
+    if utc(snapshot.captured_at) != sync_at:
+        raise HTTPException(409, "Portfolio capture does not match the completed same-run sync")
+    if sync_count is not None and snapshot.holdings_count != sync_count:
+        raise HTTPException(409, "Holdings count does not match the completed same-run sync receipt")
+    if market == "us" and (getattr(snapshot, "parse_status", "parsed") != "parsed" or
+            getattr(snapshot, "reported_holdings_count", None) not in (None, snapshot.holdings_count)):
+        raise HTTPException(409, "INDmoney import count or parsing evidence cannot be admitted")
+    body = body.model_copy(update={"snapshot_id": snapshot.id})
+    key = "degraded-" + digest([receipt, snapshot.id, refs, jobs])
+    existing = await storage.by_key(db, "revision", key, workflow_id=workflow.id)
+    if existing:
+        final = await storage.by_key(db, "final", key, workflow_id=workflow.id, revision_id=existing.id)
+        if final:
+            return {"revision_id": existing.id, "final_id": final.id, "coverage": existing.manifest["stage2_coverage"]}
+        raise HTTPException(409, "Partial recovery is missing its immutable final receipt")
+    manifest = await publish_manifest(db, owner, workflow, body, frozen_only=True,
+                                     us_screeners=source_rows if market == "us" else (),
+                                     us_identity_roster=roster)
+    if manifest["snapshot_id"] != snapshot.id or market_archive.timestamp(manifest["snapshot_at"]) != sync_at:
+        raise HTTPException(409, "Publication snapshot changed")
+    if market == "india":
+        add_india_rows(manifest, source_rows, refs)
+        # Corroborate Swing-only identities from the existing dated exchange
+        # archive; no network or provider fallback when the directory failed.
+        identity_cutoff = utc(workflow.completed_at) if workflow.completed_at else datetime.now(timezone.utc)
+        missing = [row["listing"] for row in manifest["stocks"] if not row.get("isin")]
+        identities = await market_archive.read_india_identities(db, missing, identity_cutoff, 86400) if missing else {}
+        for row in manifest["stocks"]:
+            if not row.get("isin") and (identity := identities.get(row["listing"])):
+                row.update(isin=identity["isin"], listing_identity_source="Dated archived instrument master",
+                           listing_identity_observed_at=identity["observed_at"])
+    if run and jobs:
+        refs[f"swing:{run.id}"] = {"jobs": jobs}
+    manifest["unresolved"].extend(exclusions)
+    try:
+        counts = admit_identities(manifest, snapshot.holdings_count)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    for source, state in receipt.items():
+        if state["status"] not in SUCCESS:
+            continue
+        if source == "swing":
+            state["admitted_listings"] = sum(bool(row.get("sources")) for row in manifest["stocks"])
+        else:
+            reference = f"{source}:{state['id']}"
+            state["source_rows"] = sum(len(rows) for ref, rows in source_rows if ref == reference)
+            state["admitted_listings"] = sum(reference in row.get("screener_runs", []) for row in manifest["stocks"])
+    # The analysis calculation is a separate replay. No price, fund or
+    # parameter capture from a different run is imported.
+    now = datetime.now(timezone.utc)
+    # Explicitly a new research observation, not the original run completion.
+    # All stock/parameter sources remain fixed by the source receipts above.
+    cutoff = now
+    manifest.update(strategy="og", workflow_screen_batch=True,
+                    workflow_swing_id=run.id if run else None, workflow_screener_runs=receipt,
+                    screener_runs=refs, scorecard_candidate_scope=FULL_UNIVERSE, as_of=cutoff.isoformat(),
+                    analysis_only=True, stage2_coverage={"status": "partial", "analysis_only": True,
+                        "reason": BLOCKER, "selected": len(receipt), "sources": receipt,
+                        "snapshot_at": sync_at.isoformat(), "snapshot_age_at_sync_seconds":
+                            round((utc(sync_completed)-sync_at).total_seconds()) if sync_completed else None,
+                        "snapshot_provenance": "Exact completed Stage 1 receipt; not a new broker import",
+                        "successful": sum(row["status"] in SUCCESS for row in receipt.values()),
+                        "failed": sum(row["status"] == "failed" for row in receipt.values()), **counts})
+    if portfolio == "indmoney_us":
+        manifest["us_og_rule_capture"] = True
+    sources = selected_sources(manifest)
+    rows = seed_rows(manifest, sources)
+    manifest["run_parameters"] = {"sources": sources, "eligible": len(manifest["stocks"]), "rows": rows,
+                                  "input_coverage": assess(manifest, rows)}
+    configured = await board.read_board(db, owner, portfolio)
+    rule_cards = [card for card in configured["enabled"] if card == csv_scorecard.CARD or card in THEMES]
+    preferences = {card: await csv_scorecard_runs.settings(db, owner, portfolio, card) for card in rule_cards}
+    manifest["analysis_scoring"] = {"board_version": configured["version"], "cards": rule_cards,
+                                    "settings_vintage": "analysis replay settings; not original scorecard evidence",
+                                    "no_model_dispatch": True}
+    revision = await storage.append(db, workflow.id, "revision", key, {"digest": digest(manifest), "manifest": manifest})
+    attempts, results = {}, {}
+    for card in rule_cards:
+        result = await csv_scorecard_runs.save_attempt(db, workflow, revision, card, preferences[card])
+        attempts[card], results[card] = result["id"], result
+    weights = {**dict.fromkeys(board.CARDS, 0), **dict.fromkeys(rule_cards, 100 / len(rule_cards) if rule_cards else 0)}
+    if not rule_cards:
+        weights["rebalance"] = 100
+    config = {**policy(weights, {}, custom_cards=rule_cards), "aggregation": SCORECARD_MEAN}
+    final_rows = calculate_final(manifest, results, config)
+    result = {"schema": "independent-scorecards-v1", "portfolio": portfolio, "sequence": workflow.sequence,
+              "revision_id": revision.id, "manifest_hash": revision.digest, "attempts": attempts,
+              "source_runs": dict.fromkeys(attempts), "policy": config, "selected_cards": rule_cards,
+              "analysis_only": True, "stage2_coverage": manifest["stage2_coverage"], "rows": final_rows}
+    final = await storage.append(db, workflow.id, "final", key, {"digest": digest([revision.digest, attempts, config]),
+                                 "result": result}, revision_id=revision.id)
+    final.row.status = "partial"
+    await db.commit()
+    return {"revision_id": revision.id, "final_id": final.id, "coverage": manifest["stage2_coverage"]}

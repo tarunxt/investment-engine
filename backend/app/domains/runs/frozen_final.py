@@ -21,6 +21,8 @@ async def validate_frozen_final(db, payload, *, user_id, portfolio, sequence, al
         final = await lookup(db,user_id,portfolio,"final",payload["final_id"],sequence=sequence)
         if not final:
             raise HTTPException(409,"Independent final source belongs to a different workflow")
+        if final.result_json.get("analysis_only") and not stored_record:
+            raise HTTPException(409, "Partial Stage 2 cannot certify full workflow completion")
         return final
     if not isinstance(payload, dict) or payload.get('schema') not in {'workflow-final-v1', 'workflow-final-v2'}:
         raise HTTPException(422, 'Unsupported frozen final schema')

@@ -96,6 +96,8 @@ def _placeholder(attempt, manifest):
 
 async def admit(db, user, portfolio, revision, body, *, risk_only=False):
     """Persist all rows before publishing work. The relay recovers a lost broker message."""
+    if revision.manifest.get("analysis_only"):
+        raise HTTPException(409, "PARTIAL / ANALYSIS-ONLY: model Threats admission is blocked")
     from .router import owned, workflow
 
     if len(body.targets) != 1 or body.check_pair_order:

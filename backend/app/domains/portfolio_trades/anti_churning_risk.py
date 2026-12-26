@@ -52,11 +52,15 @@ async def quoted_model(db, owner, cap_paise):
 
 async def risk_preflight(db, owner, portfolio, final):
     """Common non-dispatch checks for manual, scheduled and status paths."""
+    if (final.result_json or {}).get("analysis_only"):
+        raise HTTPException(409, "PARTIAL / ANALYSIS-ONLY: paid Threats admission is blocked")
     if not threat_workflow.enabled(portfolio):
         raise HTTPException(503, "The verified Threats queue is disabled")
     revision = await storage.lookup(db, owner, portfolio, "revision", final.data["revision_id"], card="threats")
     if not revision or revision.manifest.get("strategy") != "og":
         raise HTTPException(422, "An OG revision is required")
+    if revision.manifest.get("analysis_only"):
+        raise HTTPException(409, "PARTIAL / ANALYSIS-ONLY: paid Threats admission is blocked")
     now = datetime.now(timezone.utc)
     schedule = await verified_schedule_for("india" if portfolio == "india" else "us", now, db=db)
     stamp = cutoff(revision.manifest.get("as_of"))
@@ -83,6 +87,10 @@ async def settings(db, owner, portfolio, final_id):
     final = await storage.lookup(db, owner, portfolio, "final", final_id)
     if not final:
         raise HTTPException(404, "Saved final unavailable")
+    if (final.result_json or {}).get("analysis_only"):
+        return {"enabled": enabled, "budget_inr": BUDGET, "attempt_id": None,
+                "status": "admission_blocked", "analysis_only": True,
+                "notice": "PARTIAL / ANALYSIS-ONLY: paid Threats admission is blocked"}
     revision_id = final.data["revision_id"]
     row = await db.scalar(select(storage.Stage).where(
         storage.Stage.workflow_id == final.row.workflow_id,
@@ -108,6 +116,8 @@ async def enqueue(db, user, portfolio, final_id):
     final = await storage.latest_final(db, user.id, portfolio)
     if not final or final.id != final_id:
         raise HTTPException(409, "Only the latest saved final can be assessed")
+    if (final.result_json or {}).get("analysis_only"):
+        raise HTTPException(409, "PARTIAL / ANALYSIS-ONLY: paid Threats admission is blocked")
     revision_id = final.data["revision_id"]
     wf = await workflow(db, user.id, portfolio, final.result_json["sequence"])
     existing = await db.scalar(select(storage.Stage).where(
@@ -128,7 +138,9 @@ async def configure(db, user, portfolio, final_id, enabled):
     # Validate ownership before storing preference, but retain explicit opt-in
     # if a particular final is stale; the next eligible publication can run.
     owner = user.id
-    await settings(db, owner, portfolio, final_id)
+    state = await settings(db, owner, portfolio, final_id)
+    if state.get("analysis_only"):
+        raise HTTPException(409, state["notice"])
     db.add(ActivityLog(user_id=owner, action=ACTION, resource_type=portfolio,
                        details="true" if enabled else "false"))
     await db.commit()
