@@ -19,6 +19,7 @@ def timestamp(value):
 
 SCORE_VERSION = "native-threat-event-v1"
 LOOKBACK = timedelta(days=7)
+REVIEW_CHANNELS = {"issuer_ir", "regulators", "independent_news"}
 PRIMARY = {
     "india": {"nseindia.com", "nsearchives.nseindia.in", "archives.nseindia.in", "www.nseindia.in", "nseindia.in", "www.nse.in", "bseindia.com", "sebi.gov.in"},
     "us": {"sec.gov", "nyse.com", "nasdaqtrader.com", "finra.org"},
@@ -187,7 +188,7 @@ def evaluate_row(expected, submitted, *, market, cutoff, now, archived, evidence
                 "research_digest": research["digest"],
                 "analysis": "Native primary-source observation; independent server corroboration unavailable. " + submitted.analysis}
     reviewed = bool(evidence.get("digest")) and submitted.coverage_digest == evidence["digest"]
-    independent_review = set(submitted.reviewed_channels) == {"issuer_ir", "regulators", "independent_news"}
+    independent_review = set(submitted.reviewed_channels) == REVIEW_CHANNELS
     available_indices = [item for item in packet_indices if item.get("response_sha256")
                          and timestamp(item.get("checked_at")) and cutoff <= timestamp(item["checked_at"]) <= now
                          and timestamp(item.get("window_start")) == cutoff - LOOKBACK
@@ -214,10 +215,33 @@ def evaluate_row(expected, submitted, *, market, cutoff, now, archived, evidence
                     "coverage_digest": evidence["digest"], "reviewed_channels": submitted.reviewed_channels,
                     "coverage_note": "Bounded official issuer indices verified; additional channels reviewed by native ChatGPT. Not a guarantee of no risk."}
     if reviewed and available_indices and (submitted.recommendation == "No Exit Signal" or not verified_source_urls or submitted.impact == 0):
+        # A complete filing index is not the same as a complete assessment.
+        # Distinguish the observed missing native-review or assessment inputs
+        # from a failure to retrieve official filings. Do not change eligibility.
+        if index_complete:
+            gaps = []
+            missing_channels = sorted(REVIEW_CHANNELS - set(submitted.reviewed_channels))
+            if missing_channels:
+                gaps.append("Independent review not declared for: " + ", ".join(missing_channels))
+            if submitted.recommendation != "No Exit Signal":
+                gaps.append("Native recommendation does not establish No Exit Signal")
+            else:
+                if submitted.impact != 0:
+                    gaps.append("Explicit zero impact not supported or submitted")
+                if submitted.confidence is None:
+                    gaps.append("Assessment confidence not submitted")
+                if submitted.likelihood is None:
+                    gaps.append("Assessment likelihood not submitted")
+                official_urls = {record["source_url"] for index in available_indices for record in index["records"]}
+                if not official_urls <= verified_source_urls:
+                    gaps.append("Not every official document was cited and matched")
+            note = "Bounded official indices and documents verified; full assessment remains provisional. " + ". ".join(gaps) + ". "
+        else:
+            note = "Partial official index coverage; no reliable zero-risk or critical conclusion. "
         return {**expected, "recommendation": "Monitor", "score": None, "severity": None,
                 "quality": "provisional", "confidence": "low", "sources": sources,
                 "coverage_digest": evidence["digest"],
-                "analysis": "Partial official index coverage; no reliable zero-risk or critical conclusion. " + submitted.analysis}
+                "analysis": note + submitted.analysis}
     if not verified_source_urls or submitted.confidence is None or submitted.likelihood is None or submitted.impact is None:
         return unverified(expected, "No matching primary publication in the saved evidence window. " + submitted.analysis, sources)
     # An individual filing can't attest that all issuer, sector, and market
@@ -275,6 +299,10 @@ def evaluate(roster, publication, *, cutoff, now, archived, evidence=None, resea
             row["qualification_diagnostics"] = {
                 "submitted_recommendation": submission.recommendation,
                 "declared_reviewed_channels": submission.reviewed_channels,
+                "missing_review_channels": sorted(REVIEW_CHANNELS - set(submission.reviewed_channels)),
+                "submitted_likelihood": submission.likelihood,
+                "submitted_impact": submission.impact,
+                "submitted_confidence": submission.confidence,
                 "coverage_digest_matches": bool(packet.get("digest") and submission.coverage_digest == packet["digest"]),
                 "research_digest_matches": bool(research_row.get("digest") and submission.research_digest == research_row["digest"]),
                 "official_documents": len(official_urls),
