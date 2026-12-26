@@ -1180,7 +1180,9 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
         expected_args = {"recover": True, "directory_unavailable": False, "owner": OWNER.id}
         if not recovered_before_freeze:
             expected_args.update(allow_network=False, setup=None)
-        assert {key: value for key, value in india_assessment.await_args.kwargs.items() if key != "recovery"} == expected_args
+        assert india_assessment.await_args.kwargs["resolved_receipts"] == []
+        assert {key: value for key, value in india_assessment.await_args.kwargs.items()
+                if key not in {"recovery", "resolved_receipts"}} == expected_args
         assert india_assessment.await_args.kwargs["recovery"].batches == 0
         india_assessment.return_value = ({}, {"candidates": 3, "qualified": 0, "unverified": 0, "excluded": 1})
         rechecked = await client.post(recheck_path)
