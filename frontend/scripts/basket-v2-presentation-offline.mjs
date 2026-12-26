@@ -18,8 +18,15 @@ try {
  import {renderBasketAllocation} from '../components/BasketAllocationTable';
  import {BasketV2Navigation,basketV2CompactColumns} from '../components/BasketV2Presentation';
  import {BasketColumnTable} from '../components/BasketColumnPicker';
+ import {ExitRiskBanner} from '../app/console/_components/broker/ExitScans';
  const currency=new URL(location.href).searchParams.get('currency')==='USD'?'USD':'INR';
  const divisor=currency==='USD'?100:1;
+ const market=currency==='USD'?'us':'india';
+ const holdingsExpected=market==='us'?25:31;
+ const receipt={status:'partial',sequence:null,revision_id:null,
+   published_at:'2026-10-28T12:08:09Z',claimed_at:'2026-10-28T12:00:00Z',
+   scheduler_identity:'ChatGPT Scheduled Tasks / Cred-X Threat Analysis',
+   holdings_expected:holdingsExpected,holdings_quality:{complete:0,provisional:13,unassessed:holdingsExpected-13}};
  function App(){
    const [view,setView]=useState<'v1'|'v2'>('v1'),[tab,setTab]=useState<'orders'|'blocked'|'portfolio'|'allocation'|'audit'>('orders'),[compact,setCompact]=useState(true);
    const [selected,setSelected]=useState(false),[units,setUnits]=useState(2),[calls,setCalls]=useState(0),[pending,setPending]=useState(false);
@@ -27,6 +34,7 @@ try {
    return <main className={view==='v2'?'basket-v2':''} data-basket-v2-tab={tab}>
     <button onClick={()=>setView(view==='v1'?'v2':'v1')}>Switch view</button><button onClick={()=>setPending(x=>!x)}>Toggle pending</button>
     {view==='v2'&&<BasketV2Navigation tab={tab} onTab={setTab} compact={compact} onCompact={setCompact}/>}
+    <ExitRiskBanner market={market} state={{scope:'fixture',error:false,data:{rows:[],events:[],threat:{status:'Partial',receipt}}}}/>
     {renderBasketAllocation(current,recommended,after,100000/divisor,currency,pending,view)}
     <div className="basket-preview-scroll" data-basket-v2-section="orders blocked">
      <BasketColumnTable hidden={["Risk Exit Status"]} attached={[{before:"Units",labels:["Risk Exit Status"],independent:true}]} presentationColumns={view==='v2'&&compact?basketV2CompactColumns:undefined} onOpen={()=>setCompact(false)}>
@@ -91,11 +99,18 @@ try {
    await page.getByRole('table',{name:'Portfolio allocation'}).waitFor();
    for(const theme of ['light','dark']){await page.emulateMedia({colorScheme:theme});await assertStickyHeaders(page,theme);}
    await page.emulateMedia({colorScheme:'light'});await page.evaluate(()=>document.documentElement.classList.remove('dark'));
+   async function assertNativeReceipt() {
+     assert.equal(await page.getByText('LLM Used: ChatGPT Scheduled Tasks / Cred-X Threat Analysis · Duration: 00:08:09',{exact:true}).isVisible(),true);
+     const coverage=currency==='USD'?'/ 25':'/ 31';
+     assert.equal(await page.getByText(new RegExp('Native holdings coverage: 0 complete · 13 provisional · .* '+coverage+'$')).isVisible(),true);
+   }
    for(const selected of [false,true]) {
+     await assertNativeReceipt();
      if(selected){await page.getByLabel('Select fixture',{exact:true}).check();await page.getByLabel('Units',{exact:true}).fill('3');}
      assert.equal(await page.locator('th[data-basket-column="Risk Exit Status"]').isVisible(),true);
      const native=await page.getByRole('table',{name:'Portfolio allocation'}).locator('tbody tr').evaluateAll(rows=>rows.map(row=>[...row.cells].filter((_,i)=>i%2).map(c=>c.textContent)));
      await page.getByRole('button',{name:'Switch view'}).click({timeout:5000});
+     await assertNativeReceipt();
      for(const [i,card] of ['current','recommended','selected'].entries())for(const [j,field] of ['investments','cash'].entries())
        assert.equal(await page.locator(`[data-card="${card}"] [data-basket-balance="${field}"]`).textContent(),native[j][i]);
      assert.deepEqual(await page.locator('[data-card="target"] dd').allTextContents(),['Unavailable','Unavailable']);
