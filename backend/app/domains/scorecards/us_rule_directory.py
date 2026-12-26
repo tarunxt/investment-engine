@@ -372,7 +372,10 @@ async def acquire(client, cache, cutoff, earliest, *, limit, receipt, refresh=Fa
                         # Live SEC currently groups NYSE American issuers under
                         # NYSE. Reconcile only an exact, independent listing.
                         try:
-                            official_bytes = await download(client, OTHERLISTED, 2_500_000, timeout=8)
+                            # The generic US client asks for JSON; the official symbol
+                            # directory is plain text and rejects that Accept type (406).
+                            official_bytes = await download(client, OTHERLISTED, 2_500_000, timeout=8,
+                                                            headers={"Accept": "text/plain, */*;q=0.1"})
                             symbols, evidence = parse_official_american(official_bytes, observed_at, earliest)
                         except (httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError, OSError) as exc:
                             receipt["official_venue_error"] = "Nasdaq Trader venue verification: " + error_label(exc)
