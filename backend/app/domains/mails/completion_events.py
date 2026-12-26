@@ -27,6 +27,7 @@ def add_completion_event(session, *, user_id, payload, resource_id=None):
     )
     session.add(row)
     session.info.setdefault(SESSION_KEY, []).append(row)
+    return row
 
 
 @event.listens_for(Session, "after_commit")
@@ -89,3 +90,4 @@ def record_bullpen_completions(session, *, user_id, previous, current):
     for key, payload in bullpen_completion_payloads(current).items():
         if key not in before:
             add_completion_event(session, user_id=user_id, payload=payload)
+

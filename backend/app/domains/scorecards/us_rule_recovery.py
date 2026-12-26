@@ -13,7 +13,8 @@ from sqlalchemy import JSON, cast, select, type_coerce
 
 from app.domains.auth.models import ActivityLog
 from app.domains.bottom_fishing import closing_edition, store
-from app.domains.runs.workflow_events import record
+from app.domains.runs.workflow_events import record, record_listing_batches
+from app.domains.runs.log_safety import exception_frames
 from . import us_rule_screeners as rules
 from .og_chart_advice import TIGHT_BASE, TIGHT_BASE_CHANNEL_POLICY
 from .og_setup_gate import FIELDS as SETUP_FIELDS, POLICY as SETUP_POLICY
@@ -381,7 +382,7 @@ async def execute_job(sessions, record_id, owner, data):
     close = market_close(cutoff)
     report, pending = data.get("report", {}), data.get("pending_listings") or []
     previous_pending = len(pending) if data.get("pending_listings") is not None else None
-    stats, error, directory_failed = {}, None, False
+    stats, error, directory_failed, error_type, stack_frames = {}, None, False, None, []
     try:
         async with asyncio.timeout(190):
             if not close:
@@ -392,12 +393,16 @@ async def execute_job(sessions, record_id, owner, data):
             report, pending, stats = await process(owner, data, cutoff, datetime.now(timezone.utc))
     except DirectoryUnavailable as exc:
         directory_failed = True
+        error_type = type(exc).__name__
         error = str(exc)
         log.warning("US rule directory acquisition %s attempt %s: %s", record_id, attempt, error)
     except (ValueError, TimeoutError) as exc:
+        error_type = type(exc).__name__
         error = str(exc) or "The US price-history request timed out."
         log.warning("US rule price recovery %s attempt %s: %s", record_id, attempt, error)
     except Exception as exc:
+        error_type = type(exc).__name__
+        stack_frames = exception_frames(exc)
         error = f"US price-history verification failed ({type(exc).__name__})."
         log.exception("US rule price recovery %s failed", record_id)
 
@@ -446,10 +451,31 @@ async def execute_job(sessions, record_id, owner, data):
             return
         row.action, row.details = (PENDING if retry else FINISHED), json.dumps(data, allow_nan=False)
         if data.get("workflow_id") == row.resource_id and row.resource_id:
+            # Persist each attempt, even when successfully recovered later;
+            # don't copy provider bodies, raw universe rows or free-form errors.
+            for scan, result in scans.items():
+                coverage = result.get("listing_coverage", [])
+                record(db, row.resource_id, "chart.us_recovery_checked", scan,
+                       record_id=row.id, attempt=attempt, market_as_of=close,
+                       status=result["status"], retry_at=due, error_type=error_type,
+                       listings=result["total"], universe=result.get("universe_size"),
+                       unverified=result.get("unassessed_listings"), coverage_count=len(coverage),
+                       directory_failed=directory_failed, provider_stats=stats, stack_frames=stack_frames)
+                record_listing_batches(db, row.resource_id, "chart.listing_coverage", scan,
+                    record_id=row.id, attempt=attempt, market_as_of=close, status=result["status"],
+                    listings=[{k: item[k] for k in (
+                       "listing", "missing_fields", "missing_sessions", "iex_volume",
+                       "source", "restored_fields", "backfilled_sessions", "history_wait")
+                       if k in item} for item in coverage])
+            if not scans:
+                record(db, row.resource_id, "chart.us_recovery_checked", "screeners",
+                       record_id=row.id, attempt=attempt, status="failed" if error else "partial",
+                       market_as_of=close, retry_at=due, error_type=error_type,
+                       directory_failed=directory_failed, universe=count, stack_frames=stack_frames)
             if retry:
                 record(db, row.resource_id, "screeners.price_retry", "screeners", record_id=row.id,
                        directory_failed=directory_failed,
-                       market_as_of=close, attempt=attempt, missing=len(pending), retry_at=due, error=error,
+                       market_as_of=close, attempt=attempt, missing=len(pending), retry_at=due, error_type=error_type,
                        resolved=diagnostics["resolved"], archive_read_seconds=stats.get("archive_read_seconds"),
                        archive_write_seconds=stats.get("archive_write_seconds"))
             else:

@@ -13,6 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.core.config import settings
 from app.core.recovery import native_threat_recovery_allowed, recovery_mode
 from app.domains.auth.models import User
+from app.domains.runs.workflow_events import record
 from app.domains.mails.scorecard_wakeup import recipient
 from app.domains.scorecards import market_archive as archive, storage
 from app.domains.scorecards.universe import digest
@@ -134,7 +135,23 @@ async def enqueue(db, *, owner, market, trigger, key, now, rows, capture, workfl
         roster=rows, roster_digest=digest(rows), status="unverified" if problem else "queued", detail=problem,
         wake_after=now if not problem else None, result=result,
     ).on_conflict_do_nothing(index_elements=["user_id", "market", "request_key"]).returning(Request.id)
-    return await db.scalar(statement)
+    request_id = await db.scalar(statement)
+    # Only the exact linked stage request belongs to this run. Periodic and
+    # evidence replay keep their separate native request ledger and identities.
+    if request_id and workflow is not None and trigger == "stage2":
+        record(db, workflow.id, "threat.requested", "threat", threat_request_id=str(request_id),
+               revision_id=revision.id if revision else None, capture_id=capture.id if capture else None,
+               status="unverified" if problem else "queued", listings=len(rows),
+               holdings=holdings_expected, requested_at=now.isoformat(), trigger=trigger)
+    return request_id
+
+
+def record_stage_event(db, request, event_type, **details):
+    if request.trigger != "stage2" or request.workflow_id is None:
+        return
+    record(db, request.workflow_id, event_type, "threat", threat_request_id=str(request.id),
+           revision_id=request.revision_id, capture_id=request.capture_id, attempt=request.attempts,
+           trigger=request.trigger, **details)
 
 
 async def enqueue_stage(db, workflow, revision):
@@ -357,4 +374,5 @@ def receipt(request, now):
             "research_rows": len(result.get("research_packet", {})),
             "evidence_digest": digest(result["evidence_packet"]) if result.get("evidence_packet") else None,
             "is_evidence_correction": request.request_key.endswith(":evidence-v2")}
+
 

@@ -46,7 +46,7 @@ def _contiguous_same_feed(history, schedule, coherent_adjusted=False):
 
 async def archived_windows(db, market, identities, decision_cutoff, known_at, *, calendar_events=None, schedules=None,
                            gaps=None, private=None, cached_owner=None, cached_report=None, allow_short=False, allowed_feeds=None,
-                           required_sessions=CHANNEL_HISTORY_SESSIONS, decision_window=False):
+                           required_sessions=CHANNEL_HISTORY_SESSIONS, decision_window=False, gap_details=None):
     decision = market_archive.timestamp(decision_cutoff)
     observed = market_archive.timestamp(known_at)
     if not decision or not observed or observed < decision:
@@ -67,6 +67,10 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                     if schedules is None else schedules.get(venue, {}))
         if gaps is not None and len(schedule) < required_sessions:
             gaps.update(dict.fromkeys(exact, "calendar"))
+            if gap_details is not None:
+                for listing, identity in exact.items():
+                    gap_details[listing] = {"identity": identity, "required_sessions": required_sessions,
+                                            "calendar_sessions": len(schedule)}
             continue
         if not schedule:
             continue
@@ -122,6 +126,17 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                 if listing in action_windows:
                     action_windows[listing] = split.adjust_ledger(action_windows[listing])
         for listing, rows in windows.items():
+            if gap_details is not None:
+                raw_rows = archive.get(listing, {})
+                gap_details[listing] = {
+                    "required_sessions": required_sessions, "calendar_sessions": len(schedule),
+                    "contiguous_sessions": len(rows),
+                    "missing_sessions": sorted(schedule.keys() - raw_rows.keys()),
+                    "missing_volume_sessions": sorted(day for day, row in raw_rows.items()
+                                                      if row.get("volume") is None or row.get("volume") == 0),
+                    "session_start": next(iter(schedule)), "session_end": next(reversed(schedule)),
+                    "identity": exact[listing],
+                }
             if allowed_feeds is not None and (not rows or rows[-1][1].get("feed") not in allowed_feeds):
                 continue
             if gaps is not None:
@@ -139,9 +154,40 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                 continue
             days, raw = zip(*rows, strict=True)
             basis = actions["actions"] if market == "india" else ()
-            prices, _ = technical_v3.normalise(raw, days, basis, decision.isoformat())
+            prices, faults = technical_v3.normalise(raw, days, basis, decision.isoformat())
             session, last = rows[-1]
+            if gap_details is not None:
+                gap_details[listing]["normalized_sessions"] = len(prices)
+                gap_details[listing]["normalization_missing_sessions"] = sorted(set(days) - prices.keys())
+                gap_details[listing].update(basis=last.get("basis"), feed=last.get("feed"))
+                reason_map = {"Corporate action price basis unresolved": "corporate_action_basis_unresolved",
+                              "Invalid OHLC": "invalid_ohlc",
+                              "Conflicting daily observations": "conflicting_daily_observations"}
+                if faults:
+                    gap_details[listing]["normalization_faults"] = dict(Counter(
+                        reason_map.get(reason, "invalid_normalization_input") for reason in faults.values()))
+                if market == "india" and faults:
+                    action_receipts = []
+                    for action in basis:
+                        if action.get("multiplier") is not None:
+                            continue
+                        kind = str(action.get("kind", "")).lower()
+                        action_kind = ("rights" if "rights" in kind else "demerger" if "demerger" in kind
+                                       else "merger" if "merger" in kind else "other")
+                        action_receipts.append({"session": action.get("date"), "reason": "corporate_action_basis_unresolved",
+                                                "action_kind": action_kind})
+                    gap_details[listing]["action_receipts"] = action_receipts
+                    gap_details[listing]["action_sources"] = [{"url": url} for url in actions.get("sources", [])]
+                if split := splits.get(listing):
+                    gap_details[listing].setdefault("action_receipts", []).append({
+                        "session": split.effective, "reason": "verified_isin_transition", "action_kind": "split",
+                        "previous_isin": split.previous_isin, "isin": split.new_isin, "multiplier": split.multiplier,
+                    })
+                    gap_details[listing]["action_sources"] = [{"url": url} for url in dict.fromkeys([
+                        *actions.get("sources", []), *split.sources])]
             if session not in prices or prices[session][4] == 0:
+                if gaps is not None and len(rows) >= required_sessions:
+                    gaps[listing] = "basis_or_volume"
                 continue
             adjusted = []
             for day in reversed(days):
@@ -179,7 +225,8 @@ def india_tight_base_error(coverage):
 
 
 async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=False, allow_network=True,
-                                      directory_unavailable=False, owner=None, setup=None, recovery=None, priority=None):
+                                      directory_unavailable=False, owner=None, setup=None, recovery=None, priority=None,
+                                      resolved_receipts=None):
     from app.domains.bottom_fishing.archive_readiness import archive_scope
     from .research import INDIA
 
@@ -192,7 +239,7 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
             identities[listing] = isin
         else:
             excluded += 1
-    gaps, archive_check, private_report, private_failures = {}, {}, {}, {}
+    gaps, archive_check, private_report, private_failures, gap_details = {}, {}, {}, {}, {}
     if identities.keys() - state.decisions.keys():
         known_at = datetime.now(timezone.utc) if recover else captured_at
         schedules, manifest, _, _ = await archive_scope(db, captured_at.astimezone(INDIA).date(),
@@ -201,7 +248,7 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
         async def read(candidates, observed, private=None, use_cached=False):
             cache_args = {"cached_owner": owner, "cached_report": private_report} if use_cached else {}
             windows = await archived_windows(db, "india", candidates, captured_at, observed, schedules=schedules,
-                                             gaps=gaps, allow_short=recover and setup in (None, TIGHT_BASE), private=private,
+                                             gaps=gaps, gap_details=gap_details if recover else None, allow_short=recover and setup in (None, TIGHT_BASE), private=private,
                                              **cache_args)
             state.record_windows(windows, setup)
             return {key: isin for key, isin in candidates.items() if key not in state.decisions}
@@ -220,6 +267,9 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
                 archive_check = await repair_india_tight_base_archive(db, batch, schedules, master, known_at)
                 for key in archive_check.pop("history_ineligible", ()):
                     state.decisions[key] = {"too_new": True}
+                for receipt in archive_check.get("listing_date_receipts", ()):
+                    gap_details.setdefault(receipt["listing"], {}).update(
+                        listing_date=receipt["listing_date"], listing_sources=receipt["listing_sources"])
                 observed = datetime.now(timezone.utc)
                 if archive_check.get("actions") == "NSE ledger received":
                     # The official response covers the market. Share it with the other pending listings now.
@@ -254,10 +304,28 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
         reasons = {listing: gaps.get(listing, "basis_or_volume") for listing in unresolved}
         coverage["gaps"] = dict(Counter(reasons.values()))
         coverage["unverified_listings"] = [
-            {"listing": listing, "reason": reasons[listing],
+            {"listing": listing, "reason": reasons[listing], **gap_details.get(listing, {}),
              **({"provider_issue": private_failures[listing]} if listing in private_failures else {})}
-            for listing in sorted(unresolved)[:100]
+            for listing in sorted(unresolved)
         ]
+    if recover and resolved_receipts is not None:
+        # Retain actual newly evaluated, resolved listing outcomes separately
+        # from incomplete history. No historical/replayed reasons are invented.
+        for listing in sorted(gap_details.keys() - unresolved):
+            decision = state.decisions.get(listing)
+            if decision is None:
+                continue
+            detail = gap_details[listing]
+            status = ("chart_qualified" if "chart" in decision else
+                      "history_ineligible" if decision.get("too_new") else
+                      "short_window_rejected" if decision.get("short_rejection") else "rule_rejected")
+            resolved_receipts.append({
+                "listing": listing, "status": status, "reason_codes": decision.get("reasons", []),
+                **{key: detail[key] for key in ("identity", "required_sessions", "contiguous_sessions",
+                                               "normalized_sessions", "session_start", "session_end",
+                                               "action_receipts", "action_sources", "listing_date",
+                                               "listing_sources") if key in detail},
+            })
     if private_report or (unresolved and archive_check):
         coverage["archive_check"] = {**archive_check, **private_report}
     return eligible, coverage

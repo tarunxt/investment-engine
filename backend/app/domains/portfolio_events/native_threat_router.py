@@ -170,11 +170,14 @@ async def claim(body: Claim, response: Response, access: WorkerAccess = Depends(
             continue
         if not await relay.request_is_current(db, request):
             request.status, request.detail = "superseded", "The saved roster or accepted Stage 2 revision changed."
+            relay.record_stage_event(db, request, "threat.superseded", status="superseded")
             packets.append(relay.receipt(request, now))
             continue
         request.attempts += 1
         request.status, request.claimed_at = "running", now
         request.lease, request.lease_until = str(uuid4()), min(now + relay.LEASE_TIME, utc_stamp(request.expires_at))
+        relay.record_stage_event(db, request, "threat.claimed", status="running", started_at=now.isoformat(),
+                                 listings=len(request.roster), retry=request.attempts > 1)
         evidence = await relay.archived_evidence(db, request)
         rows = [{**row, "saved_primary_evidence": list(evidence.get((row["listing"], row["identity"]), {}).values())[:10]}
                 for row in request.roster]
@@ -235,6 +238,8 @@ async def ready(request_id: UUID, body: Ready, response: Response,
                 raise HTTPException(409, "Research checkpoint already exists for this row.")
             saved[row.row_id] = value
         request.result = {**(request.result or {}), "research_packet": saved}
+        relay.record_stage_event(db, request, "threat.research_checkpoint", status="running",
+                                 rows=len(seen), total_rows=len(saved), evidence_hash=digest([saved[key]["digest"] for key in sorted(seen)]))
         await db.commit()
         return {"request_id": str(request_id), "research_digests": {key: saved[key]["digest"] for key in seen}}
     if body.collect_rows is not None:
@@ -251,9 +256,13 @@ async def ready(request_id: UUID, body: Ready, response: Response,
             await require_publication_scope(db, request, body, datetime.now(UTC))
             saved.update(collected)
             request.result = {**(request.result or {}), "evidence_packet": saved}
+            relay.record_stage_event(db, request, "threat.evidence_checkpoint", status="running",
+                                     rows=len(pending), total_rows=len(saved))
         await db.commit()
         return {"request_id": str(request_id), "evidence": {key: saved[key] for key in body.collect_rows if key in saved}}
-    request.status = "publishing"
+    if request.status != "publishing":
+        request.status = "publishing"
+        relay.record_stage_event(db, request, "threat.publication_ready", status="publishing")
     await db.commit()
     return relay.receipt(request, now)
 
@@ -282,6 +291,9 @@ async def publish(request_id: UUID, body: Publication, response: Response,
     request.status, request.result, request.result_digest = status, result, result_digest
     request.detail = relay.FAILURES.get(body.failure)
     request.published_at = now
+    relay.record_stage_event(db, request, "threat.published", status=status, finished_at=now.isoformat(),
+                             assessed=result.get("assessed", 0), listings=len(request.roster),
+                             result_digest=result_digest, reason=body.failure)
     await db.commit()
     return relay.receipt(request, now)
 
@@ -291,4 +303,5 @@ async def read_receipt(request_id: UUID, response: Response, access: WorkerAcces
                        db=Depends(get_async_db)):
     response.headers["Cache-Control"] = "private, no-store"
     return relay.receipt(await owned_request(db, access, request_id), datetime.now(UTC))
+
 

@@ -13,7 +13,7 @@ from urllib.parse import quote
 from redis.exceptions import LockNotOwnedError, RedisError
 
 from app.domains.scorecards.research import INDIA, download
-from app.domains.scorecards import market_archive
+from app.domains.scorecards import chart_receipts, market_archive
 from app.domains.scorecards.bottom_metrics import cache_event
 from app.domains.scorecards.technical_sources import archive_url, extract_archive, session_calendar, nse_actions, action_ledger, HOLIDAYS
 from app.domains.zerodha.upstox_history import BASE as UPSTOX_HISTORY_URL, daily_history
@@ -35,25 +35,42 @@ async def archive_download(client, primary, alternate):
         return await download(client, alternate)
 
 
-async def venue_archive_download(client, venue, day, *, preferred_url=None):
+async def venue_archive_download(client, venue, day, *, preferred_url=None, attempts=None):
     archive = archive_url(venue, day)
     if venue == "NSE":
-        return await archive_download(client, archive.replace("nsearchives.", "archives."), archive), archive
-
-    direct = market_archive.bse_bar_csv_url(day)
-    first, second = (archive, direct) if preferred_url == archive else (direct, archive)
+        first, second = archive.replace("nsearchives.", "archives."), archive
+        if attempts is None:
+            # Keep the existing Bullpen archive transport contract; chart
+            # recovery passes a receipt list and records each actual endpoint.
+            return await archive_download(client, first, second), archive
+    else:
+        direct = market_archive.bse_bar_csv_url(day)
+        first, second = (archive, direct) if preferred_url == archive else (direct, archive)
     headers = {"User-Agent": "Cred-X/1.0", "Accept": "text/csv, application/octet-stream"}
 
     async def fetch(url):
-        payload = await download(client, url, headers=headers)
-        if url == direct:
-            header = payload.partition(b"\n")[0].removeprefix(b"\xef\xbb\xbf").rstrip(b"\r").split(b",")
-            if not {b"TradDt", b"ISIN", b"OpnPric", b"HghPric", b"LwPric", b"ClsPric", b"TtlTradgVol"}.issubset(header):
-                raise ValueError("Unexpected BSE CSV response")
-        elif not payload.startswith(b"PK\x03\x04"):
-            raise ValueError("Unexpected BSE ZIP response")
+        receipt, started = chart_receipts.start_attempt(url)
+        if attempts is not None:
+            attempts.append(receipt)
+        try:
+            options = {"headers": headers} if venue == "BSE" else {}
+            if attempts is not None:
+                options["receipt"] = receipt
+            payload = await download(client, url, **options)
+            if venue == "BSE" and url == direct:
+                header = payload.partition(b"\n")[0].removeprefix(b"\xef\xbb\xbf").rstrip(b"\r").split(b",")
+                if not {b"TradDt", b"ISIN", b"OpnPric", b"HghPric", b"LwPric", b"ClsPric", b"TtlTradgVol"}.issubset(header):
+                    raise ValueError("Unexpected BSE CSV response")
+            elif not payload.startswith(b"PK\x03\x04"):
+                raise ValueError("Unexpected exchange ZIP response")
+        except (httpx.HTTPError, ValueError, asyncio.CancelledError) as exc:
+            chart_receipts.end_attempt(receipt, started, error=exc)
+            raise
+        chart_receipts.end_attempt(receipt, started)
         return payload, url
 
+    # Preserve the official alternate on transport/format failure, and report
+    # the URL that actually returned the bytes instead of the canonical name.
     try:
         return await fetch(first)
     except (httpx.HTTPError, ValueError):

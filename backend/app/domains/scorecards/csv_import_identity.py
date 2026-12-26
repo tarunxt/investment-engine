@@ -1,11 +1,15 @@
 """Resolve CSV identifiers with the existing equity directories and listing rules."""
 
 import asyncio
+import csv
+import io
 import logging
 import re
 from collections import defaultdict
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
+from hashlib import sha256
+from time import perf_counter
 
 import httpx
 from redis.exceptions import RedisError
@@ -46,6 +50,99 @@ def india_rows(master):
     return rows
 
 
+# A verified NSE listing omitted by the broker/master at the frozen source
+# capture. This is a public-identity-only fallback; never a broker instrument.
+# Expanding the roster requires independent source evidence and review.
+OFFICIAL_NSE_RECOVERY = {"MOTHERSON": "INE775A01035"}
+
+
+def parse_official_nse_recovery(raw, wanted, as_of):
+    """Exact, unambiguous EQ record, existing master not overridden."""
+    table = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
+    names = {key.strip().replace("_", " "): key for key in table.fieldnames or ()}
+    fields = ("SYMBOL", "NAME OF COMPANY", "SERIES", "ISIN NUMBER", "DATE OF LISTING")
+    if any(key not in names for key in fields):
+        raise ValueError("Invalid official NSE listing file")
+    candidates = defaultdict(list)
+    for row in table:
+        symbol, name, series, isin, date = ((row.get(names[key]) or "").strip() for key in fields)
+        if symbol not in wanted:
+            continue
+        # Conflicting/duplicate records must never admit an identity.
+        candidates[symbol].append((name, series, isin, date))
+    result = []
+    for symbol, values in candidates.items():
+        if len(values) != 1:
+            continue
+        name, series, isin, date = values[0]
+        try:
+            listed = datetime.strptime(date, "%d-%b-%Y").date()
+        except ValueError:
+            continue
+        if not name or series != "EQ" or isin != wanted[symbol] or listed > as_of.date():
+            continue
+        result.append({"exchange": "NSE", "symbol": symbol, "name": name, "isin": isin,
+                       "directory": "Official NSE equity listing file", "exchange_token": None})
+    return result
+
+
+async def official_nse_recovery(listings, requested, as_of, *, excluded=None):
+    """Use the already-approved NSE list/cache, only for missing explicit codes."""
+    from .india_tight_base_archive import NSE_LISTS
+    from .research import download
+
+    existing = {row["symbol"] for row in listings if row["exchange"] == "NSE"}
+    wanted = {code: isin for code, isin in OFFICIAL_NSE_RECOVERY.items()
+              if code in requested and code not in existing and f"NSE:{code}" not in (excluded or {})}
+    if not wanted:
+        return [], None
+    now = datetime.now(timezone.utc)
+    # An older frozen capture needs a separately reviewed corrected revision.
+    if not timedelta(0) <= now - as_of <= timedelta(days=4):
+        return [], {"provider": "NSE", "status": "unverified", "reason": "historical_identity_review_required"}
+    url, cache_key = NSE_LISTS[0]
+    receipt = {"provider": "NSE", "url": url, "started_at": now.isoformat(), "status": "unverified",
+               "reported_listings": [f"NSE:{key}" for key in wanted]}
+    start = perf_counter()
+    recovered = []
+    try:
+        async with asyncio.timeout(5), redis_client() as cache:
+            raw = await cache.get(cache_key)
+            receipt["cache"] = "hit" if raw else "miss"
+            if not raw:
+                if not await cache.set(cache_key + ":identity-fetch", "1", nx=True, ex=60):
+                    receipt["reason"] = "shared_archive_lease"
+                    return [], receipt
+                async with httpx.AsyncClient(timeout=3, headers={"User-Agent": "Mozilla/5.0",
+                                                                 "Accept": "text/csv, */*;q=0.1"}) as client:
+                    raw = await download(client, url, limit=1_000_000, receipt=receipt)
+                recovered = parse_official_nse_recovery(raw, wanted, as_of)
+                await cache.set(cache_key, raw, ex=43200)
+            else:
+                if isinstance(raw, str):
+                    raw = raw.encode()
+                recovered = parse_official_nse_recovery(raw, wanted, as_of)
+            receipt["content_sha256"] = sha256(raw).hexdigest()
+            receipt["status"] = "completed" if recovered else "unverified"
+            receipt["reason"] = "official_exact_identity" if recovered else "official_identity_not_verified"
+            receipt["matched"] = len(recovered)
+            receipt["fallback_used"] = bool(recovered)
+            receipt["listing_coverage"] = [{"listing": f'NSE:{row["symbol"]}', "isin": row["isin"],
+                                             "series": "EQ", "status": "completed",
+                                             "reason": "official_exact_identity"} for row in recovered]
+    except (httpx.HTTPError, RedisError, OSError, TimeoutError, ValueError, RuntimeError) as exc:
+        receipt.update(status="failed", error_type=type(exc).__name__, reason="official_identity_retrieval_failed")
+        code = getattr(getattr(exc, "response", None), "status_code", None)
+        if type(code) is int:
+            receipt["http_status"] = code
+        recovered = []
+        logger.warning("Official NSE identity fallback failed", exc_info=True)
+    finally:
+        receipt["finished_at"] = datetime.now(timezone.utc).isoformat()
+        receipt["duration_ms"] = round((perf_counter() - start) * 1000)
+    return recovered, receipt
+
+
 def us_rows(directory, issuers, today):
     rows = []
     for group in directory.values():
@@ -63,11 +160,19 @@ def us_rows(directory, issuers, today):
     return rows
 
 
-async def directory_for(market, owner, now):
+async def directory_for(market, owner, now, *, identity_diagnostics=None):
     if market == "india":
         try:
             async with asyncio.timeout(18), httpx.AsyncClient(timeout=8) as client:
-                return india_rows(await technical_instruments(client)), []
+                master = await technical_instruments(client)
+                if identity_diagnostics is not None:
+                    identity_diagnostics.update({
+                        listing: {"series": info.get("series"), "isin": info.get("isin")}
+                        for listing, info in master.items()
+                        if listing.startswith("NSE:") and info.get("series") in {"IV", "RR"}
+                        and re.fullmatch(r"IN[A-Z0-9]{10}", info.get("isin") or "")
+                    })
+                return india_rows(master), []
         except (httpx.HTTPError, OSError, ValueError, TimeoutError, RuntimeError):
             logger.warning("CSV India instrument directory unavailable", exc_info=True)
             return [], ["The India listing directory is unavailable. Reapply the mapping to retry verification."]

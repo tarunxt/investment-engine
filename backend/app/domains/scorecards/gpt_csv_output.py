@@ -16,7 +16,7 @@ from app.domains.auth.models import ActivityLog
 from app.domains.bottom_fishing import store
 from app.domains.scorecards import csv_scorecard_schema
 from app.domains.scorecards.csv_import_format import columns_for, infer_source, read_csv, timestamp
-from app.domains.scorecards.csv_import_identity import ListingIndex, directory_for
+from app.domains.scorecards.csv_import_identity import ListingIndex, directory_for, official_nse_recovery
 from app.domains.scorecards.csv_imports import CsvFile, Portfolio, add, decode_upload, kind, market_for, records
 from app.infrastructure.database.session import get_async_db
 from . import portfolio_csv_holdings as holdings
@@ -261,6 +261,7 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
     as_of = digest = None
     tight_base_charts = setup_charts = None
     chart_recovery = None
+    resolved_receipts = []
     if scope == HOLDINGS_SCOPE or filename.startswith(csv_scorecard_schema.EDITION_PREFIX) or tuple(headers) == csv_scorecard_schema.headers_for(market):
         if tuple(headers) != csv_scorecard_schema.headers_for(market) or any(len(cells) != len(headers) for _, cells in rows):
             raise HTTPException(422, "Use the 33 input columns and four metadata columns for this market.")
@@ -275,10 +276,23 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
     labels = {column["field"]: column["index"] for column in columns if column["kind"] == "identity"}
     name_column = next((labels[key] for key in ("name", "symbol", "nse", "bse", "isin") if key in labels), None)
     listings, directory_warnings, warnings = [], [], []
+    identity_diagnostics = {}
     if name_column is not None and rows:
         await db.rollback()
-        listings, directory_warnings = await directory_for(market, owner, datetime.now(timezone.utc))
+        listings, directory_warnings = await directory_for(market, owner, datetime.now(timezone.utc),
+            **({"identity_diagnostics": identity_diagnostics} if request_id is not None else {}))
     resolutions = await asyncio.to_thread(resolve_rows, columns, rows, listings, market)
+    recovery_receipt = None
+    if request_id and market == "india" and as_of is not None and "nse" in labels and not directory_warnings:
+        nse_column = labels["nse"]
+        requested = {cells[nse_column].strip().upper() for (_, cells), (security, _, issue) in zip(rows, resolutions, strict=True)
+                     if security is None and issue and "identifier could not be verified" in issue
+                     and nse_column < len(cells)}
+        recovered, recovery_receipt = await official_nse_recovery(
+            listings, requested, as_of, excluded=identity_diagnostics)
+        if recovered:
+            listings = [*listings, *recovered]
+            resolutions = await asyncio.to_thread(resolve_rows, columns, rows, listings, market)
     charts = [f"{listing['exchange']}:{listing['symbol']}" if (listing := reported or security) else None
               for security, reported, _ in resolutions]
     if directory_warnings and None in charts:
@@ -318,7 +332,8 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
                 chart_recovery = ChartRecovery()
                 qualified, coverage = await india_tight_base_assessment(
                     db, resolutions, as_of, recover=True, allow_network=False,
-                    directory_unavailable=bool(directory_warnings), owner=owner, setup=setup, recovery=chart_recovery)
+                    directory_unavailable=bool(directory_warnings), owner=owner, setup=setup, recovery=chart_recovery,
+                    resolved_receipts=resolved_receipts)
                 if setup:
                     qualified, coverage = select_setup(scan, qualified, coverage, headers, rows, resolutions, request)
                     summary.update(setup_policy=SETUP_POLICY, setup_coverage=coverage, required_query=REQUIREMENTS[scan],
@@ -359,6 +374,32 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
         **({"tight_base_charts": tight_base_charts} if tight_base_charts is not None else {}),
         **({"setup_charts": setup_charts} if setup_charts is not None else {}),
     }, record.id)
+    if request_id is not None:
+        from sqlalchemy import select
+        from app.domains.runs.models import AutoRebalanceWorkflow, AutoRebalanceWorkflowStage
+        from app.domains.runs.workflow_events import record as log_event, record_listing_batches
+        from .chart_receipts import identity_receipts
+
+        workflow_id = await db.scalar(select(AutoRebalanceWorkflow.id).join(
+            AutoRebalanceWorkflowStage, AutoRebalanceWorkflowStage.workflow_id == AutoRebalanceWorkflow.id
+        ).where(AutoRebalanceWorkflowStage.id == request_id,
+                AutoRebalanceWorkflow.user_id == owner, AutoRebalanceWorkflow.portfolio == "india"))
+        if workflow_id is not None:
+            log_event(db, workflow_id, "screener.capture_saved", scan,
+                request_id=request_id, capture_id=record.id, capture_at=summary.get("data_as_of"),
+                content_sha256=summary.get("content_sha256"), rows=len(rows),
+                resolved=sum(security is not None for security, _, _ in resolutions),
+                unresolved=sum(security is None for security, _, _ in resolutions),
+                status="partial" if any(security is None for security, _, _ in resolutions) else "completed",
+                duration_seconds=summary.get("duration_seconds"))
+            record_listing_batches(db, workflow_id, "screener.identity_receipt", scan,
+                capture_id=record.id, request_id=request_id,
+                listings=list(identity_receipts(rows, resolutions, labels, identity_diagnostics)))
+            record_listing_batches(db, workflow_id, "chart.listing_outcome", scan,
+                request_id=request_id, capture_id=record.id, listings=resolved_receipts)
+            if recovery_receipt is not None:
+                log_event(db, workflow_id, "screener.identity_fallback", scan, request_id=request_id,
+                          capture_id=record.id, **recovery_receipt)
     if pending_charts:
         outcome = tight_base_refresh.result(qualified, coverage, summary["chart_checked_at"])
         tight_base_refresh.save_progress(db, owner, scope, record.id, chart_recovery, outcome, qualified)
