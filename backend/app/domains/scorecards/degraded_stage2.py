@@ -12,7 +12,7 @@ from sqlalchemy import select
 from app.domains.auth.models import ActivityLog
 from app.domains.jobs.models import Job
 from app.domains.jobs.output_contracts.normalize import normalize_output
-from app.domains.runs.models import Run, RunJob
+from app.domains.runs.models import Run, RunJob, AutoRebalanceWorkflowStage
 from app.domains.runs.run_identity import analysis_run_identity
 from . import board, csv_evidence, csv_scorecard, csv_scorecard_runs, market_archive, storage
 from .csv_scorecard_themes import THEMES
@@ -203,6 +203,32 @@ async def build_sources(db, owner, workflow, batch, states, sync_at):
     return sources, refs, exclusions, frozen_roster
 
 
+async def exact_sync_receipt(db, workflow):
+    """Read the completed same-run capture, including INDmoney's historical receipt.
+    
+    INDmoney imports can precede the workflow; the exact timestamp is the
+    recorded Stage 1 selection, never a lookup of today's latest snapshot.
+    """
+    sync_at = await workflow_sync_capture_at(db, workflow)
+    stage = await db.scalar(select(AutoRebalanceWorkflowStage).where(
+        AutoRebalanceWorkflowStage.workflow_id == workflow.id,
+        AutoRebalanceWorkflowStage.stage == "sync",
+        AutoRebalanceWorkflowStage.status == "completed",
+    ))
+    if stage is None:
+        return None, None, None
+    summary = stage.summary_json or {}
+    count = summary.get("portfolio_stock_count")
+    if sync_at is None and workflow.portfolio == "indmoney_us":
+        sync_at = market_archive.timestamp(summary.get("portfolio_snapshot_at"))
+        # Legacy US sync receipt must prove how many holdings it selected.
+        if type(count) is not int or count < 0:
+            return None, None, None
+    if sync_at is None or (stage.completed_at and sync_at > utc(stage.completed_at)):
+        return None, None, None
+    return sync_at, count if type(count) is int else None, stage.completed_at
+
+
 async def recover(db, user, workflow):
     from .router import Publication
     from .screener_parameters import seed_rows, selected_sources
@@ -216,7 +242,7 @@ async def recover(db, user, workflow):
     if any(not storage.Document(row).manifest.get("analysis_only") for row in existing_revisions):
         raise HTTPException(409, "A verified Stage 2 revision already exists for this workflow.")
     market = "india" if portfolio == "india" else "us"
-    sync_at = await workflow_sync_capture_at(db, workflow)
+    sync_at, sync_count, sync_completed = await exact_sync_receipt(db, workflow)
     if not sync_at:
         raise HTTPException(409, "Exact completed same-run Stage 1 snapshot unavailable")
     marker = await db.scalar(select(ActivityLog).where(
@@ -242,6 +268,11 @@ async def recover(db, user, workflow):
     snapshot = await publication_snapshot(db, owner, workflow, body, latest=False)
     if utc(snapshot.captured_at) != sync_at:
         raise HTTPException(409, "Portfolio capture does not match the completed same-run sync")
+    if sync_count is not None and snapshot.holdings_count != sync_count:
+        raise HTTPException(409, "Holdings count does not match the completed same-run sync receipt")
+    if market == "us" and (getattr(snapshot, "parse_status", "parsed") != "parsed" or
+            getattr(snapshot, "reported_holdings_count", None) not in (None, snapshot.holdings_count)):
+        raise HTTPException(409, "INDmoney import count or parsing evidence cannot be admitted")
     body = body.model_copy(update={"snapshot_id": snapshot.id})
     key = "degraded-" + digest([receipt, snapshot.id, refs, jobs])
     existing = await storage.by_key(db, "revision", key, workflow_id=workflow.id)
@@ -293,6 +324,9 @@ async def recover(db, user, workflow):
                     screener_runs=refs, scorecard_candidate_scope=FULL_UNIVERSE, as_of=cutoff.isoformat(),
                     analysis_only=True, stage2_coverage={"status": "partial", "analysis_only": True,
                         "reason": BLOCKER, "selected": len(receipt), "sources": receipt,
+                        "snapshot_at": sync_at.isoformat(), "snapshot_age_at_sync_seconds":
+                            round((utc(sync_completed)-sync_at).total_seconds()) if sync_completed else None,
+                        "snapshot_provenance": "Exact completed Stage 1 receipt; not a new broker import",
                         "successful": sum(row["status"] in SUCCESS for row in receipt.values()),
                         "failed": sum(row["status"] == "failed" for row in receipt.values()), **counts})
     if portfolio == "indmoney_us":

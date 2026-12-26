@@ -165,7 +165,8 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         db.add_all([parent, snapshot])
         await db.flush()
         db.add(AutoRebalanceWorkflowStage(workflow_id=parent.id, stage="sync", status="completed",
-               summary_json={"final_inputs": {"snapshot_at": sync_at.isoformat(), "snapshot_id": snapshot.id}}))
+               summary_json=({"final_inputs": {"snapshot_at": sync_at.isoformat(), "snapshot_id": snapshot.id}} if india else
+                             {"portfolio_snapshot_at": sync_at.isoformat(), "portfolio_stock_count": 1}), completed_at=sync_at + timedelta(seconds=1)))
         if india:
             capture_id = 41
             monkeypatch.setattr(csv_imports, "output", AsyncMock(return_value={"rows": [candidate],
@@ -193,6 +194,7 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         assert revision.manifest["snapshot_id"] == snapshot.id and revision.manifest["sequence"] == 99
         assert revision.manifest["analysis_only"] and final.row.status == "partial"
         assert revision.manifest["stage2_coverage"]["failed"] == 1
+        assert revision.manifest["stage2_coverage"]["snapshot_age_at_sync_seconds"] == 1
         assert revision.manifest["stage2_coverage"]["admitted"] == 2
         assert len(final.result_json["rows"]) == 2
         assert final.result_json["analysis_only"]
