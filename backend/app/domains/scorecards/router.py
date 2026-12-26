@@ -2018,6 +2018,10 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
     selected_cards = sorted(visible_cards.union(body.selected_cards or (), body.attempts, body.pending_cards))
     cfg = pin_rebalance_policy(cfg, outputs)
     pending = sorted(pending)
+    if cfg.get("aggregation") == SCORECARD_MEAN and pending:
+        # Keep progressive numeric rankings visible but never make provisional
+        # sizing order-eligible while selected scorecards are still pending.
+        cfg["sizing_pending_cards"] = pending
     rows=calculate_final(rev.manifest,outputs,cfg)
     if body.compare_with is not None:
         return {"comparison":compare_formula(rows,outputs,body.compare_with)}

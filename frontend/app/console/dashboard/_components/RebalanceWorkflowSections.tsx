@@ -7268,10 +7268,10 @@ ${zerodhaExecutionMode === "direct_market"
         const waiting = f.pending_cards?.map(card => scorecardBoard ? cardLabel(scorecardBoard, card) : card).join(", ");
         Object.assign(nextByPortfolio[portfolio].actionables, {
           workflowSequence: sequence, finalSummary: f, finalSources, rebalanceInputs: f.rebalance_inputs,
-          recommendedStocks: f.eligible,
+          recommendedStocks: saved.stage2_coverage ? 0 : f.eligible,
           frozenFinal: {schema: "independent-scorecards-v1", final_id: f.id, workflow_sequence: sequence},
           ...(saved.stage2_coverage ? {runStatus:"PARTIAL / ANALYSIS-ONLY", partialNotice:saved.stage2_coverage.reason,
-            recommendedStocks:0, stage2Partial:saved.stage2_coverage} : waiting ? {runStatus: "Results updating", partialNotice: `Results available. Waiting for ${waiting}.`} : {}),
+            stage2Partial:saved.stage2_coverage} : waiting ? {runStatus: "Results updating", partialNotice: `Results available. Waiting for ${waiting}.`} : {}),
         });
       }
       for(const card of ["pairwise","rebalance","threats"] as const){
@@ -8911,7 +8911,8 @@ ${zerodhaExecutionMode === "direct_market"
                 showScreens(outputs);
               }
               const failed = Object.entries(outputs).filter(([, screen]) => !["completed", "partial"].includes(screen.status));
-              if (failed.length) throw new Error(failed.map(([key, row]) => key + ": " + (row.error || row.status)).join("\n"));
+              const blocking = market === "india" ? failed : failed.filter(([key]) => key !== "bottom" && key !== "bottom-bulk");
+              if (blocking.length) throw new Error(blocking.map(([key, row]) => key + ": " + (row.error || row.status)).join("\n"));
             };
             const runSwing = async () => {
               const launch = () => apiService.createRun({
@@ -8945,7 +8946,8 @@ ${zerodhaExecutionMode === "direct_market"
                   updateStage(portfolio, "swing", {sourceRevision:partial.revision_id, sourceMergeRevision:partial.revision_id,
                     sourceListingCount:partial.coverage.admitted, stage2Partial:partial.coverage});
                   updateStage(portfolio, "actionables", {workflowSequence:runMetadata.auto_rebalance_sequence,
-                    partialNotice:partial.coverage.reason, recommendedStocks:0, stage2Partial:partial.coverage});
+                    partialNotice:partial.coverage.reason, recommendedStocks:0, stage2Partial:partial.coverage,
+                    frozenFinal:{schema:"independent-scorecards-v1", final_id:partial.final_id, workflow_sequence:runMetadata.auto_rebalance_sequence}});
                   explanation = partial.coverage.reason + "\nOriginal source failures: " + normalizeError(screens.reason);
                 } catch (error) {
                   explanation += "\nAnalysis-only merge unavailable: " + normalizeError(error);

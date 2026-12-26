@@ -241,7 +241,7 @@ const helpers = load(`${declarations.get('buildRunPayload').getText(ast)}\n${dec
 async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalance', 'technical', 'pairwise', 'actionables'], selected = {}, revision=0, onPublish, failCard, runOverrides = {}, threatOverrides = {}, snapshot = portfolioSnapshot, swingResult,
   sourceHasher = modules['@/lib/outputSourceJobs'].buildOutputSourceJobs, cancelRequestedRef = { current: false },
   rebalanceStatus = "completed", bottom = false, skipBottom = false, screenStatus, waitForCard, onStage4,
-  waitForParameters = false, ruleCard, resumePlan } = {}) {
+  waitForParameters = false, ruleCard, resumePlan, ruleScreenStatus, partialRecovery } = {}) {
   const created = [];
   const bottomStarts = [];
   const alerts = [];
@@ -253,6 +253,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   const runReads = [];
   const consensusInputs = [];
   const screenerRequests = [];
+  const degradedRequests = [];
   const ruleCheckpointEvents = [];
   const stageAuditWrites = [];
   const parameterReads = [];
@@ -276,6 +277,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
     post: async (path, body) => {
       screenerRequests.push({path, body});
       if (resumePlan) return Object.fromEntries(body.screen_ids.map(id => [id, {status:screenStatus || "partial", error:screenStatus === "failed" ? "DBAPIError" : undefined}]));
+      if (ruleScreenStatus) return {"trend-pullback": {status:ruleScreenStatus,error:ruleScreenStatus === "failed" ? "directory timeout" : undefined}};
       return {bottom: {status: screenStatus}};
     },
     indmoneyVerifiedListings: async () => ({listings:[]}),
@@ -317,6 +319,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
       await waitForCard?.(created[id-1]?.stage);
       return {id,status:"completed",scored:1,rows:[{listing:"NASDAQ:TEST",score:70,coverage:"Complete"}]};
     },
+    degradedMerge:async seq=>{degradedRequests.push(seq); if (!partialRecovery) throw Error('All screeners failed or exact holdings unavailable'); return {revision_id:99,final_id:100,coverage:{reason:'PARTIAL / ANALYSIS-ONLY',admitted:10}};},
     savedPolicy:async()=>null,
     finalize:async (id,seq,outputs,_policy,_includeRecoveries,pending)=>{
       results.push(outputs);
@@ -334,7 +337,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
     indiaBoard:null,boardIssue:"",reloadBoard:noop,setCustomStatuses:noop,
     usBoard:{version:bottom ? 8 : 0,enabled:[...cards,...(bottom ? ["bottom"] : []),...(ruleCard ? [ruleCard] : [])],custom:[],catalog:[],
       weights:bottom ? {rebalance:45,technical:20,threats:20,pairwise:5,bottom:10} : {rebalance:50,technical:22.22,threats:22.22,pairwise:5.56}}, usBoardIssue:"", reloadUsBoard:noop,
-    usScreenLibrary:{assigned:{og:screenStatus ? ["swing","bottom"] : ["swing"]}},
+    usScreenLibrary:{assigned:{og:ruleScreenStatus ? ["swing","trend-pullback"] : screenStatus ? ["swing","bottom"] : ["swing"]}},
     screenerApi:market=>"/screeners/"+market,
     boardApi:(_,broker)=>({read:async()=>bindings.usBoard,start:async(revision,card,sequence,version)=>{
       bottomStarts.push({broker,revision,card,sequence,version});return {id:81,run_id:null};
@@ -398,7 +401,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   };
   const { execute } = load(`export const execute = ${callbackSource};`, bindings);
   await execute('indmoneyUs', undefined, undefined, undefined, resumePlan);
-  return { stageAuditWrites, ruleCheckpointEvents, publications, results,stage4Updates,created, bottomStarts, completed, errors, preflightErrors, alerts, reservations, threatReads, runReads, consensusInputs, targets, screenerRequests, parameterReads, parameterRequests, parameterPlans, parameterProgress };
+  return { stageAuditWrites, ruleCheckpointEvents, publications, results,stage4Updates,created, bottomStarts, completed, errors, preflightErrors, alerts, reservations, threatReads, runReads, consensusInputs, targets, screenerRequests, degradedRequests, parameterReads, parameterRequests, parameterPlans, parameterProgress };
 }
 
 test("US rule-only resume reuses reserved capture and never starts paid or downstream stages", async () => {
@@ -751,4 +754,22 @@ test('full and summary bundles honestly describe historical selection and unknow
     assert.doesNotMatch(result, /runs found after previous market close/);
   }
   assert.equal(JSON.stringify(selected), before);
+});
+
+
+test("failed enabled OG rule requests a separate partial analysis and stops normal scorecard dispatch", async () => {
+  const result = await executeWorkflow({ruleScreenStatus:"failed",partialRecovery:true});
+  assert.deepEqual(result.degradedRequests,[100]);
+  assert.equal(result.publications.length,0);
+  assert.equal(result.results.length,0);
+  assert.deepEqual(result.created.map(item=>item.stage),["swing"]);
+  assert.match(result.errors[0].error,/PARTIAL \/ ANALYSIS-ONLY/);
+  assert.match(result.errors[0].error,/directory timeout/);
+});
+test("all-failed or unverified holdings block analysis-only publication and downstream dispatch", async () => {
+  const result = await executeWorkflow({ruleScreenStatus:"failed"});
+  assert.deepEqual(result.degradedRequests,[100]);
+  assert.equal(result.publications.length,0);
+  assert.equal(result.results.length,0);
+  assert.match(result.errors[0].error,/All screeners failed or exact holdings unavailable/);
 });

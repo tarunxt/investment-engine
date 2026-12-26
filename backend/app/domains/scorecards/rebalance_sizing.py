@@ -156,7 +156,7 @@ def cash_slices(candidates, budget):
     return slices
 
 
-def apply_sizing(manifest, rows, tables):
+def apply_sizing(manifest, rows, tables, *, og=False, pending=False):
     market = manifest.get("market")
     if market not in MARKETS:
         for row in rows:
@@ -179,6 +179,10 @@ def apply_sizing(manifest, rows, tables):
         key, action, reason = row["listing"], row["action"], row["sizing_reason"]
         rebalance = tables.get("rebalance", {}).get(key, {})
         technical = tables.get("technical", {}).get(key, {})
+        if og and "og_sizing_price" in row:
+            # Server-frozen exact decision-session archive receipt, not a CSV
+            # current price, model output, or a later reconstructed observation.
+            rebalance = {**rebalance, "price_evidence": row["og_sizing_price"]}
         price, provenance = verified_price(row, rebalance, technical, market, currency, cutoff)
         row["sizing_plan"] = {"version": VERSION, "currency": currency, "price": amount_json(price),
                               "price_as_of": None, "price_source": None, **provenance,
@@ -195,6 +199,9 @@ def apply_sizing(manifest, rows, tables):
             continue
         _set_result(row, reason, Decimal(0) if reason == "Hold" else None)
         if reason != ORDER_CHECKS:
+            continue
+        if pending:
+            _set_result(row, "Awaiting remaining scorecard outputs")
             continue
         if not price:
             _set_result(row, "Verified decision-session price unavailable")
