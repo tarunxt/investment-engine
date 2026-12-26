@@ -225,7 +225,8 @@ def india_tight_base_error(coverage):
 
 
 async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=False, allow_network=True,
-                                      directory_unavailable=False, owner=None, setup=None, recovery=None, priority=None):
+                                      directory_unavailable=False, owner=None, setup=None, recovery=None, priority=None,
+                                      resolved_receipts=None):
     from app.domains.bottom_fishing.archive_readiness import archive_scope
     from .research import INDIA
 
@@ -304,16 +305,15 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
              **({"provider_issue": private_failures[listing]} if listing in private_failures else {})}
             for listing in sorted(unresolved)
         ]
-    if recover:
+    if recover and resolved_receipts is not None:
         # Retain actual newly evaluated, resolved listing outcomes separately
         # from incomplete history. No historical/replayed reasons are invented.
-        resolved_receipts = []
         for listing in sorted(gap_details.keys() - unresolved):
             decision = state.decisions.get(listing)
             if decision is None:
                 continue
             detail = gap_details[listing]
-            status = ("qualified" if "chart" in decision else
+            status = ("chart_qualified" if "chart" in decision else
                       "history_ineligible" if decision.get("too_new") else
                       "short_window_rejected" if decision.get("short_rejection") else "rule_rejected")
             resolved_receipts.append({
@@ -322,8 +322,6 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
                                                "normalized_sessions", "session_start", "session_end",
                                                "action_receipts", "action_sources") if key in detail},
             })
-        if resolved_receipts:
-            coverage["checked_resolved_listings"] = resolved_receipts
     if private_report or (unresolved and archive_check):
         coverage["archive_check"] = {**archive_check, **private_report}
     return eligible, coverage

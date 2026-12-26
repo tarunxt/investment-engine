@@ -90,7 +90,8 @@ def _url(value):
         return None
     if (parts.scheme == "https" and parts.hostname in _PUBLIC_HOSTS
             and not parts.username and not parts.password
-            and parts.path.startswith(("/content/cm/", "/download/BhavCopy/Equity/"))
+            and (parts.path.startswith(("/content/cm/", "/download/BhavCopy/Equity/"))
+                 or parts.path == "/content/equities/EQUITY_L.csv")
             and not _SECRET.search(parts.path)):
         return f"https://{parts.hostname}{parts.path}"[:300]
     if (parts.scheme == "https" and parts.netloc == "nsearchives.nseindia.com"

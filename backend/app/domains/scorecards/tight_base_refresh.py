@@ -212,9 +212,10 @@ async def recheck(db, owner, upload, source, *, requested=False):
                                                     allow_empty=source.get("verified_empty", False))
         chart_args.update(setup=scan, priority=await asyncio.to_thread(
             recovery_priority, scan, headers, rows, source["resolutions"], upload))
+    resolved_receipts = []
     charts, coverage = await india_tight_base_assessment(db, source["resolutions"], cutoff, recover=True,
                                                          directory_unavailable=bool(source.get("directory_warnings")),
-                                                         owner=owner, **chart_args)
+                                                         owner=owner, resolved_receipts=resolved_receipts, **chart_args)
     if setup:
         charts, coverage = select_setup(scan, charts, coverage, headers, rows, source["resolutions"], upload)
     checked_at = datetime.now(timezone.utc).isoformat()
@@ -284,7 +285,7 @@ async def recheck(db, owner, upload, source, *, requested=False):
                 listings=coverage.get("unverified_listings", []))
             record_listing_batches(db, workflow_id, "chart.listing_outcome", scan,
                 capture_id=upload["id"], revision_id=outcome.get("chart_revision"),
-                listings=coverage.get("checked_resolved_listings", []))
+                listings=resolved_receipts)
     await db.commit()
     return outcome
 
