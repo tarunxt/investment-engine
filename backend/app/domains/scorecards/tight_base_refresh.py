@@ -282,6 +282,9 @@ async def recheck(db, owner, upload, source, *, requested=False):
                 capture_id=upload["id"], revision_id=outcome.get("chart_revision"),
                 status="partial" if coverage["unverified"] else "completed",
                 listings=coverage.get("unverified_listings", []))
+            record_listing_batches(db, workflow_id, "chart.listing_outcome", scan,
+                capture_id=upload["id"], revision_id=outcome.get("chart_revision"),
+                listings=coverage.get("checked_resolved_listings", []))
     await db.commit()
     return outcome
 

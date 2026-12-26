@@ -28,6 +28,13 @@ class Split:
 
 
 SPLITS = {
+    # NSE Clearing identifies the old ISIN and 5:1 split; the issuer's NSE
+    # filing includes depository confirmations of the new ISIN/effective date.
+    "NSE:KAPSTON": Split(
+        "INE542Z01028", "INE542Z01036", "2026-12-10", 5,
+        ("https://nsearchives.nseindia.com/content/circulars/CMPT77842.pdf",
+         "https://nsearchives.nseindia.com/corporate/KAPSTON_08122026115209_KSLISINACTIVATION_FINAL.pdf"),
+    ),
     "NSE:KMEW": Split(
         "INE0CJD01029", "INE0CJD01037", "2026-11-06", 5,
         ("https://www.msei.in/SX-Content/Circulars/2026/November/Circular-20044.pdf",),

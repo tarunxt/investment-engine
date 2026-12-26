@@ -47,12 +47,12 @@ failed_llms portfolio_stock_count recommended_stocks common_stocks cancelled_job
 search_result_count tariff_estimated_cost_usd token_cost cost_paise row_count source_rows source_count
 batch_index batch_count total_rows assessed schema_version details_omitted fields_omitted
 session_files_checked session_files_waiting session_files_no_match cached_session_files
-missing_bars completed required line valid_rows rejected_rows duplicate_rows identity_conflicts duration_seconds source_row private_cached_action_windows""".split())
+missing_bars completed required multiplier line valid_rows rejected_rows duplicate_rows identity_conflicts duration_seconds source_row private_cached_action_windows""".split())
 _CODES = frozenset("""status previous_status reason error_type error_code phase source stage screener_id
 requested_provider actual_provider requested_model actual_model provider venue cache session market_as_of
 started_at finished_at checked_at capture_at received_at retry_at next_retry_at requested_at uploaded_at
 chart_checked_at csv_as_of session_start session_end snapshot_at snapshot_date market strategy policy_mode
-listing reported_listing isin identity provider_issue basis feed series action_kind attempt_id parent_attempt_id retry_of_attempt_id duplicate_of_attempt_id trace_id task_id
+listing reported_listing isin previous_isin identity provider_issue basis feed series action_kind attempt_id parent_attempt_id retry_of_attempt_id duplicate_of_attempt_id trace_id task_id
 first_trade parent_id threat_request_id trigger result_digest file function transaction_status instrumentation_scope finish_reason prompt_hash schema_hash evidence_hash
 content_sha256 manifest_sha256 formula_version tariff_version operation previous_stage""".split())
 _BOOLEANS = frozenset("""directory_failed iex_volume has_diagnostic provisional retry
@@ -93,6 +93,10 @@ def _url(value):
             and parts.path.startswith(("/content/cm/", "/download/BhavCopy/Equity/"))
             and not _SECRET.search(parts.path)):
         return f"https://{parts.hostname}{parts.path}"[:300]
+    if (parts.scheme == "https" and parts.netloc == "nsearchives.nseindia.com"
+            and parts.path in {"/content/circulars/CMPT77842.pdf",
+                "/corporate/KAPSTON_08122026115209_KSLISINACTIVATION_FINAL.pdf"}):
+        return f"https://{parts.hostname}{parts.path}"
     if (parts.scheme == "https" and parts.hostname in {"www.nseindia.in", "www.nseindia.com"}
             and not parts.username and not parts.password and parts.path == "/api/corporates-corporateActions"):
         query = parse_qs(parts.query, keep_blank_values=True)

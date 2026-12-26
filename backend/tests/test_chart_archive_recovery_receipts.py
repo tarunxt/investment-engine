@@ -55,3 +55,33 @@ def test_parser_discriminates_wrong_session_and_identity_from_empty_matches():
                                           *args, diagnostics={})
     with pytest.raises(ValueError, match="columns"):
         technical_sources.extract_archive(archive("incorrect", ["empty"]), *args, diagnostics={})
+
+
+@pytest.mark.anyio
+async def test_kapston_verified_split_joins_only_exact_same_venue_isins(monkeypatch):
+    from app.domains.scorecards import india_tight_base_identity as transitions
+    listing = "NSE:KAPSTON"
+    old, new = "INE542Z01028", "INE542Z01036"
+    schedule = {"2026-12-09": None, "2026-12-10": None, "2026-12-11": None}
+
+    async def read(db, market, identities, schedule, observed):
+        assert market == "india"
+        assert set(identities) == {listing}
+        marker = identities[listing]
+        # Both identities deliberately include an overlapping date: keep only
+        # the identity valid on each side of the verified effective session.
+        return {listing: {day: {"isin": marker} for day in schedule}}
+
+    monkeypatch.setattr(transitions.market_archive, "read_bars", read)
+    splits = transitions.split_transitions({listing: new}, schedule)
+    assert transitions.split_transitions({listing: old}, schedule) == {}
+    assert transitions.split_transitions({"BSE:KAPSTON": new}, schedule) == {}
+    split = splits[listing]
+    assert split.multiplier == 5
+    assert len(split.sources) == 2
+    bars = await transitions.read_bars(None, {listing: new}, schedule, None, splits)
+    assert [bars[listing][day]["isin"] for day in schedule] == [old, new, new]
+    ledger = split.adjust_ledger({"actions": [
+        {"date": "2026-12-10", "kind": "sub-division", "multiplier": None}], "sources": []})
+    assert ledger["actions"] == [{"date": "2026-12-10", "kind": "split", "multiplier": 5}]
+    assert ledger["sources"] == list(split.sources)

@@ -104,6 +104,18 @@ class LogContract(unittest.TestCase):
         self.assertNotIn("private-marker", str(detail))
         self.assertIn("from_date=11-12-2026", row["action_sources"][0]["url"])
 
+    def test_verified_split_receipt_source_and_rule_rejection(self):
+        projected = safe_details({"listing_coverage": [{"listing": "NSE:KAPSTON",
+            "status": "rule_rejected", "normalized_sessions": 127,
+            "action_receipts": [{"session": "2026-12-10", "action_kind": "split",
+                "previous_isin": "INE542Z01028", "isin": "INE542Z01036", "multiplier": 5}],
+            "action_sources": [{"url": "https://nsearchives.nseindia.com/content/circulars/CMPT77842.pdf?token=private"}]}]})
+        row = projected["listing_coverage"][0]
+        self.assertEqual(row["normalized_sessions"], 127)
+        self.assertEqual(row["action_receipts"][0]["multiplier"], 5)
+        self.assertEqual(row["action_sources"][0]["url"], "https://nsearchives.nseindia.com/content/circulars/CMPT77842.pdf")
+        self.assertNotIn("private", repr(projected))
+
 
 if __name__ == "__main__":
     unittest.main()

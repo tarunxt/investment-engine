@@ -178,6 +178,13 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                                                 "action_kind": action_kind})
                     gap_details[listing]["action_receipts"] = action_receipts
                     gap_details[listing]["action_sources"] = [{"url": url} for url in actions.get("sources", [])]
+                if split := splits.get(listing):
+                    gap_details[listing].setdefault("action_receipts", []).append({
+                        "session": split.effective, "reason": "verified_isin_transition", "action_kind": "split",
+                        "previous_isin": split.previous_isin, "isin": split.new_isin, "multiplier": split.multiplier,
+                    })
+                    gap_details[listing]["action_sources"] = [{"url": url} for url in dict.fromkeys([
+                        *actions.get("sources", []), *split.sources])]
             if session not in prices or prices[session][4] == 0:
                 if gaps is not None and len(rows) >= required_sessions:
                     gaps[listing] = "basis_or_volume"
@@ -297,6 +304,26 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
              **({"provider_issue": private_failures[listing]} if listing in private_failures else {})}
             for listing in sorted(unresolved)
         ]
+    if recover:
+        # Retain actual newly evaluated, resolved listing outcomes separately
+        # from incomplete history. No historical/replayed reasons are invented.
+        resolved_receipts = []
+        for listing in sorted(gap_details.keys() - unresolved):
+            decision = state.decisions.get(listing)
+            if decision is None:
+                continue
+            detail = gap_details[listing]
+            status = ("qualified" if "chart" in decision else
+                      "history_ineligible" if decision.get("too_new") else
+                      "short_window_rejected" if decision.get("short_rejection") else "rule_rejected")
+            resolved_receipts.append({
+                "listing": listing, "status": status, "reason_codes": decision.get("reasons", []),
+                **{key: detail[key] for key in ("identity", "required_sessions", "contiguous_sessions",
+                                               "normalized_sessions", "session_start", "session_end",
+                                               "action_receipts", "action_sources") if key in detail},
+            })
+        if resolved_receipts:
+            coverage["checked_resolved_listings"] = resolved_receipts
     if private_report or (unresolved and archive_check):
         coverage["archive_check"] = {**archive_check, **private_report}
     return eligible, coverage
