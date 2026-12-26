@@ -6,6 +6,7 @@ import { URLs } from "@/lib/urls";
 import { apiService } from "@/services/api";
 import { ProtectiveShadow } from "@/components/scorecards/ProtectiveShadow";
 import { NativeThreatRun, NativeThreatRows, ThreatEvidenceContext, type NativeThreatAssessment, type ThreatContextRecord, type ThreatContextCheck, type NativeThreatReceipt } from "@/components/shared/NativeThreatStage";
+import { formatDuration } from "@/components/shared/WorkflowStageTile";
 import type { ProtectiveShadowProposal } from "@/lib/independentScorecards";
 
 export type ExitMarket = "india" | "us";
@@ -106,6 +107,15 @@ function EvidenceDetails({evidence}: {evidence: Evidence}) {
   </div>;
 }
 
+function NativeReceiptMetrics({receipt}: {receipt?: NativeThreatReceipt | null}) {
+  if (!receipt?.published_at) return null;
+  const duration = formatDuration(receipt.claimed_at, receipt.published_at);
+  return <p className="text-xs">
+    {receipt.scheduler_identity && <>LLM Used: {receipt.scheduler_identity} · </>}
+    Duration: {duration ?? "Unavailable"}
+  </p>;
+}
+
 export function ExitRiskBanner({state, market}: {state: ReturnType<typeof useExitCoverage>; market: ExitMarket}) {
   const active = state?.data?.events?.filter(event => !event.resolved_at) ?? [];
   const notices = state?.data?.rows.flatMap(row => row.native_threat_alert ? [row.native_threat_alert] : []) ?? [];
@@ -114,6 +124,7 @@ export function ExitRiskBanner({state, market}: {state: ReturnType<typeof useExi
   return <div className={`mb-3 rounded-lg border p-3 text-sm ${urgent ? "border-red-300 bg-red-50 text-red-950" : "border-amber-300 bg-amber-50 text-amber-950"}`}>
     <strong>Independent Risk Exit</strong> · {urgent ? "Urgent manual review" : `Threat Analysis ${state?.data?.threat.status ?? "unverified"}`} {receipt?.published_at && `· ${time(receipt.published_at)}`} <a className="underline" href={exitScansHref(market)}>Exit Scans</a>
     {receipt?.holdings_quality && <p>Native holdings coverage: {receipt.holdings_quality.complete} complete · {receipt.holdings_quality.provisional} provisional · {receipt.holdings_quality.unassessed} unassessed / {receipt.holdings_expected}</p>}
+    <NativeReceiptMetrics receipt={receipt}/>
     {active.length > 0 && <ul>{active.map(event => <li key={event.id}><strong>{event.listing}</strong> · {event.state} · observed {event.trigger.currency} {event.trigger.price} / level {event.trigger.level} · {event.id}</li>)}</ul>}
     {notices.length > 0 && <ul>{notices.map(event => <li key={event.id}><strong>{event.listing}</strong> · {event.title} · {time(event.published_at)}</li>)}</ul>}
   </div>;
@@ -145,7 +156,7 @@ function StateHeader({track, total}: {track: Track; total: number}) {
       {track.receipt.scheduled_for && <> · Scheduled slot {time(track.receipt.scheduled_for)}</>}
       {" · Receipt "}{track.receipt.request_id}</p>}
     {track.receipt?.holdings_quality && <p className="text-xs">Native report: {track.receipt.holdings_quality.complete} complete · {track.receipt.holdings_quality.provisional} provisional · {track.receipt.holdings_quality.unassessed} unassessed · {track.receipt.evidence_rows ?? 0}/{track.receipt.expected ?? "—"} evidence checkpoints</p>}
-    {track.receipt?.scheduler_identity && <p className="text-xs">LLM Used: {track.receipt.scheduler_identity}</p>}
+    <NativeReceiptMetrics receipt={track.receipt}/>
     <p className="text-xs">Last legacy check: {time(track.legacy_checked_at)}</p>
   </div>;
 }
