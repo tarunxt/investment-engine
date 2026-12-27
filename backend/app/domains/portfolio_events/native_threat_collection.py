@@ -438,6 +438,36 @@ async def read_context_documents(records, document, *, timeout=8):
     return sum(bool(item.get("document_sha256")) for item in records)
 
 
+async def read_index_with_retry(client, url, errors):
+    """One bounded retry for transient transport/server failures, never 403/429."""
+    for attempt in range(2):
+        try:
+            return await get_index(client, url)
+        except (httpx.TimeoutException, httpx.NetworkError, httpx.HTTPStatusError) as error:
+            errors.append(failure_reason(error))
+            transient = not isinstance(error, httpx.HTTPStatusError) or error.response.status_code in (502, 503, 504)
+            if attempt or not transient:
+                raise
+            await asyncio.sleep(0.25)
+
+
+async def collect_row(row, one, *, timeout=60):
+    """Retain completed checkpoints if another index or context read times out."""
+    progress = {"indices": [], "context_records": [], "context_checks": []}
+    try:
+        async with asyncio.timeout(timeout):
+            return await one(row, progress)
+    except TimeoutError:
+        for index in progress["indices"]:
+            for item in index["records"]:
+                if not item.get("document_sha256"):
+                    item.setdefault("document_error", "Not verified before bounded row deadline")
+            # Do not promote an unfinished index. A completed index retains
+            # its own previously recorded qualification and document flags.
+            index.setdefault("documents_complete", False)
+        return {**progress, "gap": "Bounded primary index request timed out; retained available evidence."}
+
+
 async def collect(market, rows, cutoff):
     """Collect fixed official indices, preserve gaps and verified publication metadata.
 
@@ -472,7 +502,7 @@ async def collect(market, rows, cutoff):
                 pass
         gate = asyncio.Semaphore(4)
 
-        async def one(row):
+        async def one(row, progress):
             listings = []
             if not identity_matches(market, row["listing"], row["identity"]):
                 return {"indices": [], "gap": "Exact listing identity unavailable."}
@@ -543,16 +573,26 @@ async def collect(market, rows, cutoff):
                 except (httpx.HTTPError, OSError, ValueError, TypeError, RuntimeError) as error:
                     item["document_error"] = failure_reason(error)
 
-            async def read(channel, url, identifier):
+            # Install an explicit incomplete placeholder for every expected
+            # index before starting requests. A deadline cannot erase a channel.
+            progress["indices"] = [index_result(row, channel, url, datetime.now(UTC), cutoff, [], complete=False,
+                                                reason="Index not verified before bounded row deadline")
+                                   for channel, url, _ in listings]
+
+            async def read(position, channel, url, identifier):
+                errors = []
                 try:
                     # Release the shared gate between documents so a busy
                     # issuer cannot block other issuers' initial index reads.
                     async with gate:
-                        payload, fingerprint = await get_index(client, url)
+                        payload, fingerprint = await read_index_with_retry(client, url, errors)
                         checked = datetime.now(UTC)
                     receipt = sec_index(row, payload, identifier, checked, cutoff) if market == "us" else india_index(
                         row, payload, channel, identifier, url, checked, cutoff)
                     receipt["response_sha256"] = fingerprint
+                    if errors:
+                        receipt["index_attempt_errors"] = errors
+                    progress["indices"][position] = receipt
 
                     async def gated_document(item):
                         async with gate:
@@ -570,10 +610,14 @@ async def collect(market, rows, cutoff):
                         receipt["documents_complete"] = False
                         return receipt
                 except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError) as error:
-                    return index_result(row, channel, url, datetime.now(UTC), cutoff, [], complete=False,
-                                        reason="Primary index unavailable: " + failure_reason(error))
-            indices = await asyncio.gather(*(read(*item) for item in listings))
-            context, context_checks = [], []
+                    receipt = index_result(row, channel, url, datetime.now(UTC), cutoff, [], complete=False,
+                                           reason="Primary index unavailable: " + failure_reason(error))
+                    if errors:
+                        receipt["index_attempt_errors"] = errors
+                    progress["indices"][position] = receipt
+                    return receipt
+            indices = await asyncio.gather(*(read(i, *item) for i, item in enumerate(listings)))
+            context, context_checks = progress["context_records"], progress["context_checks"]
             if market == "india" and (not indices or not all(i.get("complete") and i.get("documents_complete") for i in indices)):
                 # Discover candidates only, scoped to the already verified BSE
                 # identity. The third-party mirror may be incomplete and cannot
@@ -619,10 +663,6 @@ async def collect(market, rows, cutoff):
                     "gap": None if indices else "Exact official issuer query identity unavailable."}
 
         async def store(row):
-            try:
-                async with asyncio.timeout(60):
-                    result[row["row_id"]] = await one(row)
-            except TimeoutError:
-                result[row["row_id"]] = {"indices": [], "gap": "Bounded primary index request timed out."}
+            result[row["row_id"]] = await collect_row(row, one)
         await asyncio.gather(*(store(row) for row in rows))
     return {key: {**value, "digest": digest(value)} for key, value in result.items()}
