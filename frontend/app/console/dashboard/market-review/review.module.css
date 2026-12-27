@@ -29,7 +29,7 @@
   border-radius: 0.45rem;
   background: light-dark(white, var(--card));
   padding: 0.4rem 0.7rem;
-  color: light-dark(#245950, var(--dark-positive-foreground));
+  color: light-dark(#245950, var(--dark-positive-foreground, #c3f6d7));
 }
 .review button {
   cursor: pointer;
@@ -57,7 +57,7 @@
 .refs a,
 .review li a {
   text-decoration: underline;
-  color: light-dark(#08665e, var(--dark-positive-foreground));
+  color: light-dark(#08665e, var(--dark-positive-foreground, #c3f6d7));
 }
 .nav {
   gap: 0.55rem 1rem;
@@ -130,7 +130,7 @@
 }
 .review thead {
   background: light-dark(#e6f1ee, var(--muted));
-  color: light-dark(#16574f, var(--dark-positive-foreground));
+  color: light-dark(#16574f, var(--dark-positive-foreground, #c3f6d7));
 }
 .review tbody tr:nth-child(even) {
   background: light-dark(#f5f9f8, var(--dark-surface-subtle));
@@ -154,16 +154,16 @@
   color: light-dark(#384e5e, var(--foreground));
 }
 .positive {
-  background: light-dark(#d9f3e8, var(--dark-positive-surface));
-  color: light-dark(#175d4a, var(--dark-positive-foreground));
+  background: light-dark(#d9f3e8, var(--dark-positive-surface, #244b3b));
+  color: light-dark(#175d4a, var(--dark-positive-foreground, #c3f6d7));
 }
 .negative {
-  background: light-dark(#fae0df, var(--dark-danger-surface));
-  color: light-dark(#953d43, var(--dark-danger-foreground));
+  background: light-dark(#fae0df, var(--dark-danger-surface, #552c32));
+  color: light-dark(#953d43, var(--dark-danger-foreground, #ffd0d0));
 }
 .caution {
-  background: light-dark(#ffedcf, var(--dark-warning-surface));
-  color: light-dark(#7d4c07, var(--dark-warning-foreground));
+  background: light-dark(#ffedcf, var(--dark-warning-surface, #503b1d));
+  color: light-dark(#7d4c07, var(--dark-warning-foreground, #ffe1a3));
 }
 .grid {
   margin-top: 0.65rem;
@@ -259,3 +259,8 @@
 .reviewSection summary { cursor: pointer; }
 .reviewSection td a { text-decoration: underline; overflow-wrap: anywhere; }
 .severity { display: block; font-weight: 600; }
+
+/* Direction chips are textual as well as color-coded; allow chart labels to wrap. */
+.move strong { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .25rem; }
+.move { grid-template-columns: minmax(5rem, 6.5rem) minmax(2rem, 1fr) minmax(5rem, 8.5rem); }
+.reviewSection details a { text-decoration: underline; overflow-wrap: anywhere; }

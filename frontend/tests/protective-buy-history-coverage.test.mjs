@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { basketBuyHoldings, recoverSavedUsBuyHoldings, basketBrokerBuyCoverage, selectBasketBuyHistorySnapshot, brokerReconciliationSnapshot, reconciliationMatchesSnapshot } from "../lib/basketBuyHistory.ts";
+import { basketBuyHoldings, recoverSavedUsBuyHoldings, basketBrokerBuyCoverage, selectBasketBuyHistorySnapshot, brokerReconciliationSnapshot, reconciliationMatchesSnapshot, partialUsBuyHistoryReceipt, partialUsBuyHistoryCoverage } from "../lib/basketBuyHistory.ts";
 
 const stamp = "2026-12-10T21:00:00Z";
 const row = (i) => ({symbol:"TEST"+i, quantity:1, average_price:10, invested_value:10, market_price:11, market_change_percent:0});
@@ -128,4 +128,56 @@ test("the India selection contract remains unchanged",()=>{
   assert.equal(selectBasketBuyHistorySnapshot("india",pinned,current,true),current);
   assert.equal(selectBasketBuyHistorySnapshot("india",pinned,null,false),pinned);
   assert.equal(brokerReconciliationSnapshot(current),null);
+});
+
+
+const partial = {id:3508, revision_id:3503, sequence:193, analysis_only:true, snapshot_id:50, snapshot_at:stamp,
+  stage2_coverage:{status:"partial",analysis_only:true,holdings:25},
+  rows:[...final.map(row=>({...row,trade_eligible:false,suggested_units:null})),
+    {symbol:"NEW",exchange:"NYSE",listing:"NYSE:NEW",origin:"contender",settled:0,units:0,trade_eligible:false,suggested_units:0}]};
+const scoredAndScreened = Object.fromEntries(Object.entries(fills).map(([key,entries])=>
+  [key,entries.map(fill=>({...fill,buy_screeners:["Saved Swing Scan"]}))]));
+
+test("partial final admits exactly 25 held listings for historical evidence only",()=>{
+  const receipt=partialUsBuyHistoryReceipt(partial,broker,193);
+  assert.ok(receipt);
+  assert.equal(receipt.snapshot,broker);
+  assert.equal(receipt.sequence,193);
+  assert.equal(receipt.finalId,3508);
+  assert.equal(receipt.revisionId,3503);
+  assert.equal(receipt.holdings.size,25);
+  assert.equal(receipt.holdings.has("NYSE:NEW"),false);
+  const result=partialUsBuyHistoryCoverage(receipt,scoredAndScreened);
+  assert.deepEqual([result.total,result.reconciled,result.scored,result.screened],[25,25,25,25]);
+  assert.ok(partial.rows.every(row=>row.trade_eligible===false && !row.suggested_units));
+});
+
+test("partial history rejects wrong or incomplete immutable receipts",()=>{
+  for(const bad of [
+    {...partial,id:null},{...partial,revision_id:0},{...partial,sequence:194},
+    {...partial,analysis_only:false},{...partial,snapshot_id:51},{...partial,snapshot_at:"2026-12-10T20:00:00Z"},
+    {...partial,stage2_coverage:undefined},{...partial,stage2_coverage:{...partial.stage2_coverage,holdings:24}},
+    {...partial,stage2_coverage:{...partial.stage2_coverage,analysis_only:false}},
+    ...[{trade_eligible:true},{trade_eligible:undefined},{suggested_units:1},{suggested_units:undefined},
+      {origin:"contender"},{settled:2,units:2},{identity:undefined},{identity:final[1].identity}]
+      .map(patch=>({...partial,rows:partial.rows.map((row,i)=>i===0?{...row,...patch}:row)})),
+    {...partial,rows:[...partial.rows,partial.rows[0]]}
+  ]) assert.equal(partialUsBuyHistoryReceipt(bad,broker,193),null);
+  for(const bad of [null,{...broker,id:51},{...broker,captured_at:"2026-12-10T20:00:00Z"},
+    {...broker,parse_status:"partial"},{...broker,holdings_count:24},{...broker,reported_holdings_count:26},
+    {...broker,holdings:broker.holdings.slice(1)},{...broker,holdings:[...broker.holdings.slice(1),broker.holdings[1]]}])
+    assert.equal(partialUsBuyHistoryReceipt(partial,bad,193),null);
+});
+
+test("partial buy-history evidence records missing ledger and distinct missing score/screener gaps",()=>{
+  const receipt=partialUsBuyHistoryReceipt(partial,broker,193);
+  const history={...scoredAndScreened};
+  delete history[final[0].listing];
+  history[final[1].listing]=[{...history[final[1].listing][0],purchase_score:null}];
+  history[final[2].listing]=[{...history[final[2].listing][0],buy_screeners:[]}];
+  const coverage=partialUsBuyHistoryCoverage(receipt,history);
+  assert.deepEqual([coverage.total,coverage.reconciled,coverage.scored,coverage.screened],[25,24,23,23]);
+  assert.deepEqual(coverage.missing,[final[0].listing]);
+  const empty=partialUsBuyHistoryCoverage(receipt,{});
+  assert.deepEqual([empty.total,empty.reconciled,empty.scored,empty.screened],[25,0,0,0]);
 });

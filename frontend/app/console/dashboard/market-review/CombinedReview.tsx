@@ -1,6 +1,8 @@
 "use client";
 
 import styles from "./review.module.css";
+import { ImpactBadge, type Impact } from "./ImpactBadge";
+import { observationView, sectionView, textView } from "./legacyImpact";
 
 type Observation = {
   subject: string;
@@ -10,6 +12,7 @@ type Observation = {
   sources: string[];
   as_of: string;
   severity?: string;
+  impact?: Impact | null;
 };
 type Feed = { status: string; as_of: string | null; detail: string };
 type Portfolio = {
@@ -18,6 +21,7 @@ type Portfolio = {
   holdings_count: number | null;
   listings: string[];
   checked: Record<string, string[]>;
+  partial_checks?: Record<string, {sources: string[]; gap: string}>;
   coverage: string;
   coverage_note: string;
   notifications: Feed;
@@ -28,6 +32,8 @@ export type Portfolios = Record<"india" | "us", Portfolio>;
 export type USMarket = {
   session: string;
   context: string;
+  context_impact?: Impact | null;
+  section_impacts?: Record<string, Impact>;
   sections: Record<string, Observation[]>;
   gaps: Record<string, string>;
 };
@@ -53,7 +59,7 @@ const labels: Record<string, string> = {
   watchlist: "Watchlist",
 };
 
-function EvidenceTable({ rows }: { rows: Observation[] }) {
+function EvidenceTable({ rows, section }: { rows: Observation[]; section?: string }) {
   return (
     <div className={styles.scroll}>
       <table>
@@ -63,6 +69,7 @@ function EvidenceTable({ rows }: { rows: Observation[] }) {
               "Subject",
               "Verified fact",
               "Why it matters",
+              "Impact · inference",
               "Uncertainty",
               "Observed at",
               "Evidence",
@@ -84,6 +91,7 @@ function EvidenceTable({ rows }: { rows: Observation[] }) {
               </th>
               <td>{r.fact}</td>
               <td>{r.interpretation}</td>
+              <td><ImpactBadge {...observationView(r,section)} /></td>
               <td>{r.uncertainty}</td>
               <td>{time(r.as_of)}</td>
               <td>
@@ -107,6 +115,10 @@ export function PortfolioReview({ portfolios }: { portfolios: Portfolios }) {
       <h2>My Portfolio Review</h2>
       {(["india", "us"] as const).map((m) => {
         const p = portfolios[m];
+        const partial = p.partial_checks ?? {};
+        const checked = Object.keys(p.checked).length;
+        const partialCount = Object.keys(partial).length;
+        const unresolved = p.holdings_count === null ? null : Math.max(0, p.holdings_count - p.listings.length);
         const items = [...p.items].sort(
           (a, b) =>
             severity.indexOf(a.severity!) - severity.indexOf(b.severity!) ||
@@ -116,8 +128,7 @@ export function PortfolioReview({ portfolios }: { portfolios: Portfolios }) {
           <article className={styles.panel} key={m}>
             <h3>{m === "india" ? "Zerodha India" : "INDmoney US"}</h3>
             <p>
-              <b>{p.coverage}</b> · {Object.keys(p.checked).length} checked /{" "}
-              {p.holdings_count ?? "unknown"} holdings · {p.freshness} snapshot
+              <b>{p.coverage}</b> · {checked} fully checked / {p.holdings_count ?? "unknown"} holdings · {partialCount} partially checked · {Math.max(0, p.listings.length - checked - partialCount)} reconciled without recorded coverage checks · {unresolved ?? "unknown"} unresolved identities · {p.freshness} snapshot
               · {time(p.captured_at)}
             </p>
             <p>{p.coverage_note}</p>
@@ -132,14 +143,15 @@ export function PortfolioReview({ portfolios }: { portfolios: Portfolios }) {
             )}
             <details>
               <summary>
-                Holdings and source coverage ({p.listings.length})
+                Holdings and source coverage ({p.holdings_count ?? "unknown"} holdings; {p.listings.length} reconciled)
               </summary>
+              {unresolved !== null && unresolved > 0 && <p><b className={styles.caution}>{unresolved} unresolved holding{unresolved === 1 ? "" : "s"}</b> · Exact listing identity unavailable; excluded from issuer research, not marked quiet.</p>}
               <ul>
                 {p.listings.map((l) => (
                   <li key={l}>
                     {l} ·{" "}
-                    {p.checked[l]?.length
-                      ? p.checked[l].map((url, i) => (
+                    {p.checked[l]?.length || partial[l]?.sources.length
+                      ? <><span className={p.checked[l]?.length ? styles.positive : styles.caution}>{p.checked[l]?.length ? "Fully checked" : "Partial"}</span>{" "}{(p.checked[l] ?? partial[l].sources).map((url, i) => (
                           <a
                             key={i}
                             href={url}
@@ -148,8 +160,10 @@ export function PortfolioReview({ portfolios }: { portfolios: Portfolios }) {
                           >
                             Source {i + 1}{" "}
                           </a>
-                        ))
-                      : "Unassessed"}
+                        ))}{partial[l] && <span> · {partial[l].gap}</span>}</>
+                      : p.items.some(item => item.subject === l)
+                        ? <span className={styles.caution}>Cited observation only · full source coverage unassessed</span>
+                        : <span className={styles.neutral}>Unassessed · no recorded research evidence</span>}
                   </li>
                 ))}
               </ul>
@@ -163,12 +177,13 @@ export function PortfolioReview({ portfolios }: { portfolios: Portfolios }) {
                 const feed = value as Feed;
                 return (
                   <p key={String(label)}>
-                    <b>{String(label)}</b> · {feed.status} · {time(feed.as_of)}
+                    <b>{String(label)}</b> · <span className={String(label) === "Notifications" ? styles.neutral : feed.status === "completed" ? styles.positive : styles.caution}>{String(label) === "Notifications" && feed.status === "checked" ? "Ledger read only" : feed.status}</span> · {time(feed.as_of)}
                     <br />
                     {feed.detail}
                   </p>
                 );
               })}
+              <p><a href={`/console/${m === "india" ? "zerodha" : "indmoney-us"}#exit-scans`}>Open current Exit Scans and historical evidence</a></p>
             </details>
           </article>
         );
@@ -181,12 +196,12 @@ export function USReview({ market }: { market: USMarket }) {
     <section className={styles.reviewSection}>
       <h3>United States</h3>
       <p>Latest completed cash session · {market.session}</p>
-      <p>{market.context}</p>
+      <p><ImpactBadge {...textView(market.context_impact,market.context)} /> {market.context}</p>
       {Object.entries(labels).map(([key, label]) => (
         <section className={styles.panel} key={key}>
-          <h3>{label}</h3>
+          <h3>{label} <ImpactBadge {...sectionView(market.section_impacts?.[key],market.sections[key].map(r=>observationView(r,key)))} /></h3>
           {market.sections[key].length ? (
-            <EvidenceTable rows={market.sections[key]} />
+            <EvidenceTable rows={market.sections[key]} section={key} />
           ) : (
             <p>{market.gaps[key]}</p>
           )}
