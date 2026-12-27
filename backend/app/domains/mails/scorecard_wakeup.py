@@ -35,13 +35,27 @@ def still_waiting(session, owner_id, workflow_id, revision_id):
 
     parent = session.get(storage.Workflow, workflow_id)
     if (parent is None or parent.user_id != owner_id or parent.portfolio not in {"india", "indmoney_us"}
-            or parent.status not in AUTO_REBALANCE_ACTIVE_STATUSES):
+            ):
         return False
     stage = storage.Stage
     newest = session.scalar(select(stage.id).where(stage.workflow_id == parent.id, *baselines())
         .order_by(stage.id.desc()).limit(1))
     if newest != revision_id:
         return False
+    if parent.status not in AUTO_REBALANCE_ACTIVE_STATUSES:
+        from app.domains.scorecards.partial_parameter_handoff import TERMINAL, qualified
+        revision = session.get(stage, revision_id)
+        latest_workflow = session.scalar(select(storage.Workflow.id).where(
+            storage.Workflow.user_id == owner_id, storage.Workflow.portfolio == parent.portfolio
+        ).order_by(storage.Workflow.sequence.desc()).limit(1))
+        if (parent.status not in TERMINAL or parent.completed_at is None or latest_workflow != parent.id
+                or not revision or not qualified(revision.summary_json.get("manifest") or {})):
+            return False
+        request = session.scalar(select(stage).where(stage.workflow_id == parent.id,
+            storage.of_kind("parameters_request", revision_id)).limit(1))
+        if (not request or request.summary_json.get("qualified_partial") is not True
+                or request.summary_json.get("manifest_sha256") != revision.summary_json.get("digest")):
+            return False
     enriched = session.scalar(select(stage.id).where(stage.workflow_id == parent.id,
         storage.of_kind("revision"), stage.summary_json["parameters_base_revision_id"].as_integer() == revision_id)
         .limit(1))

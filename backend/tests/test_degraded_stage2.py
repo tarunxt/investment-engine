@@ -370,6 +370,40 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         assert all(not row["trade_eligible"] and row.get("suggested_units") is None for row in preview["rows"])
         assert await basket_preview.workflow_basket_preview(db, 8, 99, portfolio) is None
 
+        # Real upload against the frozen partial roster: preserve the original
+        # failure, CSV revision, four deterministic cards and zero eligibility.
+        from fastapi import Response
+        from app.domains.scorecards import screener_parameters_routes as parameter_routes
+        from app.domains.scorecards.partial_parameter_handoff import RULES
+        from test_run_screener_parameters import upload
+
+        owner = SimpleNamespace(id=7)
+        requested = await parameter_routes.pending_runs(portfolio, Response(), db, owner)
+        assert requested == [{"sequence": 99, "base_revision_id": revision.id}]
+        timestamp = datetime.now(timezone.utc).isoformat()
+        def csv_line(stock):
+            exchange, symbol = stock["listing"].split(":", 1)
+            identity = [symbol, exchange] if not india else [symbol, ""] if exchange == "NSE" else ["", symbol]
+            return [stock["name"], *identity, timestamp, *([""] * 33)]
+        lines = [csv_line(stock) for stock in revision.manifest["stocks"]]
+        body = upload(revision.id, market, lines)
+        saved = await parameter_routes.publish_run(portfolio, 99, body, Response(), db, owner)
+        assert saved["base_revision_id"] == revision.id and saved["revision_id"] != revision.id
+        assert saved["analysis_only"] and saved["upload"]["records"] == admitted
+        assert saved["input_readiness"]["rule_recovery"]["saved"] == 4
+        repeated = await parameter_routes.publish_run(portfolio, 99, body, Response(), db, owner)
+        assert repeated["revision_id"] == saved["revision_id"]
+        assert not await parameter_routes.pending_runs(portfolio, Response(), db, owner)
+        enriched_final = await storage.latest_final(db, 7, portfolio, 99)
+        assert enriched_final.data["revision_id"] == saved["revision_id"]
+        assert set(enriched_final.result_json["attempts"]) == set(RULES)
+        assert enriched_final.result_json["analysis_only"] and enriched_final.row.status == "partial"
+        assert all(not row["trade_eligible"] and row["suggested_units"] is None for row in enriched_final.result_json["rows"])
+        assert parent.status == terminal_status and failed.details == source_hash
+        assert await financial_activity() == before
+        audit_db.dispatch.assert_not_called()
+
+
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])

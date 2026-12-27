@@ -340,6 +340,9 @@ async def recover(db, user, workflow):
             from app.domains.portfolio_events.native_threat import enqueue_stage
 
             await enqueue_stage(db, workflow, existing)
+            from .partial_parameter_handoff import request
+
+            await request(db, user, workflow, existing)
             await db.commit()
         return {"revision_id": existing.id, "final_id": final.id, "coverage": existing.manifest["stage2_coverage"]}
 
@@ -500,5 +503,9 @@ async def recover(db, user, workflow):
     final = await storage.append(db, workflow.id, "final", key, {"digest": digest([revision.digest, attempts, config]),
                                  "result": result}, revision_id=revision.id)
     final.row.status = "partial"
+    if terminal_replay:
+        from .partial_parameter_handoff import request
+
+        await request(db, user, workflow, revision)
     await db.commit()
     return {"revision_id": revision.id, "final_id": final.id, "coverage": manifest["stage2_coverage"]}

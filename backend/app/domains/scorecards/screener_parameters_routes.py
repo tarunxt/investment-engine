@@ -17,7 +17,7 @@ from app.domains.runs.router import AUTO_REBALANCE_ACTIVE_STATUSES
 from app.domains.runs.workflow_events import record
 from app.infrastructure.database.session import get_async_db
 
-from . import run_parameter_work, screener_parameters as parameters, storage
+from . import partial_parameter_handoff, run_parameter_work, screener_parameters as parameters, storage
 from .csv_import_format import MAX_ROWS, read_csv
 from .csv_imports import CsvFile, Portfolio, decode_upload
 from .csv_scorecard_themes import CsvCardId
@@ -105,7 +105,9 @@ def present(base, revision, request=None):
                     "rows": request.data.get("collected") or staged["rows"],
                     "csv": {key: value for key, value in staged.items() if key != "rows"}}}
     return {"sequence": base.manifest["sequence"], "base_revision_id": base.id, "revision_id": revision.id,
-            **parameters.dataset(manifest), **({"input_readiness": status} if "input_state" in status else {})}
+            **parameters.dataset(manifest), **({"input_readiness": status} if "input_state" in status else {}),
+            **({"analysis_only": True, "stage2_coverage": manifest["stage2_coverage"]}
+               if manifest.get("analysis_only") else {})}
 
 
 async def find_request(db, revision):
@@ -139,6 +141,9 @@ def handoff_status(revision, request):
             coverage = assess(manifest, capture.get("rows", params.get("rows", {})))
         state = ("partial" if coverage["unavailable"] else "ready") if ready else "recovering" if request else "waiting"
         result.update(input_state=state, coverage=coverage)
+        if data.get("qualified_partial"):
+            result["rule_recovery"] = {"planned": len(data.get("rule_preferences", {})),
+                                       "saved": len(data.get("rule_receipts", {})), "legacy": False}
         if rule_plan := data.get("rule_plan"):
             result["rule_recovery"] = {"planned": len(rule_plan["cards"]), "saved": len(data.get("rule_receipts", {})),
                                        "legacy": bool(data.get("resume_saved"))}
@@ -159,7 +164,7 @@ async def pending_runs(portfolio: Portfolio, response: Response, db=Depends(get_
         .join(Stage, Stage.workflow_id == Workflow.id)
         .join(latest, (latest.c.workflow_id == Workflow.id) & (latest.c.id == requested))
         .where(storage.of_kind("parameters_request"), Workflow.user_id == user.id,
-               Workflow.portfolio == portfolio, Workflow.status.in_(AUTO_REBALANCE_ACTIVE_STATUSES))
+               Workflow.portfolio == portfolio, Workflow.status.in_(set(AUTO_REBALANCE_ACTIVE_STATUSES) | partial_parameter_handoff.TERMINAL))
         .order_by(Workflow.sequence))).all()
     waiting = []
     for sequence, revision_id in requests:
@@ -167,6 +172,15 @@ async def pending_runs(portfolio: Portfolio, response: Response, db=Depends(get_
         if base and not (await latest_for_source(db, base)).manifest["run_parameters"].get("csv"):
             request = await find_request(db, base)
             if request and request.data.get("capture"):
+                continue
+            parent = await db.get(Workflow, base.row.workflow_id)
+            if base.manifest.get("analysis_only"):
+                if (request and request.data.get("qualified_partial") is True
+                        and request.data.get("manifest_sha256") == base.digest
+                        and await partial_parameter_handoff.current(db, parent, base)):
+                    waiting.append({"sequence": sequence, "base_revision_id": revision_id})
+                continue
+            if parent.status not in AUTO_REBALANCE_ACTIVE_STATUSES:
                 continue
             if portfolio == "indmoney_us" and base.manifest.get("us_og_rule_capture"):
                 continue   # The US workflow has a native parameter collector.
@@ -181,11 +195,18 @@ async def request_run(portfolio: Portfolio, revision_id: Sequence, response: Res
     revision = await storage.lookup(db, user.id, portfolio, "revision", revision_id)
     if revision is None:
         raise HTTPException(404, "This Stage 2 revision is unavailable.")
-    if revision.manifest.get("analysis_only"):
-        raise HTTPException(409, "Partial Stage 2 is analysis-only; no new parameter request.")
     sequence = revision.manifest["sequence"]
     parent = await workflow(db, user.id, portfolio, sequence)
     base = await base_revision(db, user.id, portfolio, sequence)
+    if revision.manifest.get("analysis_only"):
+        if base.id not in (revision_id, revision.data.get("parameters_base_revision_id")):
+            raise HTTPException(409, "This merge revision has been superseded.")
+        request = await partial_parameter_handoff.request(db, user, parent, base)
+        if not request:
+            raise HTTPException(409, "No current qualified terminal partial merge.")
+        result = handoff_status(await latest_for_source(db, base), request)
+        await db.commit()
+        return result
     if (base.id not in (revision_id, revision.data.get("parameters_base_revision_id"))
             or parent.status not in AUTO_REBALANCE_ACTIVE_STATUSES):
         raise HTTPException(409, "This run is no longer waiting for that Stage 2 revision.")
@@ -286,13 +307,12 @@ async def publish_run(portfolio: Portfolio, sequence: Sequence, body: Capture, r
     filename, raw = decode_upload(body)
     parent = await workflow(db, user.id, portfolio, sequence)
     base = await base_revision(db, user.id, portfolio, sequence)
-    if base.manifest.get("analysis_only"):
-        raise HTTPException(409, "Partial Stage 2 is analysis-only; no parameter publication.")
     if body.base_revision_id != base.id:
         raise HTTPException(409, "The merged Stage 2 inputs changed. Reload this run before publishing.")
     request = await find_request(db, base)
     active = parent.status in AUTO_REBALANCE_ACTIVE_STATUSES
-    if body.waiting_run_only and (not active or not request):
+    partial = base.manifest.get("analysis_only") is True
+    if body.waiting_run_only and not partial and (not active or not request):
         raise HTTPException(409, "This run is no longer waiting for a parameter CSV.")
     try:
         headers, records, _ = await asyncio.to_thread(read_csv, raw, max_bytes=MAX_RUN_CSV_BYTES,
@@ -301,7 +321,9 @@ async def publish_run(portfolio: Portfolio, sequence: Sequence, body: Capture, r
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
-    if active and run_parameter_work.managed(base.manifest) and (request or base.manifest["run_parameters"].get("eligible")):
+    if partial:
+        revision = await partial_parameter_handoff.publish(db, parent, base, request, filename, raw, as_of, rows)
+    elif active and run_parameter_work.managed(base.manifest) and (request or base.manifest["run_parameters"].get("eligible")):
         if request is None:
             request = await storage.append(db, parent.id, "parameters_request", str(base.id), {}, revision_id=base.id)
         revision = await stage_capture(db, user.id, base, request, filename, raw, as_of, rows)

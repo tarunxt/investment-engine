@@ -43,7 +43,8 @@ export type PortfolioCsvDataset = {
 };
 export type PortfolioHoldingsCsv = PortfolioCsvDataset & { upload: PortfolioCsvUpload | null; holdings_as_of: string | null };
 export type RunParameterCsv = Omit<PortfolioCsvDataset, "rows"> & {
-  sequence: number; base_revision_id: number; revision_id: number; holdings_as_of: string; blank_values: number;
+  sequence: number; base_revision_id: number; revision_id: number; holdings_as_of: string | null; blank_values: number;
+  analysis_only?: boolean; stage2_coverage?: import("@/lib/independentScorecards").Stage2PartialCoverage;
   tabs: { id: string; name: string }[];
   rows: (PortfolioCsvDataset["rows"][number] & { sources: string[] })[];
   upload: (Omit<PortfolioCsvUpload, "id"> & { data_as_of: string; recovered_from?: number }) | null;
