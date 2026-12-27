@@ -494,6 +494,42 @@ async def test_new_india_og_runs_wait_for_a_new_screener_capture(audit_db, monke
 
 
 @pytest.mark.anyio
+async def test_fresh_capture_timeout_freezes_missing_sibling_and_keeps_valid_capture(audit_db, monkeypatch):
+    from datetime import timedelta, timezone
+    from sqlalchemy import select
+    from app.domains.auth.models import ActivityLog
+    from app.domains.scorecards import fresh_scan, workflow_screeners as workflow, csv_imports, tight_base_refresh
+
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(screener_wake=asyncio.Event())))
+    selected = workflow.ScreenSelection(screen_ids=["csv", "tight-base"], auto_partial_merge=True)
+    now = datetime.now(timezone.utc)
+    async with audit_db.sessions() as db:
+        board = await library.add(library.AddScreener(strategy="og", version=0, existing="tight-base"), db, OWNER)
+        key = await workflow.workflow_id(db, OWNER.id, 42)
+        chosen = sorted(selected.screen_ids)
+        for scan in chosen:
+            await workflow.fresh_scan.storage.append(db, key, fresh_scan.KIND,
+                str(key) if scan == "csv" else f"{key}:{scan}",
+                {"scan": scan, "requested_at": (now - timedelta(minutes=31)).isoformat(), "selected": chosen})
+        await db.commit()
+        accepted = {"id": 91, "uploaded_at": now.isoformat(), "valid": 2, "data_as_of": now.isoformat()}
+        monkeypatch.setattr(fresh_scan, "accepted_capture", AsyncMock(side_effect=lambda db, owner, rid, data:
+            accepted if data["scan"] == "csv" else None))
+        monkeypatch.setattr(tight_base_refresh, "wait_for_charts", lambda *_: False)
+        monkeypatch.setattr(csv_imports, "freeze_portfolio_csv", AsyncMock(return_value={
+            "id": 91, "valid": 2, "unmatched": 0, "data_as_of": now.isoformat()}))
+        result = await workflow.start_runs(42, request, db, OWNER, selected)
+        assert result["csv"]["status"] == "completed" and result["csv"]["count"] == 2
+        assert result["tight-base"]["status"] == "failed" and "timed out" in result["tight-base"]["error"]
+        assert await workflow.start_runs(42, request, db, OWNER, selected) == result
+        assert await fresh_scan.pending(db, OWNER.id) == []
+        with pytest.raises(HTTPException, match="no longer waiting"):
+            await fresh_scan.validate_publication(db, OWNER.id, "tight-base", result["tight-base"]["id"], now)
+        assert len(list(await db.scalars(select(ActivityLog).where(ActivityLog.resource_id==key,
+                                                                   ActivityLog.action==workflow.BATCH)))) == 1
+
+
+@pytest.mark.anyio
 async def test_portfolio_csv_archive_preserves_every_row_and_is_isolated(audit_db, monkeypatch):
     import httpx
     from fastapi import FastAPI

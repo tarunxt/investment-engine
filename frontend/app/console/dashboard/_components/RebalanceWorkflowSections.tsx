@@ -8914,7 +8914,7 @@ ${zerodhaExecutionMode === "direct_market"
             if (shouldRunCurrentStage("swing")) markRunning(portfolio, "swing", {
               totalLlms: swingTargets.length,
               completedLlms: 0,
-              runStatus: assignedScreens.length && !checkpoint?.swingRunId ? "Waiting for selected rule screeners before paid Swing" : "processing",
+              runStatus: "Checking Swing admission",
             });
             const stopped = () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner);
             const runAssignedScreens = async () => {
@@ -8945,11 +8945,10 @@ ${zerodhaExecutionMode === "direct_market"
                     undefined, traceRetry("screeners", "screener_results"));
                 showScreens(outputs);
               }
-              // Missing selected outputs are failures, not an empty success.
-              // Require complete receipts before a new paid Swing; the
-              // analysis-only recovery path can still publish partial data.
+              // Missing or incomplete receipts qualify the merge, never Swing admission.
+              // Full executable merges still require every selected source.
               const mandatory = assignedScreens.filter(key => market === "india" || (key !== "bottom" && key !== "bottom-bulk"));
-              const requireComplete = mergeSelected || (shouldRunCurrentStage("swing") && !checkpoint?.swingRunId);
+              const requireComplete = mergeSelected;
               const incomplete = (mergeSelected ? assignedScreens : mandatory).filter(key =>
                 !["completed", ...(requireComplete ? [] : ["partial"])].includes(outputs[key]?.status));
               return {blocked: incomplete.length > 0,
@@ -8962,6 +8961,15 @@ ${zerodhaExecutionMode === "direct_market"
                   sheetName: getSwingTradeDefaultExportSheetName(market), runMetadata, scanLabel: "Swing Scan",
                 }),
                 workflow_swing: true, workflow_screen_ids: assignedScreens,
+              }).catch(error => {
+                // A definitive containment refusal is not an ambiguous
+                // transport failure. Do not keep retrying admission.
+                if (error instanceof Error && "status" in error && error.status === 503 &&
+                    (/analysis-only recovery/i.test(error.message) ||
+                     ("details" in error && (error.details as {code?: string} | undefined)?.code === "RECOVERY_CONTAINMENT"))) {
+                  throw new Error(error.message);
+                }
+                throw error;
               });
               const swingRun = checkpoint?.swingRunId ? {id:checkpoint.swingRunId}
                 : checkpoint ? await retryWorkflowRead(launch, "Swing start confirmation", stopped, undefined,
@@ -8975,28 +8983,41 @@ ${zerodhaExecutionMode === "direct_market"
               });
               return run;
             };
-            const [screens] = await Promise.allSettled([runAssignedScreens()]);
-            if (stopped() || await stopIfRequested()) return;
-            // Reattach an already-saved run even after a failed source check;
-            // never launch a new paid run while selected mandatory sources fail.
+            // Both branches own their own admission. Do not wait for a
+            // rule capture or listing directory before submitting admitted Swing.
+            if (await stopIfRequested() || stopped()) return;
             const mayLaunchSwing = shouldRunCurrentStage("swing") && (Boolean(checkpoint?.swingRunId) ||
-              (syncFailure === null && swingAdmissionError === null && screens.status === "fulfilled" && !screens.value.blocked));
-            if (mayLaunchSwing) updateStage(portfolio, "swing", {runStatus: "processing"});
-            const [swing] = await Promise.allSettled([mayLaunchSwing ? runSwing() : Promise.resolve(null)]);
+              (syncFailure === null && swingAdmissionError === null));
+            const admissionError = syncFailure ?? swingAdmissionError;
+            const showSwingFailure = (error: unknown, notLaunched: boolean) => {
+              if (!stopped()) updateStage(portfolio, "swing", {state:"failed", endedAt:new Date().toISOString(),
+                runStatus:notLaunched ? "Not launched" : "failed",
+                error:(notLaunched ? "Paid Swing not launched: " : "") + normalizeError(error)});
+            };
+            if (shouldRunCurrentStage("swing") && !mayLaunchSwing) showSwingFailure(admissionError, true);
+            const [swing, screens] = await Promise.allSettled([
+              mayLaunchSwing ? runSwing().catch(error => { showSwingFailure(error, false); throw error; }) : Promise.resolve(null),
+              runAssignedScreens(),
+            ]);
             if (swing.status === "fulfilled") generatedSwingRun = swing.value;
+            if (stopped()) {
+              if (generatedSwingRun) finishedStages.add("swing");
+              await stopIfRequested();
+              return;
+            }
             if (!shouldRunCurrentStage("swing")) completeSkippedStage(portfolio,"swing","Swing not selected");
             const sourceError = screens.status === "rejected" ? normalizeError(screens.reason) : screens.value.error;
             if (syncFailure !== null || swingAdmissionError !== null || sourceError || swing.status === "rejected") {
               recoverAfterSourceFailure = mergeSelected;
               const explanation = sourceError || (swing.status === "rejected" ? normalizeError(swing.reason) : normalizeError(syncFailure ?? swingAdmissionError));
               if (shouldRunCurrentStage("swing") && !mayLaunchSwing) {
-                updateStage(portfolio, "swing", {state:"failed", endedAt:new Date().toISOString(),
-                  runStatus:"Not launched", error:"Paid Swing not launched: " + explanation});
+                const admissionExplanation = normalizeError(admissionError);
+                showSwingFailure(admissionError, true);
                 if (syncFailure !== null) {
                   await recordAutoRebalanceStage(portfolio, "swing", "failed", {
-                    runStatus:"Not launched", endedAt:new Date().toISOString(), error:"Paid Swing not launched: " + explanation,
+                    runStatus:"Not launched", endedAt:new Date().toISOString(), error:"Paid Swing not launched: " + admissionExplanation,
                   });
-                } else continueAfterStageFailure("swing", new Error("Paid Swing not launched: " + explanation));
+                } else continueAfterStageFailure("swing", new Error("Paid Swing not launched: " + admissionExplanation));
               }
               if (syncFailure !== null) continueAfterStageFailure("sync", syncFailure);
               if (swing.status === "rejected") continueAfterStageFailure("swing", swing.reason);

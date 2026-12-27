@@ -251,34 +251,40 @@ async def test_browser_interruption_does_not_terminate_detached_screeners(audit_
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
-@pytest.mark.parametrize("status", ["queued", "running", "failed", "partial", None])
-async def test_swing_admission_rejects_incomplete_selected_screener(portfolio, status, monkeypatch):
+@pytest.mark.parametrize("status", ["queued", "running", "failed", "partial", "completed", None])
+async def test_swing_admission_never_reads_selected_screener_completion(portfolio, status, monkeypatch):
     from app.domains.scorecards import workflow_screeners
 
     db = AsyncMock()
     db.scalar.return_value = SimpleNamespace(details=json.dumps({"screen_ids": ["tight-base"]}))
-    result = {"tight-base": {"status": status}} if status is not None else {}
-    monkeypatch.setattr(workflow_screeners, "outputs", AsyncMock(return_value=result))
-    with pytest.raises(HTTPException, match="missing, incomplete or failed") as error:
-        await workflow_screeners.ensure_swing_screeners_ready(db, 7, 7001, portfolio, ["tight-base"])
-    assert error.value.status_code == 409
+    read = AsyncMock(return_value={"tight-base": {"status": status}} if status else {})
+    monkeypatch.setattr(workflow_screeners, "outputs", read)
+    await workflow_screeners.validate_swing_screener_selection(db, 7, 7001, portfolio, ["tight-base"])
+    read.assert_not_awaited()
 
 
 @pytest.mark.anyio
-async def test_swing_admission_accepts_exact_complete_batch_and_rejects_missing_or_different_batch(monkeypatch):
+@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
+async def test_swing_admission_freezes_selection_before_batch_and_rejects_different_selection(portfolio, monkeypatch):
     from app.domains.scorecards import workflow_screeners
 
     db = AsyncMock()
     db.scalar.return_value = SimpleNamespace(details=json.dumps({"screen_ids": ["tight-base"]}))
-    read = AsyncMock(return_value={"tight-base": {"status": "completed"}})
-    monkeypatch.setattr(workflow_screeners, "outputs", read)
-    await workflow_screeners.ensure_swing_screeners_ready(db, 7, 7001, "indmoney_us", ["tight-base"])
-    read.assert_awaited_once_with(db, 7, 7001)
     with pytest.raises(HTTPException, match="does not match"):
-        await workflow_screeners.ensure_swing_screeners_ready(db, 7, 7001, "indmoney_us", [])
+        await workflow_screeners.validate_swing_screener_selection(db, 7, 7001, portfolio, [])
+    with pytest.raises(HTTPException, match="Duplicate"):
+        await workflow_screeners.validate_swing_screener_selection(db, 7, 7001, portfolio, ["tight-base", "tight-base"])
     db.scalar.return_value = None
-    with pytest.raises(HTTPException, match="no frozen workflow batch"):
-        await workflow_screeners.ensure_swing_screeners_ready(db, 7, 7001, "india", ["tight-base"])
+    monkeypatch.setattr(workflow_screeners.fresh_scan, "request_for", AsyncMock(return_value=None))
+    for reader in ("read_library", "read_us_library"):
+        monkeypatch.setattr(workflow_screeners, reader, AsyncMock(return_value=(0, {"assigned": {"og": ["swing", "tight-base"]}})))
+    db.add = Mock()
+    await workflow_screeners.validate_swing_screener_selection(db, 7, 7001, portfolio, ["tight-base"])
+    intent = db.add.call_args.args[0]
+    assert intent.action == workflow_screeners.SWING_SELECTION
+    assert json.loads(intent.details) == {"screen_ids": ["tight-base"]}
+    with pytest.raises(HTTPException, match="selection changed"):
+        await workflow_screeners.validate_swing_screener_selection(db, 7, 7001, portfolio, ["unknown"])
 
 
 @pytest.mark.anyio
