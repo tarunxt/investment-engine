@@ -1,4 +1,5 @@
 import type { NativeThreatReceipt } from "./NativeThreatStage";
+import { formatApiTimestamp } from "@/lib/datetime";
 
 export const THREAT_RECOMMENDATIONS = ["No Exit Signal", "Monitor", "Urgent Exit Review", "Unverified"] as const;
 export type ThreatRecommendationState = typeof THREAT_RECOMMENDATIONS[number];
@@ -37,4 +38,20 @@ export function NewsCoverageSummary({receipt, universe = false}: {receipt?: Nati
     {receipt.published_at && counts ? <ul>{Object.entries(counts).map(([label, count]) => <li key={label}>{label}: {count}</li>)}</ul>
       : <p>News research checkpoints: {receipt.research_rows ?? 0}/{receipt.expected ?? "—"}</p>}
   </div>;
+}
+
+export type NewsReview = {channel: string; outcome: string; checked_at: string; window_start: string; window_end: string;
+  notes: string; urls: string[]; coverage_recorded?: boolean};
+export function NewsResearchDetails({reviews}: {reviews?: NewsReview[]}) {
+  if (!reviews?.length) return null;
+  return <details className="text-xs space-y-1">
+    <summary className="cursor-pointer underline">News search review ({reviews.length})</summary>
+    {reviews.map((review, index) => <div key={index} className="border-l pl-2 my-2">
+      <p className="font-medium">{review.channel === "independent_news" ? "Independent news" : review.channel === "issuer_ir" ? "Issuer press releases" : "Government press releases"} · {review.coverage_recorded ? "Full-window review recorded" : review.outcome}</p>
+      <p>Window {formatApiTimestamp(review.window_start)} – {formatApiTimestamp(review.window_end)}</p>
+      <p>Checked {formatApiTimestamp(review.checked_at)} · Native review only</p>
+      <p>{review.notes}</p>
+      <ul>{review.urls.filter(url => url.startsWith("https://")).map((url, i) => <li key={url}><a href={url} className="underline break-all" target="_blank" rel="noreferrer">Reviewed source {i+1}: {url}</a></li>)}</ul>
+    </div>)}
+  </details>;
 }

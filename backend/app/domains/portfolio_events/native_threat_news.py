@@ -160,7 +160,7 @@ def evaluate_row(expected, submitted, packet):
     else:
         coverage, recommendation = UNAVAILABLE, "Unverified"
     if coverage == UNAVAILABLE:
-        return {**row, "analysis": submitted.analysis}
+        return {**row, "analysis": submitted.analysis, "news_reviews": reviews, "research_digest": packet["digest"]}
     confidence = submitted.confidence if submitted.event_status in ("confirmed", "none") else "low"
     score = None
     if adverse and recommendation != "Unverified" and confidence and submitted.likelihood and submitted.impact is not None and submitted.event_status == "confirmed":

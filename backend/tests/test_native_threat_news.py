@@ -84,20 +84,32 @@ async def test_news_relay_both_triggers_no_collectors_and_immutable_receipt(nati
         assert claim.status_code == 200, claim.text
         claimed = next(r for r in claim.json()["requests"] if r["market"] == market)
     else:
-        # Exercise the same authenticated relay with a frozen Stage 2 roster.
-        # The existing integration suite separately proves workflow handoff.
-        from app.domains.scorecards import storage
+        # Admit using actual Stage 2 publication/handoff with offline source fixtures,
+        # exactly like the historic contract tests. No masked current-request fence.
+        from app.domains.scorecards import storage, router as scorecards
+        from app.domains.portfolio_events.native_threat_read import stage3_status
         from types import SimpleNamespace
+        portfolio = "india" if market == "india" else "indmoney_us"
+        capture = captures[market]
+        manifest = {"owner_id": 7, "portfolio": portfolio, "market": market, "sequence": 42, "snapshot_id": capture.id,
+                    "snapshot_selection": "latest", "snapshot_at": capture.captured_at.isoformat(), "as_of": NOW.isoformat(),
+                    "swing_job_ids": [], "stocks": [{"listing": "NSE:ABC" if market == "india" else "NASDAQ:ABC",
+                    "origin": "holding", "isin": ISIN, "identity": US_IDENTITY}],
+                    "unresolved": [{"origin": "contender", "reason": "Share class unavailable"}]}
+        monkeypatch.setattr(scorecards, "publish_manifest", AsyncMock(return_value=manifest))
+        monkeypatch.setattr("app.domains.scorecards.rebalance_identity.merge_dual_venues", AsyncMock(return_value=manifest))
+        monkeypatch.setattr("app.domains.scorecards.screener_parameters.initialize", AsyncMock())
         async with sessions() as db:
-            workflow = await db.scalar(select(storage.Workflow).where(storage.Workflow.portfolio == ("india" if market == "india" else "indmoney_us")))
-            assert workflow is not None
-            row = {**ROW, "listing": "NSE:ABC" if market == "india" else "NASDAQ:ABC", "identity": ISIN if market == "india" else US_IDENTITY}
-            request_id = await relay.enqueue(db, owner=7, market=market, trigger="stage2", key=f"news-stage-{market}",
-                now=NOW, rows=[row, {"listing": "Unverified contender 2", "identity": None, "held": False}],
-                capture=captures[market], workflow=workflow, revision=SimpleNamespace(id=42))
+            workflow = await db.scalar(select(storage.Workflow).where(storage.Workflow.portfolio == portfolio))
+            workflow.status = "running"
             await db.commit()
-        # Isolate this relay fixture from the independently tested Stage2 revision handoff.
-        monkeypatch.setattr(relay, "request_is_current", AsyncMock(return_value=True))
+            body = scorecards.Publication(sequence=42, request_key="workflow-42", swing_job_ids=[], include_run_parameters=True)
+            record = await scorecards.publish(portfolio, body, db, SimpleNamespace(id=7))
+            assert (await scorecards.publish(portfolio, body, db, SimpleNamespace(id=7)))["id"] == record["id"]
+            queued = await stage3_status(db, 7, market, 42)
+            assert queued["revision_id"] == record["id"] and queued["expected"] == 2
+            assert queued["score_version"] == news.VERSION
+            request_id = queued["request_id"]
         claim = await client.post("/portfolio-threat-relay/claim", json={"request_id": request_id, "trigger": "stage2"})
         assert claim.status_code == 200, claim.text
         claimed = claim.json()["requests"][0]
@@ -136,3 +148,39 @@ async def test_news_relay_both_triggers_no_collectors_and_immutable_receipt(nati
         assert len(stored.result["rows"]) == claimed["expected"]
         assert all(r["score"] is None and not r.get("alert") for r in stored.result["rows"])
     forbidden.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_real_expired_news_lease_retry_preserves_research(native, monkeypatch):
+    monkeypatch.setattr(relay, "NEW_REQUEST_VERSION", news.VERSION)
+    sessions, _, client = native
+    initial = (await client.post("/portfolio-threat-relay/claim", json={"trigger":"periodic"})).json()["requests"][0]
+    route = "/portfolio-threat-relay/requests/" + initial["request_id"]
+    scope = {k: initial[k] for k in ("lease", "roster_digest", "market", "revision_id")}
+    row = initial["rows"][0]
+    checkpoint = {**{k: row[k] for k in ("row_id","listing","identity")}, "sources": [], "reviews": [{
+        "channel":"independent_news", "outcome":"unavailable", "window_start":(NOW-timedelta(days=7)).isoformat(),
+        "window_end":NOW.isoformat(), "checked_at":NOW.isoformat(), "urls":[],
+        "notes":"No public independent news endpoint could be inspected in this offline fixture."}]}
+    first = await client.post(route+"/ready",json={**scope,"research_rows":[checkpoint]})
+    assert first.status_code == 200
+    old_digest = first.json()["research_digests"]["1"]
+    async with sessions() as db:
+        request = await db.get(Request, initial["request_id"])
+        request.lease_until = NOW-timedelta(seconds=1)
+        await db.commit()
+    retried = (await client.post("/portfolio-threat-relay/claim",json={"request_id":initial["request_id"]})).json()["requests"][0]
+    assert retried["lease"] != initial["lease"] and retried["attempts"] == 2
+    assert (await client.post(route+"/publish",json={**scope,"score_version":news.VERSION,"rows":[]})).status_code == 409
+    scope["lease"] = retried["lease"]
+    resumed = await client.post(route+"/ready",json={**scope,"resume_rows":["1"]})
+    assert resumed.json()["research_packet"]["1"]["digest"] == old_digest
+    report = submission(row, status=news.UNAVAILABLE, event_status="none", recommendation="Unverified",
+        event=None, source_urls=[], impact=None, likelihood=None, confidence=None, research_digest=old_digest).model_dump(mode="json")
+    result = await client.post(route+"/publish",json={**scope,"score_version":news.VERSION,"rows":[report]})
+    assert result.status_code == 200, result.text
+    assert result.json()["news_coverage"][news.UNAVAILABLE] == 1
+    async with sessions() as db:
+        request = await db.get(Request,initial["request_id"])
+        assert request.result["rows"][0]["news_reviews"][0]["outcome"] == "unavailable"
+        assert not request.result["rows"][0].get("alert")

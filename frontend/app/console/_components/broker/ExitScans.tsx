@@ -10,7 +10,7 @@ import { formatDuration } from "@/components/shared/WorkflowStageTile";
 import { NativeThreatReceiptMetrics, nativeHoldingCoverage } from "@/components/shared/NativeThreatReceiptMetrics";
 import type { ProtectiveShadowProposal } from "@/lib/independentScorecards";
 import type { CoverageIndex, QualificationDiagnostics } from "@/lib/nativeThreatCoverageChecklist";
-import { NEWS_ASSESSMENT, NEWS_LIMITATION, NewsCoverageSummary, ThreatRecommendation, ThreatRecommendationSummary } from "@/components/shared/ThreatRecommendation";
+import { NEWS_ASSESSMENT, NEWS_LIMITATION, NewsCoverageSummary, NewsResearchDetails, ThreatRecommendation, ThreatRecommendationSummary, type NewsReview } from "@/components/shared/ThreatRecommendation";
 import { ThreatCoverageChecklist } from "@/components/shared/ThreatCoverageChecklist";
 
 export type ExitMarket = "india" | "us";
@@ -32,7 +32,7 @@ type NativeThreatAlert = {
   published_at: string; recorded_at: string; request_id: string;
 };
 type NativeAssessment = {
-  assessment_type?: string; news_status?: string; news_score?: number | null; news_severity?: string | null; event?: string | null; event_status?: string; likelihood?: number | null; impact?: number | null;
+  assessment_type?: string; news_status?: string; news_score?: number | null; news_severity?: string | null; event?: string | null; event_status?: string; likelihood?: number | null; impact?: number | null; news_reviews?: NewsReview[];
   recommendation: string; score: number | null; severity: string | null; confidence: string | null;
   analysis: string; recorded_at: string; request_id: string;
   quality?: "complete" | "provisional" | "unassessed";
@@ -283,7 +283,7 @@ export function ExitScans({market}: {market: ExitMarket}) {
           <thead className="bg-slate-50"><tr>{["Holding / listing identity","Threat Score","Recommendation","Assessment and evidence"].map(label=><th key={label} className="p-2">{label}</th>)}</tr></thead>
           <tbody>{data.rows.map((row, i) => <tr key={`${row.listing}:${row.identity ?? i}`} className="border-t border-slate-200 align-top">
             <td className="p-2"><strong>{row.listing}</strong><small className="block">{row.identity ?? row.identity_reason}</small></td>
-            <td className="p-2">{row.threat_assessment?.assessment_type === NEWS_ASSESSMENT ? (row.threat_assessment.news_score == null ? "Unavailable" : `${row.threat_assessment.news_score}/100 (news)`) : row.threat_score ?? "Unavailable"}</td><td className="p-2"><ThreatRecommendation value={row.threat_assessment?.recommendation ?? row.threat_status}/></td>
+            <td className="p-2">{row.threat_assessment?.assessment_type === NEWS_ASSESSMENT ? (row.threat_assessment.news_score == null ? "Unavailable" : `${row.threat_assessment.news_score}/100 (news)`) : row.threat_score ?? "Unavailable"}</td><td className="p-2"><ThreatRecommendation value={row.threat_assessment?.recommendation ?? row.threat_status}/>{row.native_threat_alert && <p className="mt-1 text-xs">Existing independently authorized alert: <ThreatRecommendation value="Urgent Exit Review"/></p>}</td>
             <td className="p-2 space-y-2">
               {row.threat_assessment && <div><p className="text-xs">{row.threat_assessment.analysis}</p><details><summary>{row.threat_assessment.assessment_type ?? "Native ChatGPT assessment"} · {time(row.threat_assessment.recorded_at)}</summary>
                 {row.threat_assessment.assessment_type === NEWS_ASSESSMENT && <><p>{row.threat_assessment.news_status} · {NEWS_LIMITATION}</p><p>{row.threat_assessment.event} · {row.threat_assessment.event_status}</p><p>Severity: {row.threat_assessment.news_severity ?? "Unverified"} · Confidence: {row.threat_assessment.confidence ?? "Unverified"} · Likelihood: {row.threat_assessment.likelihood ?? "—"}/5 · Impact: {row.threat_assessment.impact ?? "—"}/5</p></>}
@@ -293,7 +293,7 @@ export function ExitScans({market}: {market: ExitMarket}) {
                 {row.threat_assessment.sources.map((source, index) => <p key={`${source.url}:${index}`}>
                   {source.fact}{source.excerpt && <span className="block">{source.excerpt}</span>} · {source.published_at ? time(source.published_at) : source.publication_date_text ?? "Unverified date"} · Checked {time(source.checked_at)} · {source.url?.startsWith("https://") && <a href={source.url} target="_blank" rel="noreferrer" className="underline">{source.archive_match ? "Archived primary evidence" : source.source_quality ?? "Unqualified research source"}</a>}{source.rejection && <span> · {source.rejection}</span>}
                 </p>)}
-              </details><ThreatEvidenceContext records={row.threat_assessment.coverage_context} checks={row.threat_assessment.coverage_context_checks}/>{row.threat_assessment.assessment_type !== NEWS_ASSESSMENT && <ThreatCoverageChecklist market={market} row={{...row.threat_assessment, identity: row.identity}}/>}</div>}
+              </details><ThreatEvidenceContext records={row.threat_assessment.coverage_context} checks={row.threat_assessment.coverage_context_checks}/>{row.threat_assessment.assessment_type === NEWS_ASSESSMENT && <NewsResearchDetails reviews={row.threat_assessment.news_reviews}/>} {row.threat_assessment.assessment_type !== NEWS_ASSESSMENT && <ThreatCoverageChecklist market={market} row={{...row.threat_assessment, identity: row.identity}}/>}</div>}
               {row.filings.length > 0 && <details><summary>{row.filings.length} historical notices</summary>{row.filings.map((evidence, j) => <EvidenceDetails key={j} evidence={evidence}/>)}</details>}
               {!row.threat_assessment && !row.filings.length && "No matching saved evidence"}
             </td>

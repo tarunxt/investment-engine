@@ -11,7 +11,7 @@ import { getStageLedgerTone, stageTileBorder, type StageInfo } from "./WorkflowS
 import { WorkflowTileHeader } from "./WorkflowTileMenu";
 import type { CoverageIndex, QualificationDiagnostics } from "@/lib/nativeThreatCoverageChecklist";
 import { ThreatCoverageChecklist } from "./ThreatCoverageChecklist";
-import { NEWS_ASSESSMENT, NEWS_LIMITATION, NewsCoverageSummary, ThreatRecommendation, ThreatRecommendationSummary, type NewsCoverage, type RecommendationCounts } from "./ThreatRecommendation";
+import { NEWS_ASSESSMENT, NEWS_LIMITATION, NewsCoverageSummary, NewsResearchDetails, ThreatRecommendation, ThreatRecommendationSummary, type NewsCoverage, type NewsReview, type RecommendationCounts } from "./ThreatRecommendation";
 
 const labels = {
   waiting: "Awaiting Stage 2",
@@ -55,7 +55,7 @@ export function ThreatEvidenceContext({records, checks}: {records?: ThreatContex
 export type NativeThreatAssessment = {
   row_id: string;
   assessment_type?: string; news_status?: string; news_limitation?: string; news_score?: number | null; news_severity?: string | null;
-  event?: string | null; event_status?: string; likelihood?: number | null; impact?: number | null;
+  event?: string | null; event_status?: string; likelihood?: number | null; impact?: number | null; news_reviews?: NewsReview[];
   listing: string;
   identity: string | null;
   held: boolean;
@@ -264,6 +264,7 @@ export function NativeThreatRows({rows, market}: {rows: NativeThreatAssessment[]
         <td className="p-2">{row.assessment_type === NEWS_ASSESSMENT && <><p className="text-xs font-semibold">{NEWS_ASSESSMENT}</p><p className="text-xs">{NEWS_LIMITATION}</p>{row.event && <p>{row.event} · {row.event_status}</p>}<p className="text-xs">{row.news_severity && `Severity: ${row.news_severity} · `}{row.likelihood != null && `Likelihood: ${row.likelihood}/5 · `}{row.impact != null && `Impact: ${row.impact}/5`}</p></>}<p>{row.analysis}</p>{row.coverage_note && <p className="text-xs">{row.coverage_note}</p>}{row.coverage_gap && <p className="text-xs">{row.coverage_gap}</p>}
           {!!row.coverage_indices?.length && <details><summary>Official index coverage</summary>{row.coverage_indices.map((index, i) => <p className="text-xs" key={i}>{index.channel} · {index.complete && index.documents_complete ? "Covered" : "Limited"} · {index.reason} · Checked {formatApiTimestamp(index.checked_at)} {index.source_url?.startsWith("https://") && <a className="underline" href={index.source_url} target="_blank" rel="noreferrer">Index</a>}</p>)}</details>}{row.changes && <p className="text-xs">{row.changes}</p>}
           <ThreatEvidenceContext records={row.coverage_context} checks={row.coverage_context_checks}/>
+          {row.assessment_type === NEWS_ASSESSMENT && <NewsResearchDetails reviews={row.news_reviews}/>}
           {row.assessment_type !== NEWS_ASSESSMENT && <ThreatCoverageChecklist market={market} row={row}/>}
           {!!row.sources.length && <details>
             <summary className="cursor-pointer underline">{row.sources.length} {row.sources.length === 1 ? "source" : "sources"}</summary>
