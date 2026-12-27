@@ -115,8 +115,8 @@ from test_auto_rebalance_audit_durability import anyio_backend, audit_db
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
-async def test_partial_revision_persists_own_source_and_never_promotes_failed_workflow(audit_db, monkeypatch, portfolio):
+@pytest.mark.parametrize("portfolio,retrospective", [("india", False), ("indmoney_us", False), ("indmoney_us", True)])
+async def test_partial_revision_persists_own_source_and_never_promotes_failed_workflow(audit_db, monkeypatch, portfolio, retrospective):
     from datetime import datetime, timedelta, timezone
     import json
     from unittest.mock import AsyncMock
@@ -148,7 +148,15 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
     identity = {"instrument": "NASDAQ:HELD", "symbol": "HELD", "listing_mic": "XNAS",
                 "security_id": "SEC:1:HELD", "share_class": "common"}
     new_identity = {**identity, "instrument": "NASDAQ:NEW", "symbol": "NEW", "security_id": "SEC:2:NEW"}
-    monkeypatch.setattr(universe, "read_verified_listings", lambda _: {"listings": [identity]})
+    monkeypatch.setattr(universe, "read_verified_listings", lambda _: {"listings": [] if retrospective else [identity]})
+    from app.domains.scorecards import us_official_identity
+    proof = {"snapshot_sha256": "c"*64, "observed_at": now.isoformat()}
+    replay = AsyncMock(return_value=[
+        {"identity": {**identity, "share_class": "HELD"}, "identity_proof": proof},
+        {"identity": {**identity, "instrument": "NASDAQ:OUTSIDE", "symbol": "OUTSIDE",
+                      "security_id": "SEC:3:OUTSIDE", "share_class": "OUTSIDE"}, "identity_proof": proof}
+    ])
+    monkeypatch.setattr(us_official_identity, "retrospective_identity_rows", replay)
     # No external identity recovery or active broker sync may be reached.
     monkeypatch.setattr(universe, "add_us_input_directory", AsyncMock(side_effect=AssertionError("network identity lookup")))
     monkeypatch.setattr(board, "read_board", AsyncMock(return_value={"version": 1, "enabled": [csv_scorecard.CARD]}))
@@ -224,6 +232,18 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         assert revision.manifest["stage2_coverage"]["failed"] == 1
         assert revision.manifest["stage2_coverage"]["snapshot_age_at_sync_seconds"] == 1
         assert revision.manifest["stage2_coverage"]["admitted"] == 2
+        if retrospective:
+            replay.assert_awaited_once()
+            assert replay.await_args.args[2] == {"HELD"}
+            receipt = revision.manifest["retrospective_identity"]
+            assert receipt["receipts"] == {"NASDAQ:HELD": proof}
+            assert receipt["original_completed_at"] == now.isoformat()
+            assert "not original-run evidence or market-cap data" in final.result_json["stage2_coverage"]["reason"]
+            assert final.result_json["stage2_coverage"]["retrospective_identity"] == receipt
+            assert all(row["listing"] != "NASDAQ:OUTSIDE" for row in revision.manifest["stocks"])
+        else:
+            replay.assert_not_awaited()
+            assert "retrospective_identity" not in revision.manifest
         assert len(final.result_json["rows"]) == 2
         assert final.result_json["analysis_only"]
         assert any(row["final"] is not None for row in final.result_json["rows"])
