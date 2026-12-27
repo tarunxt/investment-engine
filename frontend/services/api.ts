@@ -952,7 +952,13 @@ class apiServiceClass implements IApiService {
   }
 
   getProfile(): Promise<import("@/types/api").ProfilePreferencesResponse> {
-    return this.get<import("@/types/api").ProfilePreferencesResponse>(URLs.auth.getProfile());
+    return this.get<import("@/types/api").ProfilePreferencesResponse>(URLs.auth.getProfile(), { cache: "no-store" });
+  }
+
+  updateThemePreference(theme: import("@/lib/theme").ThemePreference): Promise<{ theme_preference: import("@/lib/theme").ThemePreference }> {
+    return this.put<{ theme_preference: import("@/lib/theme").ThemePreference }>(
+      URLs.auth.updateThemePreference(), { theme_preference: theme },
+    );
   }
 
   /**

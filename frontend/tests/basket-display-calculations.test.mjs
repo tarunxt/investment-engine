@@ -2726,3 +2726,61 @@ test('parallel presentation preserves frozen allocation values and availability 
    assert.equal((cards.match(/>Unavailable</g)??[]).length,2);
  }
 });
+
+const {reconcileRawExits} = load('../lib/basketExitReconciliation.ts');
+for (const market of ['NSE','NASDAQ']) {
+  test(`raw exits reconcile independently from buys and refined exits (${market})`, () => {
+    const id = s => `${market}:${s}`;
+    const raw = new Set(['A','B','C','D','E','F'].map(id));
+    const blocker = code => ({code,reason:code});
+    const reviews = {
+      [id('A')]: {decision:'Hold',reason:'No material deterioration',exit_blockers:[blocker('stage4_exit'),blocker('threat')]},
+      [id('B')]: {decision:'Manual Review',reason:'Verified support break — urgent exit review',exit_blockers:[blocker('stage4_exit'),blocker('threat'),blocker('threat')]},
+      [id('C')]: {decision:'Trim',reason:'Qualified',exit_blockers:[]},
+      [id('E')]: {decision:'Trim',reason:'No verified quote',exit_blockers:[]},
+      [id('F')]: {decision:'Hold',reason:'Legacy missing evidence'},
+    };
+    const trades = [{listing:id('A'),side:'BUY'},{listing:id('C'),side:'SELL'},
+      {listing:id('C'),side:'SELL'},{listing:id('G'),side:'SELL'}];
+    const before = structuredClone(reviews);
+    const result = reconcileRawExits(raw,trades,reviews);
+    assert.deepEqual({...result,blockers:undefined},{raw:6,matchingSells:1,outsideRawSells:1,
+      hold:1,manualReview:1,urgentReview:1,otherNotSelectable:1,unavailable:2,blockers:undefined});
+    assert.deepEqual(result.blockers.map(({code,count})=>[code,count]),[['stage4_exit',2],['threat',2]]);
+    assert.equal(result.raw,result.matchingSells+result.hold+result.manualReview+result.otherNotSelectable+result.unavailable);
+    assert.deepEqual(reviews,before);
+  });
+}
+test('all 29 raw exits remain non-selectable with Hold signals and missing threat/thesis evidence',()=>{
+  const raw = new Set(Array.from({length:29},(_,i)=>`NSE:FIXTURE${i}`));
+  const rows = Object.fromEntries([...raw].map((listing,i)=>[listing,{
+    decision:i<4?'Hold':'Manual Review', reason:i===28?'Verified support break — urgent exit review':'Fixture',
+    exit_blockers:['stage4_exit','threat','thesis'].map(code=>({code,reason:code})),
+  }]));
+  const result = reconcileRawExits(raw,[],rows);
+  assert.equal(result.matchingSells,0);
+  assert.equal(result.hold,4);
+  assert.equal(result.manualReview,25);
+  assert.equal(result.urgentReview,1);
+  assert.equal(result.unavailable,0);
+  assert.deepEqual(result.blockers.map(row=>row.count),[29,29,29]);
+});
+test('empty and absent guard evidence are distinct from eligibility',()=>{
+  assert.equal(reconcileRawExits(new Set(),[],{}).raw,0);
+  const result = reconcileRawExits(new Set(['NSE:A']),[],{});
+  assert.equal(result.unavailable,1);
+  assert.equal(result.matchingSells,0);
+  assert.equal(result.hold,0);
+});
+
+test('shared basket readiness and blocker dialog use the same distinct raw exit cohort',()=>{
+  const source=readFileSync(new URL('../app/console/dashboard/_components/RebalanceWorkflowSections.tsx',import.meta.url),'utf8');
+  const settings=readFileSync(new URL('../components/BasketChurnSettings.tsx',import.meta.url),'utf8');
+  assert.match(source,/const rawExitListings = new Set/);
+  assert.match(source,/reconcileRawExits\(rawExitListings, \(churn.previewActive \? candidateRows : selectableRows\)/);
+  assert.match(source,/rawSellListings=\{rawExitsReady \? rawExitListings : undefined\}/);
+  assert.match(source,/aria-label="Raw exit reconciliation"/);
+  assert.match(source,/const rawExitsReady = !scoreRevision\?\.preview/);
+  assert.match(settings,/useState\(Boolean\(rawSellListings\?\.size\)\)/);
+  assert.match(settings,/Missing review rows are not clear checks/);
+});

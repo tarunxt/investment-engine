@@ -153,3 +153,19 @@ def test_verified_new_bse_listing_is_exact_and_does_not_qualify_short_history():
     result = safe_details({"listing_date_receipts": [receipt]})
     assert result["listing_date_receipts"] == [receipt]
     assert "token=" not in str(safe_details({"url": receipt["listing_sources"][0]["url"] + "?token=secret"}))
+
+
+def test_shared_archive_preparation_uses_exact_date_identity_only_in_chart_window():
+    from app.domains.scorecards.india_tight_base_identity import archive_identities_on
+
+    roster = {"NSE:KAPSTON": "INE542Z01036", "BSE:KAPSTON": "INE542Z01036",
+              "NSE:GNRL": "INE000A01010"}
+    # Deliberately unsorted, and exact venue/ISIN must both agree.
+    window = {"2026-12-24": "", "2026-12-09": "", "2026-12-10": ""}
+    previous = archive_identities_on(roster, window, "2026-12-09")
+    assert previous["NSE:KAPSTON"] == "INE542Z01028"
+    assert previous["BSE:KAPSTON"] == roster["BSE:KAPSTON"]
+    assert previous["NSE:GNRL"] == roster["NSE:GNRL"]
+    assert archive_identities_on(roster, window, "2026-12-10") == roster
+    assert archive_identities_on(roster, window, "2026-06-23") == roster
+    assert roster["NSE:KAPSTON"] == "INE542Z01036"

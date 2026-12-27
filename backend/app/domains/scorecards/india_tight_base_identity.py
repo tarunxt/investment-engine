@@ -112,6 +112,17 @@ def split_transitions(identities, schedule):
             if identities.get(listing) == split.new_isin and start < split.effective <= end}
 
 
+def archive_identities_on(identities, schedule, day):
+    """Use the same exact transition window as the chart reader, never an alias."""
+    from .og_chart_advice import CHANNEL_HISTORY_SESSIONS
+
+    window = dict(sorted(schedule.items())[-CHANNEL_HISTORY_SESSIONS:])
+    if day not in window:
+        return identities
+    return {**identities, **{key: split.isin_on(day)
+                             for key, split in split_transitions(identities, window).items()}}
+
+
 async def read_bars(db, identities, schedule, observed, splits):
     current = await market_archive.read_bars(db, "india", identities, schedule, observed)
     if not splits:

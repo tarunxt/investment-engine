@@ -209,6 +209,34 @@ AWS Core production evidence (26 Dec): SSM `a435495c-d25b-4af4-9843-6730d8ec8236
 
 Current verified runtime: prior #1969, release #2735, backend `5bf203ee89702f4ebb89cd50a3c118338f79c2ba`; exact issuer/venue reconciliation and safe bounded scheduler, but no trusted cap roster. Full alternate source, successful US workflow and downstream release acceptance remain OPEN/BLOCKED. CAP1 prevention is not a production recovery assertion.
 
+### 27 Dec 2026 ID1 — US listing-directory / exact identity incident (#193)
+
+Frozen before implementation (all gates required for closure; no new paid API/model,
+broker orders, security changes, historical rewrite, or containment relaxation):
+
+| ID | Acceptance | Initial evidence |
+|---|---|---|
+| ID1-A | Confirm the US #193 incident, all mandatory source attempts and exact served SHA; distinguish capitalisation roster from identity-only directory. | US #193 failed, India #362 completed; SSM 45445623-2c0b-4486-b965-70a037d2e721 confirms timeouts for all three venues, SEC ok, capture 6581. |
+| ID1-B | Independently verify official current-session Nasdaq Trader and SEC listing identity, exact symbol, venue/MIC, issuer, security/share class, exclusion of non-equity/test/ETF/ambiguous and conflicting rows; retain source receipt and freshness; no model guesses. | Open |
+| ID1-C | Bounded shared identity acquisition with strict cache validation, explicit failure, no cap dependency; existing configured owner mappings and archived frozen-only behavior unchanged; verify identity recovery, CSV, basket read and periodic consumers without enabling orders. | Open |
+| ID1-D | Complete current capitalization and class-qualified three-venue roster, not an identity-only fallback, then all three rule screens, immutable same-run merge, four rule scorecards and final/preview. No paid rerun, no trade. | Blocked by upstream capitalization directory; CAP1 remains mandatory. |
+| ID1-E | Exact-head tests/CI, deployed SHA and service/recovery scheduler health; live US and India (unchanged source, same routes, refresh, stage status, persistence, both basket previews), no active-run disruption. | Open |
+| ID1-F | Extend recurrent checks, both canonical Masters and affected PDF controls; document exact receipts, unresolved sources and acceptance status without closing CAP1. | Open |
+
+Public source read-only SSM 376614ae-241e-4a6d-a6e7-3e3303268c1f at 12:49 IST returned HTTP 200 for both official text files: NASDAQ 5,586 records, SHA-256 8f44ea58093421218a3e734e6dc01ee1186188303cfdc1fa8355ed17a8751db0; otherlisted 7,718 records, SHA-256 3cfbf2ca4f4eec516238d14caa7e8b7713fa5b7deea7df106ba28bc24d82b009. Both file trailers are 24 Dec 18:01 ET (latest completed US session). These bytes supply listing metadata only. Candidate must prove the exact SEC intersection and current holdings coverage before release. All capitalization, frozen historical inputs, stage eligibility and execution guards remain unchanged.
+The in-memory exact parser on current production-source bytes (SSM 88182196-3bb6-44bd-993d-5f0c4f5de6f4, 12:51 IST) independently joined 3,173 NASDAQ, 1,870 NYSE and 250 NYSE American explicit common/ordinary security identities (5,293 total), canonical SEC payload SHA 960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd, snapshot c057aca422cbccf841f78c32eb30bdce525f808fea07fc2437d19989db726dd8. Zero rows included cap or price. This is a real-source parser proof, not a deployed runtime or full roster. Six offline isolated source/receipt tests passed; full CI and live saved-input acceptance remain mandatory.
+
+Final candidate isolated test count: 8/8 (including cache fast path and corrupt-cache/provider-failure cooldown); full repository CI still required.
+
+
+### 27 Dec 2026 ID1 follow-up — explicit filing-cover evidence
+
+SSM 7ee55f24-d478-404b-844d-8116e90de5cc independently retrieved SEC issuer 1403161 and the 5 Nov 2026 10-K (accession 0001403161-26-000134). The exact same iXBRL context c-2 binds V, New York Stock Exchange and Class A Common Stock. Other contexts list senior notes; never infer equity status from issuer or venue alone. SSM 1d4d1b0d-2066-4389-ac4c-c22dfcfcdeae (13:18 IST) ran the exact proposed pure parser and cover validator on current official source bytes. All 5,293 previously qualified identities remain; 455 unclassified candidates are **not** eligible without additional proof. The specifically requested NYSE:V resolved to SEC:1403161:V, XNYS; filing SHA-256 ab537fcaa69796e4e6f8756aa1006a190cd8f97545958c68a98b7e3f28ed8461, source snapshot SHA-256 04f7937965f0dfefe4352bde9806e2f3649b69d84455a7eac3ac0471bd28e2e3. The official exchange files are unchanged from the earlier 24/25 saved snapshot #151 comparison. Combining the independently verified remaining listing with that comparison addresses all 25 saved identities at source-evidence level; not a new broker sync, deployed runtime or complete workflow assertion.
+
+Prevention: only resolve exact requested simple aliases from a current coherent exchange and SEC issuer intersection; require a fresh periodic SEC filing with the symbol, common-equity title and matching venue in a single unambiguous context. Exclude debt, unverified class, ETF/test/duplicate/conflicting results, stale/future filings and arbitrary archive URLs. Use the existing SEC fleet rate limiter, holdings-first order, maximum 64 cache lookups and four new targeted filing fetches per request, bounded eight-second supplemental wait and checksummed positive cache with negative retry cooldown. Never fetch all unclassified listings, use name guesses, alter frozen manifests, provider permissions, risk gates, caps, orders or India routing. Test individual listing evidence, shared merge, CSV mapped symbols, display mapping, periodic recovery, cache corruption/failure, and preservation of source evidence. Thirteen isolated tests passed, including progression beyond cached candidates and holdings-first ordering.
+
+CAP1 independent blocker remains: Distill declined free full coverage, Shibui reply pending; SimFin documents delayed free bulk history and around 5,000 US stocks, insufficient proof of full fresh eligible coverage. No alternative provider activated or paid calls made. Neither SEC cover nor Nasdaq Trader is cap data. ID1-D remains open even if independent identity component is deployed successfully; require exact-head CI, safe current release and actual authenticated production regression before closing ID1-B/C/E.
+
 ### India #360 — independent source-identity and chart baseline (26 December 2026)
 Read-only AWS SSM receipts `bb647bb7-12de-4615-a8c0-858f1551fb3f`, `bc4910dc-e80c-4064-af7d-4f880fad5ff3`, `53c9955b-a1ef-4d84-b1a8-48cc6cd07c0a`. Original records and merge-pinned chart revisions preserved.
 - Original 13 unlinked rows were for Trend & Pullback capture 6515, distinct from Tight Base (19) and Base & Reclaim (1). Across all three: 33 occurrences, 23 unique source NSE codes. The 12/24 saved universe manifest (observed 10:20:18.663923 UTC) verifies 20 distinct IV/RR instruments excluded by the existing NSE equity-series allowlist. Of the 13 Trend rows, 11 are IV/RR, MOTHERSON is absent from the exact saved NSE manifest, DALMIASUG reports a conflicting issuer/name. SPICEJET is additionally absent in Tight Base; no BSE substitution. This is identity evidence, not a change to eligibility.
@@ -262,3 +290,33 @@ Eight full charts verified, one genuine short history, 11 other gaps pending
 before safe corrected publication. Neither new release nor full all-stage log
 acceptance is claimed. No paid API, order, containment change or historical
 rewrite. Exact PR evidence: issue comments 8099282399, 8099407944.
+
+### 27 December — India #362 follow-up acceptance (open, not deployed)
+The three live saved inputs were Trend 6593 / pinned revision 6603, Tight Base
+6589 / 6600, Base & Reclaim 6586 / 6597. At the UI inspection the captures
+reported 14/6/4 chart-gap occurrences (19 distinct listings), 12/19/1 unlinked
+rows and 18/12/5 separately insufficient histories. The latest batches
+reported 237/70/97 needed session files, eight attempts each and zero matched
+files; these are not proof of missing market history. Retain the original
+captures and the 127-session/identity/volume/action-basis gates.
+
+Acceptance CX-362-1..6 in PR comment 8119221685: reconcile every chart and
+listing row to exact public evidence, distinguish genuine ineligibility;
+reuse the 400-session shared closing archive; preserve original cutoffs and
+append-only revision linkage; verify full India/US Stage 2–4 and order preview
+with zero paid calls/orders; update the audit workbooks/PDF after independent
+production evidence. US free current-cap coverage remains the separate #1994
+gate; do not classify either market green from saved partial results.
+
+Engineering: retain the existing eight-file budget and five-minute negative
+cooldown. A seven-day per-venue/date scheduling receipt (not candle evidence)
+rotates unattempted/least-recent dates before repeated failures; explicit
+latest-close priority and exact-roster negative caching remain. Use the
+verified same-venue split mapping for pending shared archive preparation and
+catch-up within the existing chart decision window; canonical current ISIN
+is used for admission-date checks, historical ISIN only for exact session
+parsing. Existing immutable close receipts are not overwritten. Regression:
+237 pending dates with eight attempts per sweep, no starvation under expired
+cooldowns; malformed markers and explicit close priority; exact pre/post
+split, no venue/identity alias, shared scheduled and manual archive parity.
+Pure isolated tests pass; integrated CI and production acceptance pending.

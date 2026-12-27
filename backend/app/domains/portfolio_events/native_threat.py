@@ -196,7 +196,7 @@ async def enqueue_from_scorecard(db, workflow, revision):
 async def periodic_rows(db, owner, market, capture, now):
     from .exit_read import saved_roster
 
-    rows, identity_proofs = [], {}
+    rows, identity_proofs, identity_diagnostics = [], {}, {}
     if capture and valid_capture(capture, market):
         holdings, gaps, records = await saved_roster(db, owner, market, capture)
         if market == "us" and gaps:
@@ -215,19 +215,25 @@ async def periodic_rows(db, owner, market, capture, now):
                 # Prefer the two independently matching SEC official records.
                 # Keep the existing wider directory fallback for any remaining
                 # unresolved rows. Neither modifies the broker identity registry.
-                secured = await sec_identity_rows([(venue, symbol) for venue, symbol in requested if symbol in pending])
+                secured = await sec_identity_rows([(venue, symbol) for venue, symbol in requested if symbol in pending],
+                                                  diagnostics=identity_diagnostics)
                 admitted = admit_verified_inputs(registry, requested, secured, "SEC directory and issuer submissions")
                 identity_proofs = {item["identity"]["instrument"]: item["identity_proof"] for item in secured
                                    if item["identity"]["instrument"] in admitted}
-                if missing_symbols(registry, requested):
-                    directory, _ = await directory_for("us", owner, now)
+                if remaining := missing_symbols(registry, requested):
+                    directory, _ = await directory_for("us", owner, now, requested_symbols=remaining)
                     admitted.update(admit_verified_inputs(registry, requested, directory, "Nasdaq and SEC equity directories"))
                 if admitted:
                     holdings, gaps = snapshot_holdings_with_gaps(capture, market, registry)
         rows = [{"listing": row.listing, "identity": row.identity, "held": True,
                  **({"identity_proof": identity_proofs[row.listing]} if row.listing in identity_proofs else {})}
                 for row in holdings]
-        rows += [{"listing": row["listing"], "identity": None, "held": True, "gap": row["reason"]} for row in gaps]
+        reasons = {f"{venue}:{symbol}": ("SEC issuer pair verified but exact roster admission remains unresolved"
+                   if reason == "Exact SEC directory and issuer identity verified" else reason)
+                   for (venue, symbol), reason in identity_diagnostics.items()}
+        rows += [{"listing": row["listing"], "identity": None, "held": True, "gap": row["reason"],
+                  **({"identity_resolution_gap": reasons[row["listing"]]} if row["listing"] in reasons else {})}
+                 for row in gaps]
     elif capture and isinstance(capture.holdings, list):
         rows = [{"listing": f"Unverified holding row {index}", "identity": None, "held": True}
                 for index in range(1, max(len(capture.holdings), capture.holdings_count) + 1)]

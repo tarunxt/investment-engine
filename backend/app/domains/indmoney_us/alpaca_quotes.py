@@ -80,7 +80,8 @@ async def resolve_display_listings(user_id, instruments):
     if missing:
         from app.domains.scorecards.csv_import_identity import directory_for
 
-        directory, _ = await directory_for("us", user_id, datetime.now(timezone.utc))
+        directory, _ = await directory_for("us", user_id, datetime.now(timezone.utc),
+                                           requested_symbols={key.split(":")[1] for key in missing})
         by_symbol = {}
         for row in directory:
             by_symbol.setdefault(row["symbol"], []).append(row)
@@ -256,3 +257,4 @@ async def read_alpaca_quotes(user_id, instruments):
         "missing": [{"instrument": key, "reason": "Verified listing mapping required" if key not in requested else "IEX trade unavailable, invalid, quota limited or provider rejected"} for key in keys if key not in found],
         "provider": "Alpaca", "feed": "iex",
     }
+

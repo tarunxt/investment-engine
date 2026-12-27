@@ -279,8 +279,13 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
     identity_diagnostics = {}
     if name_column is not None and rows:
         await db.rollback()
-        listings, directory_warnings = await directory_for(market, owner, datetime.now(timezone.utc),
-            **({"identity_diagnostics": identity_diagnostics} if request_id is not None else {}))
+        if market == "us":
+            from .csv_import_identity import requested_csv_symbols
+            listings, directory_warnings = await directory_for(market, owner, datetime.now(timezone.utc),
+                                                               requested_symbols=requested_csv_symbols(columns, rows))
+        else:
+            listings, directory_warnings = await directory_for(market, owner, datetime.now(timezone.utc),
+                **({"identity_diagnostics": identity_diagnostics} if request_id is not None else {}))
     resolutions = await asyncio.to_thread(resolve_rows, columns, rows, listings, market)
     recovery_receipt = None
     if request_id and market == "india" and as_of is not None and "nse" in labels and not directory_warnings:
@@ -406,3 +411,4 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
     result = {**summary, "id": record.id}
     await db.commit()
     return result
+

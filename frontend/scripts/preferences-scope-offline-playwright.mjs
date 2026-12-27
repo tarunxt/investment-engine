@@ -18,19 +18,22 @@ let browser, server;
 try {
   if (evidence) await mkdir(evidence, { recursive: true });
   await writeFile(path.join(temporary, 'api.ts'), `export const apiService={
-    getProfile:()=>new Promise((resolve,reject)=>{window.profileRead={resolve,reject}}),
+    getProfile:()=>window.profilePromise??=(new Promise((resolve,reject)=>{window.profileRead={resolve,reject}})),
+    updateThemePreference:async(theme_preference)=>{window.themeSaves.push({theme_preference});return {theme_preference}},
     updateProfile:(payload)=>{window.saves.push(payload);return new Promise((resolve,reject)=>{window.profileSave={resolve,reject}})}
   };`);
+  await writeFile(path.join(temporary, 'session.ts'), `export const useSession=()=>({status:'authenticated',data:{user:{id:'42'}}});`);
   await writeFile(path.join(temporary, 'navigation.ts'), `export const usePathname=()=>window.location.pathname;`);
   await writeFile(path.join(temporary, 'entry.tsx'), `
     import React from 'react';import {createRoot} from 'react-dom/client';
     import Preferences from ${JSON.stringify(source)};
+    import {ThemeProvider} from '@/providers/ThemeProvider';
     import SettingsLayout from ${JSON.stringify(path.join(frontend, 'app/console/profile/layout.tsx'))};
-    window.saves=[];
+    window.saves=[];window.themeSaves=[];
     const mails=location.pathname==='/console/mails';
     createRoot(document.getElementById('root')).render(mails
       ? <h2 id="mail-preferences-heading">Email notification settings destination fixture</h2>
-      : <SettingsLayout><Preferences/></SettingsLayout>);
+      : ${baseline ? '<SettingsLayout><Preferences/></SettingsLayout>' : '<ThemeProvider><SettingsLayout><Preferences/></SettingsLayout></ThemeProvider>'});
   `);
   await writeFile(path.join(temporary, 'loader.cjs'), `const ts=require(${JSON.stringify(require.resolve('typescript'))});module.exports=function(s){return ts.transpileModule(s,{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2020},fileName:this.resourcePath}).outputText;};`);
   const w = require('next/dist/compiled/webpack/webpack');
@@ -38,7 +41,7 @@ try {
     mode: 'development', devtool: false, entry: path.join(temporary, 'entry.tsx'),
     output: { path: temporary, filename: 'bundle.js' },
     resolve: { extensions: ['.tsx', '.ts', '.js'], modules: [path.join(frontend, 'node_modules')], alias: {
-      '@/services/api': path.join(temporary, 'api.ts'), 'next/navigation': path.join(temporary, 'navigation.ts'), '@': frontend,
+      '@/services/api': path.join(temporary, 'api.ts'), 'next/navigation': path.join(temporary, 'navigation.ts'), 'next-auth/react': path.join(temporary, 'session.ts'), '@': frontend,
     } },
     module: { rules: [{ test: /\.tsx?$/, use: path.join(temporary, 'loader.cjs') }] },
     plugins: [new w.webpack.DefinePlugin({ 'process.env': JSON.stringify({ NODE_ENV: 'development' }) })],
@@ -68,7 +71,7 @@ try {
   };
   const profile = { timezone: 'UTC', notification_preferences: 'all', theme_preference: 'light' };
   const loaded = async (value = profile) => {
-    await page.evaluate(value => window.profileRead.resolve(value), value);
+    await page.evaluate(value => window.profileRead.resolve({preferences_writable:true,theme_writable:true,...value}), value);
     await page.waitForFunction(value => document.querySelector('#timezone').value === (value.timezone || 'UTC'), value);
   };
   const save = page.getByRole('button', { name: 'Update preferences', exact: true });
@@ -135,16 +138,17 @@ try {
   if (evidence) await page.screenshot({ path: path.join(evidence, `${baseline ? 'before' : 'after'}-375x812.png`), fullPage: true });
   if (!baseline) {
     await page.setViewportSize({ width: 1180, height: 757 });
-    // Mock save verifies unchanged contract, pending/duplicate-click protection and failure recovery.
+    // Theme has a dedicated immediate save; the general form keeps its separate pending/failure contract.
     await page.getByLabel('Timezone', { exact: true }).selectOption('Asia/Calcutta');
     await page.getByLabel('Notifications', { exact: true }).selectOption('important');
     await page.getByLabel('Theme', { exact: true }).selectOption('dark');
     assert.equal(await page.evaluate(() => document.documentElement.classList.contains('dark')), true);
     assert.equal(await page.evaluate(() => window.saves.length), 0);
+    assert.deepEqual(await page.evaluate(() => window.themeSaves), [{theme_preference:'dark'}]);
     await save.click();
     const saving = page.getByRole('button', { name: 'Saving...', exact: true });
     assert.equal(await saving.isDisabled(), true);
-    assert.deepEqual(await page.evaluate(() => window.saves), [{ timezone: 'Asia/Calcutta', notification_preferences: 'important', theme_preference: 'dark' }]);
+    assert.deepEqual(await page.evaluate(() => window.saves), [{ timezone: 'Asia/Calcutta', notification_preferences: 'important' }]);
     await page.evaluate(() => window.profileSave.reject(new Error('Fixture save failed')));
     await page.getByRole('alert').getByText('Fixture save failed').waitFor();
     assert.equal(await page.getByLabel('Timezone', { exact: true }).inputValue(), 'Asia/Calcutta');

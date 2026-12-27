@@ -1,4 +1,4 @@
-/** Real theme provider, sidebar and preferences form with isolated profile fixture. */
+/** Real theme provider, sidebar and Preferences, independent browser contexts, shared synthetic account fixture. */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { createServer } from "node:http";
@@ -13,18 +13,21 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const temp = await mkdtemp(path.join(tmpdir(), "theme-recovery-"));
 let browser, server;
 try {
+  const themes = new Map([["same", "light"], ["other", "light"]]);
+  const writes = [], generalWrites = [];
   await writeFile(path.join(temp, "api.ts"), `
     const query=new URLSearchParams(location.search);
-    const writable=query.get("writable")==="true";
-    const profile=()=>({theme_preference:sessionStorage.getItem("fixture-server-theme")||"light",preferences_writable:writable,timezone:"UTC",notification_preferences:"all"});
-    window.writes=[];
+    const account=query.get("account")||"same";
+    const options=()=>({account,normal:query.has("normal"),legacy:query.has("legacy")});
     window.releaseReads=[];
+    window.failedWrites=0;
     export const apiService={
-      getProfile:()=>{const captured=profile();return query.has("delay")?new Promise(resolve=>window.releaseReads.push(()=>resolve(captured))):Promise.resolve(captured)},
-      updateProfile:async payload=>{window.writes.push(payload);if(!writable)throw Error("Read-only recovery");sessionStorage.setItem("fixture-server-theme",payload.theme_preference);return profile()}
+      getProfile:async()=>{const response=await fetch("/fixture/profile?"+new URLSearchParams(options()));const captured=await response.json();if(query.has("delay"))return new Promise(resolve=>window.releaseReads.push(()=>resolve(captured)));return captured},
+      updateThemePreference:async theme=>{if(query.has("fail")&&window.failedWrites++===0)throw Error("Fixture save failure");const response=await fetch("/fixture/theme?"+new URLSearchParams(options()),{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({theme_preference:theme})});if(!response.ok)throw Error("Theme unavailable");return response.json()},
+      updateProfile:async payload=>{const response=await fetch("/fixture/profile?"+new URLSearchParams(options()),{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});if(!response.ok)throw Error("General profile write blocked")}
     };
   `);
-  await writeFile(path.join(temp, "session.ts"), 'export const useSession=()=>({status:"authenticated"});');
+  await writeFile(path.join(temp, "session.ts"), 'export const useSession=()=>({status:"authenticated",data:{user:{id:new URLSearchParams(location.search).get("account")||"same"}}});');
   await writeFile(path.join(temp, "entry.tsx"), `
     import React from "react";import {createRoot} from "react-dom/client";
     import {ThemeProvider} from "@/providers/ThemeProvider";
@@ -42,57 +45,106 @@ try {
     plugins:[new w.webpack.DefinePlugin({"process.env":JSON.stringify({NODE_ENV:"development"})})]
   },(error,stats)=>error?reject(error):stats.hasErrors()?reject(new Error(stats.toString({all:false,errors:true}))):resolve()));
   const bundle=await readFile(path.join(temp,"bundle.js"));
-  server=createServer((req,res)=>{
+  server=createServer(async (req,res)=>{
+    const url=new URL(req.url,"http://fixture");
+    const account=url.searchParams.get("account")||"same";
+    const writable=url.searchParams.get("normal")==="true";
+    const legacy=url.searchParams.get("legacy")==="true";
+    if(url.pathname.startsWith("/fixture/")){
+      res.setHeader("Content-Type","application/json");
+      res.setHeader("Cache-Control","no-store");
+      if(req.method==="GET"&&url.pathname==="/fixture/profile"){
+        return res.end(JSON.stringify({theme_preference:themes.get(account),theme_writable:!legacy,preferences_writable:writable,timezone:"UTC",notification_preferences:"all"}));
+      }
+      if(req.method==="PUT"){
+        let body="";for await(const chunk of req)body+=chunk;
+        const value=JSON.parse(body);
+        if(url.pathname==="/fixture/theme"&&!legacy&&Object.keys(value).length===1&&["light","dark","system"].includes(value.theme_preference)){
+          writes.push({account,...value});themes.set(account,value.theme_preference);return res.end(JSON.stringify(value));
+        }
+        if(url.pathname==="/fixture/profile"){generalWrites.push(value);if(writable)return res.end("{}");}
+      }
+      res.statusCode=503;return res.end("{}");
+    }
     res.setHeader("Content-Type",req.url==="/bundle.js"?"text/javascript":"text/html");
     res.end(req.url==="/bundle.js"?bundle:'<!doctype html><div id="root"></div><script src="/bundle.js"></script>');
   });
   await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
   const origin=`http://127.0.0.1:${server.address().port}`;
   browser=await chromium.launch({headless:true,args:["--no-sandbox"],...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{})});
-  const ctx=await browser.newContext({colorScheme:"light",serviceWorkers:"block"});
   const external=[],errors=[];
-  await ctx.route("**/*",route=>new URL(route.request().url()).origin===origin?route.continue():(external.push(route.request().url()),route.abort()));
-  const page=await ctx.newPage();
-  page.on("pageerror",e=>errors.push(e.message));
-  const active=async theme=>{
+  const newDevice=async(colorScheme="light")=>{
+    const ctx=await browser.newContext({colorScheme,serviceWorkers:"block"});
+    await ctx.route("**/*",route=>new URL(route.request().url()).origin===origin?route.continue():(external.push(route.request().url()),route.abort()));
+    const page=await ctx.newPage();
+    page.on("pageerror",e=>errors.push(e.message));
+    return page;
+  };
+  const a=await newDevice(),b=await newDevice("dark"),c=await newDevice();
+  const open=async(page,url)=>{await page.goto(origin+url);await page.getByRole("button",{name:"Dark",exact:true}).waitFor();};
+  const ready=async page=>page.getByText("Updates the console theme immediately and saves it to your profile.",{exact:true}).waitFor();
+  const active=async(page,theme)=>{
     await page.waitForFunction(value=>document.documentElement.classList.contains("dark")===(value==="dark"),theme);
-    await page.getByRole("button",{name:theme==="dark"?"Dark":"Light",exact:true}).waitFor();
     await page.getByRole("button",{name:theme==="dark"?"Dark":"Light",exact:true,pressed:true}).waitFor();
   };
-  const open=async url=>{await page.goto(origin+url);await page.getByRole("button",{name:"Dark",exact:true}).waitFor();};
-  const count=()=>page.evaluate(()=>window.writes.length);
-  const readOnly=()=>page.getByText("Theme saved on this browser. Account syncing is unavailable in read-only recovery mode.",{exact:true}).waitFor();
-
-  // No local preference: initial profile theme is still respected.
-  await open("/");await readOnly();await active("light");
-  await page.getByRole("button",{name:"Dark",exact:true}).click();await active("dark");assert.equal(await count(),0);
-  // Actual reload and different route: local theme wins; no profile mutation.
-  await page.reload();await readOnly();await active("dark");assert.equal(await count(),0);
-  await open("/preferences");await readOnly();await active("dark");
-  const theme=page.getByLabel("Theme",{exact:true});
+  const select=async(page,theme)=>{
+    await page.getByRole("button",{name:theme==="dark"?"Dark":"Light",exact:true}).click();
+    await active(page,theme);
+    await page.getByRole("button",{name:theme==="dark"?"Dark":"Light",exact:true}).waitFor();
+    await page.waitForFunction(()=>[...document.querySelectorAll("button")].filter(b=>["Light","Dark"].includes(b.textContent.trim())).every(b=>!b.disabled));
+  };
+  // Separate contexts share the account fixture, not browser storage.
+  await open(a,"/india");await ready(a);await active(a,"light");
+  await open(b,"/us");await ready(b);await active(b,"light");
+  await open(c,"/india?account=other");await ready(c);await active(c,"light");
+  await select(a,"dark");assert.equal(themes.get("same"),"dark");
+  assert.deepEqual(writes,[{account:"same",theme_preference:"dark"}]);
+  assert.equal(await b.evaluate(()=>localStorage.getItem("investment-engine:theme-preference")),"light");
+  // A returning second device pulls the account. Its old local value must not win.
+  await b.evaluate(()=>window.dispatchEvent(new Event("focus")));await active(b,"dark");
+  await b.reload();await ready(b);await active(b,"dark");
+  await c.reload();await ready(c);await active(c,"light");
+  assert.equal(themes.get("other"),"light");
+  await open(a,"/preferences");await ready(a);await active(a,"dark");
+  const theme=a.getByLabel("Theme",{exact:true});
   assert.equal(await theme.inputValue(),"dark");
-  assert.equal(await page.getByLabel("Timezone",{exact:true}).isDisabled(),true);
-  assert.equal(await page.getByLabel("Notifications",{exact:true}).isDisabled(),true);
-  assert.equal(await page.getByRole("button",{name:"Update preferences"}).isDisabled(),true);
-  await theme.selectOption("system");await active("light");assert.equal(await count(),0);
-  await page.emulateMedia({colorScheme:"dark"});
-  await active("dark");
-  await page.reload();await readOnly();await active("dark");assert.equal(await theme.inputValue(),"system");
-  await page.getByRole("button",{name:"Light",exact:true}).click();await active("light");
-  assert.equal(await theme.inputValue(),"light");assert.equal(await count(),0);
-  // When account writes are available, the saved profile once again wins.
-  await page.getByRole("button",{name:"Dark",exact:true}).click();await active("dark");
-  await open("/?writable=true");await page.getByText("Updates the console theme immediately and saves it to your profile.",{exact:true}).waitFor();await active("light");
-  await page.getByRole("button",{name:"Dark",exact:true}).click();await active("dark");
-  await page.waitForFunction(()=>window.writes.length===1);
-  await page.reload();await active("dark");assert.equal(await count(),0);
-  // Delayed response contains the old theme, while the user makes a new choice.
-  await open("/?writable=true&delay");await page.waitForFunction(()=>window.releaseReads.length===1);
-  await page.getByRole("button",{name:"Light",exact:true}).click();await active("light");
-  await page.waitForFunction(()=>window.writes.length===1);
-  await page.evaluate(()=>window.releaseReads.forEach(release=>release()));
-  await page.getByText("Updates the console theme immediately and saves it to your profile.",{exact:true}).waitFor();await active("light");
-  assert.equal(await page.evaluate(()=>localStorage.getItem("investment-engine:theme-preference")),"light");
+  assert.equal(await a.getByLabel("Timezone",{exact:true}).isDisabled(),true);
+  assert.equal(await a.getByLabel("Notifications",{exact:true}).isDisabled(),true);
+  assert.equal(await a.getByRole("button",{name:"Update preferences"}).isDisabled(),true);
+  await theme.selectOption("system");
+  await a.waitForFunction(()=>!document.querySelector("#theme_preference").disabled);
+  assert.equal(themes.get("same"),"system");
+  await active(a,"light");
+  await b.reload();await active(b,"dark"); // same system setting, independent OS chrome scheme
+  assert.equal(await b.evaluate(()=>localStorage.getItem("investment-engine:theme-preference")),"system");
+  await a.emulateMedia({colorScheme:"dark"});await active(a,"dark");
+  await select(a,"light");assert.equal(themes.get("same"),"light");
+  await b.reload();await ready(b);await active(b,"light");
+  assert.deepEqual(generalWrites,[]);
+  // General form remains useful and must not write a stale theme with other settings.
+  await open(a,"/preferences?normal=1");await ready(a);
+  await a.getByLabel("Timezone",{exact:true}).selectOption("Asia/Calcutta");
+  await a.getByRole("button",{name:"Update preferences"}).click();
+  await a.getByText("Preferences Updated",{exact:true}).waitFor();
+  assert.deepEqual(generalWrites,[{timezone:"Asia/Calcutta",notification_preferences:"all"}]);
+  // Failed account write is honest, leaves browser choice usable, retry uses only theme route.
+  await open(a,"/india?fail=1");await ready(a);await select(a,"dark");
+  await a.getByText(/Account sync failed/).waitFor();assert.equal(themes.get("same"),"light");
+  await select(a,"dark");assert.equal(themes.get("same"),"dark");
+  await b.reload();await ready(b);await active(b,"dark");
+  // Mixed-version recovery remains local-only, even across reload; never use generic PUT.
+  const legacy=await newDevice();await open(legacy,"/india?legacy=1");
+  await legacy.getByText(/Account sync is not currently confirmed/).waitFor();await active(legacy,"dark");
+  const count=writes.length;await select(legacy,"light");assert.equal(writes.length,count);
+  await legacy.reload();await active(legacy,"light");
+  // Slow GET started before the user selection must not overwrite newly acknowledged choice.
+  const delayed=await newDevice();await open(delayed,"/us?delay=1");
+  await delayed.waitForFunction(()=>window.releaseReads.length===1);
+  await select(delayed,"light");assert.equal(themes.get("same"),"light");
+  await delayed.evaluate(()=>window.releaseReads.forEach(release=>release()));
+  await ready(delayed);await active(delayed,"light");
+  await b.reload();await ready(b);await active(b,"light");
+  assert.deepEqual(generalWrites,[{timezone:"Asia/Calcutta",notification_preferences:"all"}]);
   assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
-  console.log("Theme recovery: actual provider, sidebar, read-only preferences, reload, route change, system theme, account sync and delayed read passed.");
+  console.log("Theme account acceptance: independent browser contexts, India/US, strict dedicated writes, account isolation, recovery controls, system theme, reload/focus, failure/retry and stale read passed; zero external requests.");
 }finally{await browser?.close();if(server)await new Promise(resolve=>server.close(resolve));await rm(temp,{recursive:true,force:true});}

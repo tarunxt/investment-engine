@@ -195,7 +195,12 @@ async def prepare(raw, owner, market, filename, mapping):
             raise ValueError("Choose a data source offered for this market.")
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    listings, warnings = await directory_for(market, owner, stamp)
+    if market == "us":
+        from .csv_import_identity import requested_csv_symbols
+        requested = requested_csv_symbols(columns_for(parsed[0], market, mapping.columns), parsed[1])
+        listings, warnings = await directory_for(market, owner, stamp, requested_symbols=requested)
+    else:
+        listings, warnings = await directory_for(market, owner, stamp)
     source = mapping.source or infer_source(filename, parsed[0], market)
     return await asyncio.to_thread(analyze, parsed, listings, warnings, market, mapping, source, stamp)
 
@@ -425,3 +430,4 @@ async def output(db, owner, market, strategy, analysis_id):
                   "symbol": row["reported_symbol"]} for row in data["rows"] if row["status"] == "unmatched"]
     return {"rows": matched, "jobs": [], "csv": {**data["summary"], "columns": columns}, "unmatched": unmatched,
             **({"tight_base_policy": policy} if policy else {})}
+

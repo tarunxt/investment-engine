@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, Field, HttpUrl, TypeAdapter, model_validator
 
-from .market_review_schema import Edition, IST, StrictModel, Text
+from .market_review_schema import Edition, Impact, IST, StrictModel, Text
 
 EditionSlot = Literal["morning", "evening"]
 SEVERITY = ("Urgent", "High", "Watch", "Information")
@@ -14,6 +14,7 @@ US_GROUPS = ("indices", "macro", "global", "sectors", "stocks", "risks", "watchl
 
 
 class Observation(StrictModel):
+    impact: Impact | None = None
     subject: Text
     fact: Text
     interpretation: Text
@@ -24,12 +25,29 @@ class Observation(StrictModel):
 
 class PortfolioItem(Observation):
     severity: Literal["Urgent", "High", "Watch", "Information"]
+    # Optional editorial assessment. Existing context observations and old editions
+    # do not carry it; never infer immateriality from a missing impact or severity.
+    materiality: Literal["material", "immaterial", "unresolved"] | None = None
+    materiality_reason: Text | None = None
+
+    @model_validator(mode="after")
+    def validate_materiality(self):
+        if (self.materiality is None) != (self.materiality_reason is None):
+            raise ValueError("Materiality requires an explicit reason and classification")
+        if self.materiality == "immaterial" and self.severity in ("Urgent", "High"):
+            raise ValueError("High or urgent stored observations must remain visible")
+        return self
 
 
 class Feed(StrictModel):
     status: Text
     as_of: AwareDatetime | None
     detail: Text
+
+
+class PartialCheck(StrictModel):
+    sources: list[HttpUrl] = Field(min_length=1, max_length=12)
+    gap: Text
 
 
 class Portfolio(StrictModel):
@@ -39,6 +57,7 @@ class Portfolio(StrictModel):
     listings: list[Text]
     # Per-listing evidence of issuer/regulator/news checks, including quiet issuers.
     checked: dict[str, list[HttpUrl]]
+    partial_checks: dict[str, PartialCheck] = Field(default_factory=dict)
     coverage: Literal["verified", "partial", "unassessed"]
     coverage_note: Text
     notifications: Feed
@@ -48,7 +67,9 @@ class Portfolio(StrictModel):
     @model_validator(mode="after")
     def validate_membership(self):
         listings = set(self.listings)
-        if len(listings) != len(self.listings) or not set(self.checked) <= listings:
+        if (len(listings) != len(self.listings) or not set(self.checked) <= listings
+                or not set(self.partial_checks) <= listings
+                or set(self.checked) & set(self.partial_checks)):
             raise ValueError("Coverage must match unique saved listings")
         if any(not refs for refs in self.checked.values()) or any(
             i.subject not in listings for i in self.items
@@ -85,11 +106,15 @@ class Portfolios(StrictModel):
 class USMarket(StrictModel):
     session: date
     context: Text
+    context_impact: Impact | None = None
+    section_impacts: dict[str, Impact] = Field(default_factory=dict)
     sections: dict[str, list[Observation]]
     gaps: dict[str, Text]
 
     @model_validator(mode="after")
     def validate_sections(self):
+        if not self.section_impacts.keys() <= set(US_GROUPS):
+            raise ValueError("Impact labels must reference existing US sections")
         if set(self.sections) != set(US_GROUPS) or set(self.gaps) != {
             k for k, v in self.sections.items() if not v
         }:

@@ -1,8 +1,10 @@
 """Cutoff-bounded private inputs for editorial review. All queries read stored records."""
 
 from datetime import timedelta
+import json
 from sqlalchemy import or_, select
-from app.domains.portfolio_events.exit_read import saved_roster
+from app.domains.portfolio_events.exit_read import saved_roster, saved_us_registry
+from app.domains.portfolio_events.risk_evidence import snapshot_holdings_with_gaps
 from app.domains.portfolio_events.native_threat import (
     CAPTURE_FRESHNESS,
     capture_fingerprint,
@@ -14,7 +16,34 @@ from app.domains.portfolio_events.protective_models import (
     ProtectivePosition,
 )
 from app.domains.portfolio_events.risk_service import CAPTURE_MODELS, valid_capture
-from app.domains.scorecards.market_archive import utc_stamp
+from app.domains.scorecards.market_archive import identity_matches, utc_stamp
+from app.domains.scorecards.universe import digest
+
+
+def periodic_registry_entries(requests, fingerprint, capture_id, cutoff):
+    """Only replay trusted, exact-capture periodic roster identities as editorial inputs.
+
+    The caller re-resolves the raw capture with the augmented registry; conflicts,
+    malformed and duplicate holdings still fail closed. No registry write.
+    """
+    entries = []
+    for request in requests:
+        if (request.trigger != "periodic" or request.capture_id != capture_id
+                or not fingerprint or request.capture_digest != fingerprint
+                or not request.published_at or utc_stamp(request.published_at) > cutoff
+                or utc_stamp(request.requested_at) > cutoff
+                or not request.roster_digest or digest(request.roster) != request.roster_digest):
+            continue
+        for row in request.roster:
+            listing, identity = row.get("listing"), row.get("identity")
+            if not row.get("held") or not identity_matches("us", listing, identity) or not identity.startswith("us:"):
+                continue
+            security, mic, share_class = json.loads(identity[3:])
+            entry = {"instrument": listing, "symbol": listing.split(":", 1)[1],
+                     "security_id": security, "listing_mic": mic, "share_class": share_class}
+            if entry not in entries:
+                entries.append(entry)
+    return entries
 
 
 async def market_context(db, owner, market, cutoff):
@@ -27,8 +56,9 @@ async def market_context(db, owner, market, cutoff):
     )
     captured = utc_stamp(capture.captured_at) if capture else None
     listings = {}
+    gaps, records = [], []
     if capture and valid_capture(capture, market):
-        holdings, _, _ = await saved_roster(db, owner, market, capture)
+        holdings, gaps, records = await saved_roster(db, owner, market, capture)
         listings = {r.listing: r.identity for r in holdings}
     requests = (
         await db.scalars(
@@ -46,6 +76,13 @@ async def market_context(db, owner, market, cutoff):
         )
     ).all()
     fingerprint = capture_fingerprint(capture, market) if capture else None
+    if market == "us" and gaps and capture and valid_capture(capture, market):
+        supplemental = periodic_registry_entries(requests, fingerprint, capture.id, cutoff)
+        if supplemental:
+            registry = await saved_us_registry(db, owner, capture, records)
+            registry += [entry for entry in supplemental if entry not in registry]
+            holdings, _ = snapshot_holdings_with_gaps(capture, market, registry)
+            listings = {r.listing: r.identity for r in holdings}
     current = next(
         (r for r in requests if fingerprint and r.capture_digest == fingerprint), None
     )
@@ -73,7 +110,13 @@ async def market_context(db, owner, market, cutoff):
             threat = {
                 "status": status,
                 "as_of": published,
-                "detail": f"Recorded {saved['assessed']} assessed across the request. Held coverage: {quality}.",
+                "detail": (
+                    f"Recorded {saved['assessed']} assessed across the request. "
+                    f"Held coverage: {quality.get('complete', 'unknown')} complete, "
+                    f"{quality.get('provisional', 'unknown')} provisional, "
+                    f"{quality.get('unassessed', 'unknown')} unassessed. "
+                    "Published receipt only; this is not continuous monitoring or proof of email delivery."
+                ),
             }
         else:
             threat = {
@@ -178,7 +221,7 @@ async def market_context(db, owner, market, cutoff):
         "notifications": {
             "status": "checked",
             "as_of": cutoff,
-            "detail": "Stored notification records through cutoff. Feed read does not establish issuer-news coverage.",
+            "detail": "Stored notification ledger read through cutoff only. Live monitoring, email delivery and issuer-news coverage are not established by this read.",
         },
         "threats": threat,
         "items": observations,

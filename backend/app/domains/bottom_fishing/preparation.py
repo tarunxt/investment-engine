@@ -111,6 +111,7 @@ async def warm_histories(client, cache, inputs, master, universe, owner, now):
 
 async def warm_archive(client, cache, inputs, master, now, *, calendars=None):
     from sqlalchemy import func
+    from app.domains.scorecards.india_tight_base_identity import archive_identities_on
     from app.domains.scorecards.market_archive import utc_stamp
     from .archive_readiness import ATTEMPT_KIND, verified_bars
     from .closing_inputs import save_session
@@ -170,7 +171,8 @@ async def warm_archive(client, cache, inputs, master, now, *, calendars=None):
             if receipt and await has_verified_bar():
                 status = "bars_verified"
             else:
-                archive = await venue_inputs.venue(client, venue, identity, day=close.date(), force=receipt is not None)
+                archive = await venue_inputs.venue(client, venue, archive_identities_on(identity, schedule, day),
+                                                   day=close.date(), force=receipt is not None)
                 if archive:
                     status = "bars_verified" if receipt and await has_verified_bar() else "archive_received"
             observed = datetime.now(market.INDIA)

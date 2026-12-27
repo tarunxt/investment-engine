@@ -115,14 +115,25 @@ from test_auto_rebalance_audit_durability import anyio_backend, audit_db
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
-async def test_partial_revision_persists_own_source_and_never_promotes_failed_workflow(audit_db, monkeypatch, portfolio):
+@pytest.mark.parametrize("portfolio,retrospective", [("india", False), ("indmoney_us", False), ("indmoney_us", True)])
+async def test_partial_revision_persists_own_source_and_never_promotes_failed_workflow(audit_db, monkeypatch, portfolio, retrospective):
     from datetime import datetime, timedelta, timezone
     import json
     from unittest.mock import AsyncMock
+    from fastapi import FastAPI, HTTPException
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy import func, select
+    from app.core.deployment_bridge import DeploymentBridgeMiddleware
+    from app.core.recovery import RecoveryMiddleware
+    from app.domains.auth import dependencies as auth
+    from app.infrastructure.database.session import get_async_db
+    from app.domains.api_usage.models import ApiUsageAttemptEvent
     from app.domains.auth.models import ActivityLog
-    from app.domains.runs.models import AutoRebalanceWorkflow, AutoRebalanceWorkflowStage
-    from app.domains.scorecards import board, csv_imports, csv_scorecard, degraded_stage2, storage, universe
+    from app.domains.jobs.models import Job
+    from app.domains.runs.models import AutoRebalanceWorkflow, AutoRebalanceWorkflowStage, Run
+    from app.domains.scorecards import board, csv_imports, csv_scorecard, router as routes, storage, universe
+
+    monkeypatch.setenv("CREDX_RECOVERY_MODE", "1")
     from app.domains.scorecards.screener_library import CSV_SCREENER, UPSTOX_SCREENER
     from app.domains.scorecards.screener_parameters import measures, units_for
     from app.domains.scorecards.screener_runs import FINISHED
@@ -142,7 +153,15 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
     identity = {"instrument": "NASDAQ:HELD", "symbol": "HELD", "listing_mic": "XNAS",
                 "security_id": "SEC:1:HELD", "share_class": "common"}
     new_identity = {**identity, "instrument": "NASDAQ:NEW", "symbol": "NEW", "security_id": "SEC:2:NEW"}
-    monkeypatch.setattr(universe, "read_verified_listings", lambda _: {"listings": [identity]})
+    monkeypatch.setattr(universe, "read_verified_listings", lambda _: {"listings": [] if retrospective else [identity]})
+    from app.domains.scorecards import us_official_identity
+    proof = {"snapshot_sha256": "c"*64, "observed_at": now.isoformat()}
+    replay = AsyncMock(return_value=[
+        {"identity": {**identity, "share_class": "HELD"}, "identity_proof": proof},
+        {"identity": {**identity, "instrument": "NASDAQ:OUTSIDE", "symbol": "OUTSIDE",
+                      "security_id": "SEC:3:OUTSIDE", "share_class": "OUTSIDE"}, "identity_proof": proof}
+    ])
+    monkeypatch.setattr(us_official_identity, "retrospective_identity_rows", replay)
     # No external identity recovery or active broker sync may be reached.
     monkeypatch.setattr(universe, "add_us_input_directory", AsyncMock(side_effect=AssertionError("network identity lookup")))
     monkeypatch.setattr(board, "read_board", AsyncMock(return_value={"version": 1, "enabled": [csv_scorecard.CARD]}))
@@ -188,9 +207,57 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         db.add_all([ActivityLog(user_id=7, resource_id=parent.id, action=BATCH, details=json.dumps(batch)), failed])
         await db.commit()
         source_hash = failed.details
-        first = await degraded_stage2.recover(db, SimpleNamespace(id=7), parent)
-        second = await degraded_stage2.recover(db, SimpleNamespace(id=7), parent)
+        async def financial_activity():
+            return tuple([await db.scalar(select(func.count()).select_from(model))
+                          for model in (Job, Run, ApiUsageAttemptEvent)])
+
+        before = await financial_activity()
+        with pytest.raises(HTTPException) as foreign:
+            await routes.degraded_merge(portfolio, 99, db, SimpleNamespace(id=8))
+        assert foreign.value.status_code == 404
+        parent.status = "processing"
+        with pytest.raises(HTTPException, match="terminal failed or interrupted") as active:
+            await routes.degraded_merge(portfolio, 99, db, SimpleNamespace(id=7))
+        assert active.value.status_code == 409
+        parent.status = "failed"
+        parent.completed_at = None
+        with pytest.raises(HTTPException, match="terminal failed or interrupted"):
+            await routes.degraded_merge(portfolio, 99, db, SimpleNamespace(id=7))
+        parent.completed_at = now
+        # Test the real successful persistence path through both deployed
+        # middleware layers, not just direct calls to the authenticated handler.
+        app = FastAPI()
+        app.include_router(routes.router)
+        app.add_middleware(RecoveryMiddleware)
+        app.add_middleware(DeploymentBridgeMiddleware)
+        monkeypatch.setenv("CREDX_DEPLOYMENT_BRIDGE", "0")
+        monkeypatch.setattr(auth, "is_auth_disabled", lambda: False)
+
+        async def request_session():
+            yield db
+
+        app.dependency_overrides[get_async_db] = request_session
+        app.dependency_overrides[auth.get_current_user] = lambda: SimpleNamespace(id=7)
+        path = f"/runs/scorecards/{portfolio}/workflows/99/degraded-merge"
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            assert (await client.get(path)).status_code == 405
+            other = "indmoney_us" if india else "india"
+            assert (await client.post(f"/runs/scorecards/{other}/workflows/99/degraded-merge")).status_code == 404
+            monkeypatch.setenv("CREDX_DEPLOYMENT_BRIDGE", "1")
+            blocked = await client.post(path)
+            assert blocked.status_code == 503
+            assert blocked.json()["code"] == "DEPLOYMENT_HANDOFF"
+            assert blocked.headers["Retry-After"] == "5"
+            monkeypatch.setenv("CREDX_DEPLOYMENT_BRIDGE", "0")
+            response = await client.post(path)
+            assert response.status_code == 200, response.text
+            first = response.json()
+            response = await client.post(path)
+            assert response.status_code == 200, response.text
+            second = response.json()
         assert first == second
+        assert await financial_activity() == before
+        audit_db.dispatch.assert_not_called()
         assert parent.status == "failed" and failed.details == source_hash
         revision = await storage.lookup(db, 7, portfolio, "revision", first["revision_id"])
         final = await storage.lookup(db, 7, portfolio, "final", first["final_id"])
@@ -199,6 +266,18 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         assert revision.manifest["stage2_coverage"]["failed"] == 1
         assert revision.manifest["stage2_coverage"]["snapshot_age_at_sync_seconds"] == 1
         assert revision.manifest["stage2_coverage"]["admitted"] == 2
+        if retrospective:
+            replay.assert_awaited_once()
+            assert replay.await_args.args[2] == {"HELD"}
+            receipt = revision.manifest["retrospective_identity"]
+            assert receipt["receipts"] == {"NASDAQ:HELD": proof}
+            assert receipt["original_completed_at"] == now.isoformat()
+            assert "not original-run evidence or market-cap data" in final.result_json["stage2_coverage"]["reason"]
+            assert final.result_json["stage2_coverage"]["retrospective_identity"] == receipt
+            assert all(row["listing"] != "NASDAQ:OUTSIDE" for row in revision.manifest["stocks"])
+        else:
+            replay.assert_not_awaited()
+            assert "retrospective_identity" not in revision.manifest
         assert len(final.result_json["rows"]) == 2
         assert final.result_json["analysis_only"]
         assert any(row["final"] is not None for row in final.result_json["rows"])

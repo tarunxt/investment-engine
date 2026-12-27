@@ -677,6 +677,10 @@ def test_worker_ready_hooks_do_not_dispatch_or_touch_legacy_state(recovery):
     ("GET", "/dashboard/summary", False),
     ("GET", "/indmoney-us/portfolio", True), ("GET", "/providers", True), ("POST", "/runs", True),
     ("POST", "/auth/login", True), ("GET", "/runs/123", True),
+    ("PUT", "/auth/profile/theme", True),
+    ("PUT", "/auth/profile", False), ("PATCH", "/auth/profile/theme", False),
+    ("POST", "/auth/profile/theme", False), ("DELETE", "/auth/profile/theme", False),
+    ("PUT", "/auth/profile/theme/", False), ("PUT", "/auth/profile/theme/extra", False),
     ("POST", "/auth/refresh-intent", True), ("POST", "/auth/logout-refresh", True),
     ("POST", "/auth/browser-refresh", True), ("POST", "/auth/browser-refresh/extra", False),
     ("POST", "/indmoney-us/events/run", True), ("POST", "/indmoney-us/threats/run", True),
@@ -718,6 +722,16 @@ def test_worker_ready_hooks_do_not_dispatch_or_touch_legacy_state(recovery):
     ("POST", "/runs/scorecards/india/gpt-output-2/4656/recheck-charts", True),
     ("POST", "/runs/scorecards/indmoney_us/gpt-output-2/4656/recheck-charts", False),
     ("POST", "/runs/scorecards/india/gpt-output-2/4656/recheck-charts/orders", False),
+    ("POST", "/runs/scorecards/india/workflows/362/degraded-merge", True),
+    ("POST", "/runs/scorecards/indmoney_us/workflows/193/degraded-merge", True),
+    ("POST", "/runs/scorecards/us/workflows/193/degraded-merge", False),
+    ("POST", "/runs/scorecards/indmoney_us/workflows/0/degraded-merge", False),
+    ("POST", "/runs/scorecards/india/workflows/0362/degraded-merge", False),
+    ("POST", "/runs/scorecards/india/workflows/-1/degraded-merge", False),
+    ("POST", "/runs/scorecards/indmoney_us/workflows/193/degraded-merge/", False),
+    ("POST", "/runs/scorecards/indmoney_us/workflows/193/degraded-merge/orders", False),
+    ("PUT", "/runs/scorecards/indmoney_us/workflows/193/degraded-merge", False),
+    ("DELETE", "/runs/scorecards/india/workflows/362/degraded-merge", False),
     ("POST", "/runs/scorecards/india/screener-parameters/recover-saved", True),
     ("POST", "/runs/scorecards/indmoney_us/screener-parameters/recover-saved", True),
     ("POST", "/runs/scorecards/indmoney_us/screener-parameters/recover-saved/orders", False),
@@ -762,6 +776,46 @@ def test_http_boundary_prevents_handler_execution(recovery, method, path, allowe
     ))
     assert bool(reached) is allowed
     if not allowed: assert messages[0]["status"] == 503
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
+async def test_degraded_merge_http_requires_auth_and_owned_terminal_workflow(recovery, audit_db, monkeypatch, portfolio):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from app.domains.auth import dependencies as auth
+    from app.domains.runs.models import AutoRebalanceWorkflow
+    from app.domains.scorecards import router as scorecards, degraded_stage2
+    from app.infrastructure.database.session import get_async_db
+
+    app = FastAPI()
+    app.include_router(scorecards.router)
+    app.add_middleware(RecoveryMiddleware)
+
+    async def session():
+        async with audit_db.sessions() as db:
+            yield db
+
+    app.dependency_overrides[get_async_db] = session
+    monkeypatch.setattr(auth, "is_auth_disabled", lambda: False)
+    recover = AsyncMock(side_effect=AssertionError("recovery must not be invoked"))
+    monkeypatch.setattr(degraded_stage2, "recover", recover)
+    if portfolio == "indmoney_us":
+        async with audit_db.sessions() as db:
+            db.add(AutoRebalanceWorkflow(user_id=7, portfolio=portfolio, sequence=42,
+                                        label="US Run #42", status="processing"))
+            await db.commit()
+    url = f"/runs/scorecards/{portfolio}/workflows/42/degraded-merge"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.post(url)).status_code == 401
+        app.dependency_overrides[auth.get_current_user] = lambda: SimpleNamespace(id=8)
+        assert (await client.post(url)).status_code == 404
+        app.dependency_overrides[auth.get_current_user] = lambda: SimpleNamespace(id=7)
+        response = await client.post(url)
+        assert response.status_code == 409
+        assert "terminal failed or interrupted" in response.json()["detail"]
+        assert (await client.post(url + "/orders")).status_code == 503
+    recover.assert_not_awaited()
 
 
 def test_zerodha_login_token_exchange_allowed_but_orders_stay_blocked(recovery, monkeypatch):

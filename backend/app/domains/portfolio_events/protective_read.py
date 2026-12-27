@@ -10,6 +10,9 @@ from sqlalchemy import and_, or_, select
 from .protective_models import (ProtectiveEvent, ProtectiveEventUpdate, ProtectiveLevelRevision,
                                 ProtectiveMail, ProtectivePosition)
 from .protective_runtime import utc
+from .protective_readiness import observation_blocker, summarize
+from app.core.config import settings
+from app.core.recovery import recovery_mode
 
 
 def stamp(value):
@@ -29,6 +32,8 @@ def event_row(evt, pos, mail):
 
 async def add_technical_runtime(db, *, owner, market, projection, now=None):
     now = now or datetime.now(UTC)
+    enabled, contained = settings.protective_monitor_enabled, recovery_mode()
+    current_levels = observations = 0
     q = select(ProtectiveEvent, ProtectivePosition, ProtectiveMail).select_from(ProtectiveEvent).join(
         ProtectivePosition, ProtectivePosition.id == ProtectiveEvent.position_id).outerjoin(
         ProtectiveMail, ProtectiveMail.event_id == ProtectiveEvent.id).where(
@@ -57,6 +62,7 @@ async def add_technical_runtime(db, *, owner, market, projection, now=None):
     projection["notification_history_limit"] = 50
     projection["technical"]["ledger"] = "Persistent review ledger available; no inferred policy or feed activation."
     if not projection["capture_valid"]:
+        summarize(projection, monitor_enabled=enabled, contained=contained, current_levels=0, observations=0)
         return projection
     positions = (await db.execute(select(ProtectivePosition, ProtectiveLevelRevision).join(
         ProtectiveLevelRevision, and_(ProtectiveLevelRevision.position_id == ProtectivePosition.id,
@@ -84,10 +90,15 @@ async def add_technical_runtime(db, *, owner, market, projection, now=None):
         # Exact current capture only; an old stop is not assigned to a new lot
         # lifecycle until a trusted membership adapter has reconciled it.
         if len(matches) != 1:
+            row["technical_reason"] = ("Conflicting stored lifecycles require review" if matches else
+                                       "No exact current reviewed active level" if row.get("identity") else
+                                       row.get("identity_reason") or "Listing identity unverified")
             continue
         pos, level = matches[0]
         if pos.capture_key != projection["capture_key"] or stamp(pos.captured_at) != projection["captured_at"]:
+            row["technical_reason"] = "Stored level belongs to a prior holding capture; review continuity before renewal"
             continue
+        current_levels += 1
         row["active_level"] = float(level.level)
         row["active_level_revision"] = level.revision
         initial = revisions.get((pos.id, 1))
@@ -98,11 +109,16 @@ async def add_technical_runtime(db, *, owner, market, projection, now=None):
         row["level_effective_at"] = stamp(level.effective_at)
         row["last_checked_at"] = stamp(pos.last_checked_at)
         row["quote_at"] = stamp(pos.last_observed_at)
-        row["technical_reason"] = pos.check_reason
-        if pos.last_valid_until and now < utc(pos.last_valid_until) and now < utc(pos.membership_until):
+        reason = observation_blocker(pos, level, row, now, monitor_enabled=enabled, contained=contained)
+        row["technical_reason"] = reason or pos.check_reason
+        if reason is None:
             row["verified_ltp"] = float(pos.last_price)
             row["distance_percent"] = float(pos.last_distance)
             row["technical_status"] = pos.status
+            observations += 1
         else:
             row["technical_status"] = "Evidence Pending"
+            row["verified_ltp"] = row["distance_percent"] = None
+    summarize(projection, monitor_enabled=enabled, contained=contained,
+              current_levels=current_levels, observations=observations)
     return projection

@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 
 from app.domains.runs.log_export import safe_export_details
 from app.domains.scorecards.chart_receipts import (
-    archive_url, batch_retry_key, end_attempt, listing_receipt, start_attempt,
+    archive_attempt_key, archive_url, batch_retry_key, end_attempt, fair_ready_dates, listing_receipt, start_attempt,
 )
 
 
@@ -49,3 +49,25 @@ def test_sanitized_export_omits_unknown_data_and_unstructured_secrets():
     assert output["archive_check"]["session_file_receipts"][0]["attempts"][0]["http_status"] == 429
     assert "private" not in str(output)
     assert "api_key" not in output
+
+
+def test_archive_retry_visits_all_237_dates_despite_repeated_empty_results():
+    planned = [("NSE", f"session-{index}") for index in range(237)]
+    attempted, seen = {}, []
+    for sweep in range(30):
+        now_ms = (sweep + 1) * 301_000
+        ready = fair_ready_dates(planned, [None] * 237, [None] * 237,
+                                 [attempted.get(item) for item in planned], now_ms)
+        for item in ready[:8]:
+            attempted[item] = str(now_ms)
+            seen.append(item)
+    assert len(set(seen[:237])) == 237
+    assert seen[237:] == planned[:3]
+
+
+def test_archive_retry_preserves_cooldowns_close_priority_and_safe_markers():
+    planned = [("NSE", "A"), ("BSE", "A"), ("NSE", "B"), ("BSE", "B"), ("NSE", "C")]
+    assert fair_ready_dates(planned, [None, None, "1", None, None],
+                            [None, "1", None, None, None], [b"500", None, None, "bad", "900"],
+                            600, preferred=[planned[0], planned[2]]) == [planned[0], planned[3], planned[4]]
+    assert archive_attempt_key(*planned[0]) != archive_attempt_key(*planned[1])

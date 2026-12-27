@@ -19,6 +19,39 @@ export type BuyHistoryFill = {
   purchase_score_window_days?: number | null;
 };
 export type BuyHistoryResponse = Record<string, BuyHistoryFill[]>;
+
+// Basket-row acquisition evidence must use the holdings capture that supplied
+// the saved rows. A failed run has no such capture, even if the broker ledger
+// is independently reconciled against a newer snapshot.
+type BuyHistorySnapshot = ZerodhaPortfolioSnapshotDetail | IndMoneyUsPortfolioSnapshotDetail;
+export function selectBasketBuyHistorySnapshot(
+  market: BuyHistoryMarket, pinned: BuyHistorySnapshot | null,
+  current: BuyHistorySnapshot | null | undefined, hasSavedRows: boolean,
+): BuyHistorySnapshot | null {
+  if (market === "india") return current ?? pinned;
+  return hasSavedRows && pinned && "parse_status" in pinned ? pinned : null;
+}
+
+export type ReconciliationSnapshot = {id: number; captured_at: string; holdingCount: number};
+export function brokerReconciliationSnapshot(snapshot: BuyHistorySnapshot | null | undefined): ReconciliationSnapshot | null {
+  if (!snapshot || !("parse_status" in snapshot) || !Array.isArray(snapshot.holdings)
+      || !Number.isInteger(snapshot.id) || !Number.isFinite(Date.parse(snapshot.captured_at))) return null;
+  return {id: snapshot.id, captured_at: snapshot.captured_at, holdingCount: Math.max(snapshot.holdings.length,
+    Number.isInteger(snapshot.holdings_count) ? snapshot.holdings_count : 0,
+    Number.isInteger(snapshot.reported_holdings_count) ? snapshot.reported_holdings_count! : 0)};
+}
+
+export function reconciliationMatchesSnapshot(
+  expected: ReconciliationSnapshot, status: {snapshot_id?: number | null; snapshot_at: string | null;
+    holding_count: number; reconciled_count: number; checked_at: string} | null,
+): boolean {
+  return Boolean(status && status.snapshot_id === expected.id && status.snapshot_at &&
+    Number.isFinite(Date.parse(expected.captured_at)) && Date.parse(status.snapshot_at) === Date.parse(expected.captured_at) &&
+    Number.isFinite(Date.parse(status.checked_at)) && Date.parse(status.checked_at) >= Date.parse(expected.captured_at) &&
+    status.holding_count === expected.holdingCount && Number.isInteger(status.reconciled_count) &&
+    status.reconciled_count >= 0 && status.reconciled_count <= status.holding_count);
+}
+
 type BasketListing = BuyHistoryListing & {
   usIdentityIssue?: boolean;
   group?: {isin: string; listings: string[]};
@@ -265,3 +298,56 @@ export function basketBrokerBuyCoverage(
   return {...coverage, total, identityGaps};
 }
 
+
+
+type PartialUsFinal = {
+  id: number | null; revision_id: number; sequence: number; analysis_only?: boolean;
+  snapshot_id?: number; snapshot_at?: string;
+  stage2_coverage?: {status: string; analysis_only: boolean; holdings: number};
+  rows: (FrozenUsHolding & {trade_eligible?: boolean; suggested_units: number | null})[];
+};
+export type PartialUsBuyHistoryReceipt = {
+  finalId: number; revisionId: number; sequence: number;
+  snapshot: IndMoneyUsPortfolioSnapshotDetail; holdings: Map<string, Holding>;
+};
+
+/** Historical evidence is separate from the actual basket. Never supply this
+ * receipt's snapshot or holdings to an allocation, quote or order path. */
+export function partialUsBuyHistoryReceipt(final: PartialUsFinal, snapshot: BuyHistorySnapshot | null,
+  expectedSequence?: number): PartialUsBuyHistoryReceipt | null {
+  const positiveId = (id: unknown): id is number => typeof id === "number" && Number.isSafeInteger(id) && id > 0;
+  if (final.analysis_only !== true || !positiveId(final.id) || !positiveId(final.revision_id) ||
+      !positiveId(final.sequence) || (expectedSequence !== undefined && final.sequence !== expectedSequence) ||
+      final.stage2_coverage?.status !== "partial" || final.stage2_coverage.analysis_only !== true ||
+      !Array.isArray(final.rows) || final.rows.some(row => row.trade_eligible !== false ||
+        (row.suggested_units !== null && row.suggested_units !== 0)) ||
+      !snapshot || !("parse_status" in snapshot) || snapshot.parse_status !== "parsed" ||
+      !positiveId(final.snapshot_id) || snapshot.id !== final.snapshot_id || !final.snapshot_at ||
+      !Number.isFinite(Date.parse(final.snapshot_at)) || Date.parse(snapshot.captured_at) !== Date.parse(final.snapshot_at) ||
+      !Array.isArray(snapshot.holdings) || !positiveId(snapshot.holdings_count) ||
+      snapshot.holdings_count !== snapshot.holdings.length ||
+      (snapshot.reported_holdings_count !== null && snapshot.reported_holdings_count !== snapshot.holdings_count) ||
+      final.stage2_coverage.holdings !== snapshot.holdings_count) return null;
+  const held = final.rows.filter(row => row.origin === "holding" || row.origin === "both");
+  if (held.length !== snapshot.holdings_count) return null;
+  const holdings = recoverSavedUsBuyHoldings(snapshot, snapshot, new Map(), [], final.rows);
+  const coverage = basketBrokerBuyCoverage(holdings, {}, snapshot, "us");
+  if (holdings.size !== snapshot.holdings_count || coverage.identityGaps.length) return null;
+  return {finalId: final.id, revisionId: final.revision_id, sequence: final.sequence, snapshot, holdings};
+}
+
+export function partialUsBuyHistoryCoverage(receipt: PartialUsBuyHistoryReceipt, rows: BuyHistoryResponse) {
+  const coverage = basketBrokerBuyCoverage(receipt.holdings, rows, receipt.snapshot, "us");
+  const evidence = [...receipt.holdings].map(([listing, holding]) => {
+    const history = basketBuyHistory(holding, null, rows[listing] ?? []);
+    const transactions = history.primary ? [history.primary] : history.transactions;
+    const lots = transactions.flatMap(transaction => transaction.lots);
+    const scored = history.reconciled && lots.length > 0 &&
+      lots.every(({fill}) => fill.purchase_score !== null && Number.isFinite(fill.purchase_score));
+    const screened = history.reconciled && lots.length > 0 &&
+      lots.every(({fill}) => Array.isArray(fill.buy_screeners) && fill.buy_screeners.some(label => typeof label === "string" && label.trim()));
+    return {listing, reconciled: history.reconciled, scored, screened, lots};
+  });
+  return {...coverage, scored: evidence.filter(row => row.scored).length,
+    screened: evidence.filter(row => row.screened).length, evidence};
+}

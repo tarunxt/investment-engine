@@ -19,3 +19,108 @@ Live DB evidence (read-only #192): the completed US Stage 1 receipt records `por
 - Scheduler and direct-service acceptance: a partial final must fail anti-churn risk preflight, configure and enqueue (including opted-in scheduler); direct model Threats admission must reject analysis-only revisions before budget authorization or queueing. Native independent no-paid monitoring remains separate. Regression: `test_partial_recovery_never_admits_paid_threats_via_scheduler_or_direct_service` for India and INDmoney US.
 
 - Reload/commit race: once a degraded revision is seen, preview returns only its immutable analysis-only final (or not available), never a mixed fresh result. Do not query the live instrument master for dual-venue enrichment of partial finals. Confirm owned and unauthorized reads, zero quantities, and explicit marker through shared preview path.
+
+
+### 27 Dec 2026 — A18-R exact contained route admission (US #193)
+
+Frozen before patch. The authenticated saved-source button on #193 returned HTTP
+503 `RECOVERY_CONTAINMENT` despite the installed analysis-only handler. Stage 1
+25/25; Swing 2/2, 30 listings; all three native rules failed, capture 6581.
+India #362 completed its four rule scorecards (102/102 each). PR #1987 release
+52079526968 serves identity fix 64dcc16bc675494e7234cff3bde6630ab0332843;
+this is not a verified capitalization roster.
+
+- R1: User separately approved the exact POST
+  `/runs/scorecards/{india|indmoney_us}/workflows/{positive_sequence}/degraded-merge`
+  only. Allow no new prefixes, verbs, workers, provider routes, schedule,
+  financial submission or broker-order access. Require authenticated owner,
+  exact workflow, row lock and terminal failed/interrupted parent with finish time.
+  Reject unknown owner, active or unconfirmed run, invalid path and orders.
+- R2: Exercise the actual admitted handler for both markets using isolated
+  DB fixtures; preserve original workflow and source bytes, repeated request
+  returns same immutable revision, no new Run/Job/API usage event or mail.
+  Retain the existing outbound-network prohibition and zero-order guard.
+- R3: Exact-head CI, scoped release and live served SHA, normal financial
+  workers still stopped; authenticated #193 one saved-input analysis-only
+  attempt. If same-run identities/quantities/receipts fail, preserve original
+  failure and show the explicit blocker. India #362 remains intact. For a
+  published partial: separate receipt, provisional/unknown scores, zero
+  selectable orders in both previews after reload. Never claim a full Stage 2
+  pass while any selected provider failed.
+- R4: CAP1 remains independent: require genuine complete current capitalisation
+  coverage before full successful US recovery; no paid provider, order or
+  original-run rewrite. No source activation or relaxation of CAP1 by this patch.
+
+- R5 (additional regression): exercise the genuine persisted successful owner-scoped saved-source handler through both RecoveryMiddleware and DeploymentBridgeMiddleware for India and US. The exact POST stays retryably denied during a deployment bridge handoff (503 DEPLOYMENT_HANDOFF, Retry-After 5); GET cannot mutate, cross-market cannot access the workflow (404). Only after bridge drain may the owned terminal saved-source recovery commit. The repeated request returns the identical revision/final; existing no-dispatch/no-usage, immutable original and zero-trade checks still run.
+- 27 Dec #193 confirmed read-only DB receipt (SSM 63e0b677-3a3e-4494-b06d-02bf5e8dac5d at 14:03:06 IST, checkout 8cb6024fd7a6614bb0bcba2b2fb416ccb33f68e6): workflow 424 failed; one exact Stage 1 snapshot #151 captured 26 Dec 13:06:45.429 IST; 25/25 holdings, reported count and known quantities, one frozen batch, parsed; market session unverified (NULL). The configured owner registry contains 20 records, only 4/25 held listings resolve and 21 remain unresolved through that registry. This is distinct from prospective public listing-source verification; do not declare the immutable #193 inputs fully verified or use a later price/cap snapshot. Canonical PG/Redis ready; recovery worker active and normal workers/beat inactive. Verify actual #1989 release and handler response separately.
+
+
+### 27 Dec 2026 — A18-R6 retrospective held-identity corroboration
+
+Frozen acceptance from owner-scoped read-only production diagnostics:
+#193 exact saved capture 25/25 parsed/quantity known, 4 configured identities,
+21 unresolved. Live existing official cache observed 2026-12-27T08:18:38.482828Z,
+checksum 509a6729db409cd02fe05190d14c974c288af67eead661c6d86c2d40dc7d1dcb,
+5,294 identity-only records (one SEC filing cover); the exact existing
+resolver verifies 25/25 held identities when those cached receipts are available
+(SSM c96d73a3-a4e4-44f4-9c0d-ea10e09810be). Not historical or cap evidence.
+
+- R6a: Only the terminal owner-scoped existing analysis-only recovery handler
+  can admit cached current identity receipts for previously unresolved exact
+  held listings; no candidate expansion, no registry overwrite, no fresh
+  provider call, Redis mutation, queue or trading permission. Require
+  checksummed coherent cache, source observation after original completion
+  and within 24 hours of that completion; cached exact SEC cover for otherwise
+  unclassified share class. Missing/stale/corrupt/ambiguous evidence stays blocked.
+- R6b: Preserve original capture, successful and failed screen receipts and
+  original terminal status. Record original completion, separate identity
+  observation and per-listing proof; present explicit retrospective/no-cap
+  notice in existing partial coverage label. Never imply historic identity
+  proof or full screening. Repeat returns same immutable revision and final.
+- R6c: Tests: real persisted India/US fixture, cache-only hit/miss/invalid/
+  expired/future/SEC cover, unrequested candidate exclusion, zero executable
+  quantities, foreign/active rejection, no new Job/Run/API usage. Exact CI,
+  guarded deployment, served backend SHA, then #193 saved-source button once.
+  Verify after refresh original failed source receipts, 25/25 held identities,
+  provisional/unassessed scores, V1/V2 preview and no selectable trades.
+  India #362 regression only; do not create a new rebalance.
+- R6d: CAP1 remains separate and OPEN (complete licensed no-cost current
+  market-cap roster; all selected rules verified; full Stage 2–4). Current
+  identity evidence cannot be used to produce cap, price or full-screening
+  success. No provider activation or additional paid calls/ broker orders.
+
+
+### 27 Dec 2026 — A18-R7 partial-basket acquisition-history evidence
+
+Frozen before implementation. Owner-scoped read-only production diagnostic
+SSM b3552585-ac3b-43a6-9ea3-c67d3a9fa981 on deployed #1993:
+workflow #193, revision #3503, final #3508, exact snapshot #151 at
+2026-12-26T07:36:45.429Z. Independent FIFO recomputation: 25/25 reconciled,
+25/25 purchase scores and purchase-screening evidence on the remaining lots.
+The partial-basket UI suppresses this evidence because its execution snapshot
+is intentionally null. This is independent of CAP1 and is not Stage 3 scoring.
+
+- R7a: Only an immutable analysis-only final with exact positive IDs/sequence,
+  explicit partial marker, every row ineligible and no nonzero suggested units,
+  and a fully parsed owned snapshot matching its recorded ID/time/count may
+  display separate historical acquisition evidence. Require exact verified
+  unique held identities and quantities against the entire broker roster.
+  Reject mismatched, incomplete, duplicated or ambiguous evidence; never
+  substitute a later snapshot or infer a purchase.
+- R7b: Use the existing owner-scoped read-only buy-history endpoint as of that
+  exact capture. Show FIFO reconciliation, purchase-score and screener coverage,
+  including individual missing/failed evidence, with explicit loading/error
+  states. Keep ordinary basket snapshot, score revision, allocation universe,
+  quotes/order eligibility empty for this partial result. No new permissions,
+  trading, broker import, external/provider call, paid job or scheduler change.
+  Both V1/V2 must show the same separate receipt, never indicate full Stage 2–4.
+- R7c: Regression fixtures cover 25 holdings + contenders, snapshot and sequence
+  mismatch, invalid parse/count/identity, duplicate, stale or executable rows,
+  no invented evidence, missing ledger/score/screener coverage, and unchanged
+  ordinary India/US behavior. Exact-head CI; guarded release and served SHA;
+  reload US #193 V1/V2, verify 25/25 against #151, no eligible/selected orders,
+  original failure and 1/4 source success unchanged. India #362 V1/V2 and
+  existing 31/31 acquisition scores must remain intact. No new workflow.
+- R7d: CAP1 remains OPEN until a complete licensed no-cost cap roster and all
+  three failed rules and genuine Stage 3/4 are verified. A historical acquisition
+  score is not a current score or authorization to trade.

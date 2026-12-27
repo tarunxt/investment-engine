@@ -23,6 +23,29 @@ def batch_retry_key(venue, day, identities):
     return f"tech3:bar-empty:v1:{venue}:{day}:{digest}"
 
 
+def archive_attempt_key(venue, day):
+    # One bounded-lived recency entry per public venue/session, not per user
+    # or changing roster. This is scheduling state, never chart evidence.
+    return f"tech3:bar-attempt:v1:{venue}:{day}"
+
+
+def fair_ready_dates(planned, deferred, empty, attempts, now_ms, *, preferred=()):
+    """Retain cooldowns, but give every pending session a turn before retries."""
+    preferred = set(preferred)
+
+    def recency(value):
+        try:
+            stamp = int(value)
+        except (TypeError, ValueError, OverflowError):
+            return 0
+        return stamp if 0 < stamp <= now_ms else 0
+
+    ready = [(item, recency(stamp)) for item, wait, negative, stamp in
+             zip(planned, deferred, empty, attempts, strict=True) if not wait and not negative]
+    # Stable sort preserves the caller's chart-completion priority among ties.
+    return [item for item, _ in sorted(ready, key=lambda pair: (pair[0] not in preferred, pair[1]))]
+
+
 def start_attempt(url):
     return {"url": archive_url(url), "started_at": datetime.now(timezone.utc).isoformat()}, monotonic()
 

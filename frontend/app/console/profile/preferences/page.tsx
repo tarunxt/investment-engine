@@ -8,21 +8,12 @@ import { Separator } from "@/components/ui/separator";
 import { apiService } from "@/services/api";
 import { FormAlert } from "@/components/auth/FormAlert";
 import { URLs } from "@/lib/urls";
-import {
-  applyThemePreference,
-  getStoredThemePreference,
-  isThemePreference,
-  persistThemePreference,
-  resolveLoadedThemePreference,
-  THEME_CHANGED_EVENT,
-  THEME_STORAGE_KEY,
-  type ThemePreference,
-} from "@/lib/theme";
+import { isThemePreference } from "@/lib/theme";
+import { useThemeProfileSync } from "@/providers/ThemeProfileContext";
 
 type PreferencesFormData = {
   timezone: string;
   notification_preferences: string;
-  theme_preference: ThemePreference;
 };
 
 function timezoneExample(timezone: string): string {
@@ -40,6 +31,7 @@ function timezoneExample(timezone: string): string {
 }
 
 export default function PreferencesPage() {
+  const theme = useThemeProfileSync();
   const [loading, setLoading] = useState(false);
   const [profileWritable, setProfileWritable] = useState<boolean | undefined>(undefined);
   const [success, setSuccess] = useState(false);
@@ -48,51 +40,28 @@ export default function PreferencesPage() {
   const [formData, setFormData] = useState<PreferencesFormData>({
     timezone: "UTC",
     notification_preferences: "all",
-    theme_preference: getStoredThemePreference() ?? "light",
   });
 
   useEffect(() => {
-    const storedAtRequest = getStoredThemePreference();
     let cancelled = false;
-
-    const syncTheme = () => {
-      const preference = getStoredThemePreference();
-      if (preference) setFormData(prev => ({ ...prev, theme_preference: preference }));
-    };
-    const handleStorage = (event: StorageEvent) => {
-      if (event.key === null || event.key === THEME_STORAGE_KEY) syncTheme();
-    };
-    window.addEventListener(THEME_CHANGED_EVENT, syncTheme);
-    window.addEventListener("storage", handleStorage);
 
     async function loadPreferences() {
       try {
         const profile = await apiService.getProfile();
         if (cancelled) return;
         setProfileWritable(profile.preferences_writable);
-        const themePreference = resolveLoadedThemePreference(
-          profile.theme_preference,
-          profile.preferences_writable,
-          storedAtRequest,
-          getStoredThemePreference(),
-        ) ?? "light";
-
         setFormData({
           timezone: profile.timezone || "UTC",
           notification_preferences: profile.notification_preferences || "all",
-          theme_preference: themePreference,
         });
-        persistThemePreference(themePreference);
-        applyThemePreference(themePreference);
       } catch (err) {
+        if (!cancelled) setError("Could not load general profile preferences.");
         console.error("Failed to load preferences:", err);
       }
     }
     void loadPreferences();
     return () => {
       cancelled = true;
-      window.removeEventListener(THEME_CHANGED_EVENT, syncTheme);
-      window.removeEventListener("storage", handleStorage);
     };
   }, []);
 
@@ -103,9 +72,7 @@ export default function PreferencesPage() {
         return;
       }
 
-      setFormData(prev => ({ ...prev, theme_preference: value }));
-      persistThemePreference(value);
-      applyThemePreference(value);
+      void theme.selectTheme(value);
       return;
     }
 
@@ -114,7 +81,7 @@ export default function PreferencesPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (profileWritable === false) return;
+    if (profileWritable !== true) return;
     setLoading(true);
     setError(null);
     setSuccess(false);
@@ -123,7 +90,6 @@ export default function PreferencesPage() {
       await apiService.updateProfile({
         timezone: formData.timezone,
         notification_preferences: formData.notification_preferences,
-        theme_preference: formData.theme_preference,
       });
       setSuccess(true);
     } catch (err) {
@@ -169,7 +135,8 @@ export default function PreferencesPage() {
             id="theme_preference"
             name="theme_preference"
             aria-describedby="theme-help"
-            value={formData.theme_preference}
+            value={theme.preference}
+            disabled={theme.saving}
             onChange={handleChange}
             className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
           >
@@ -178,10 +145,14 @@ export default function PreferencesPage() {
             <option value="system">System</option>
           </select>
           <p id="theme-help" className="text-xs text-muted-foreground">
-            {profileWritable === false
-              ? "Theme changes are saved on this browser. Account preferences cannot be updated in read-only recovery mode."
-              : "Select the theme for the dashboard."}
+            {theme.saving
+              ? "Saving theme to your account…"
+              : theme.writable === true
+              ? "Theme changes are saved immediately to your account and synced on other devices."
+              : "Theme changes are saved on this browser. Account sync is not currently confirmed."}
           </p>
+          {theme.error && <p role="alert" className="text-xs text-rose-600 dark:text-rose-300">{theme.error}</p>}
+          <button type="button" disabled={theme.saving} onClick={() => void theme.selectTheme(theme.preference)} hidden={!theme.error} className="text-sm text-primary underline">Retry theme sync</button>
         </div>
 
         <div className="space-y-2">
@@ -189,7 +160,7 @@ export default function PreferencesPage() {
           <select
             id="timezone"
             name="timezone"
-            disabled={profileWritable === false}
+            disabled={profileWritable !== true}
             aria-describedby="timezone-help"
             value={formData.timezone}
             onChange={handleChange}
@@ -215,7 +186,7 @@ export default function PreferencesPage() {
           <select
             id="notification_preferences"
             name="notification_preferences"
-            disabled={profileWritable === false}
+            disabled={profileWritable !== true}
             aria-describedby="notifications-help"
             value={formData.notification_preferences}
             onChange={handleChange}
@@ -238,7 +209,7 @@ export default function PreferencesPage() {
         </div>
 
         <div className="flex items-center border-t border-border pt-4">
-          <Button type="submit" disabled={loading || profileWritable === false} className="bg-indigo-600 hover:bg-indigo-700 text-white">
+          <Button type="submit" disabled={loading || profileWritable !== true} className="bg-indigo-600 hover:bg-indigo-700 text-white">
             {loading ? "Saving..." : "Update preferences"}
           </Button>
         </div>

@@ -25,6 +25,7 @@ log = logging.getLogger(__name__)
 MAX_DATES_PER_CHECK = 8
 PUBLIC_TIMEOUT = 16
 RETRY_DELAY = 300
+ATTEMPT_RECENCY_TTL = 7 * 86400
 ACTION_ARCHIVE = "tight-actions:"
 CLOSING_ACTION_ARCHIVE = "close-actions:"
 ACTION_BATCH_DAYS = 14
@@ -350,7 +351,7 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
         async with redis_client() as cache, httpx.AsyncClient(
             timeout=3.5, follow_redirects=False, headers={"User-Agent": "Cred-X market research (https://cred-x.in)"},
         ) as client:
-            bar_identities = {key: isin for exact in needed_bars.values() for key, isin in exact.items()}
+            bar_identities = {key: identities[key] for exact in needed_bars.values() for key in exact}
             dates = await nse_listing_dates(client, cache, bar_identities)
             verified_starts = india_tight_base_identity.verified_listing_starts(bar_identities)
             dates.update({key: row["listing_date"] for key, row in verified_starts.items()})
@@ -393,9 +394,18 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
             deferred = await cache.mget([f"tech3:bar-retry:{venue}:{day}" for venue, day in planned]) if planned else []
             scoped = await cache.mget([chart_receipts.batch_retry_key(venue, day, needed_bars[venue, day])
                                        for venue, day in planned]) if planned else []
-            ready = [item for item, wait, empty in zip(planned, deferred, scoped, strict=True) if not wait and not empty]
+            attempt_keys = [chart_receipts.archive_attempt_key(venue, day) for venue, day in planned]
+            attempts = await cache.mget(attempt_keys) if planned else []
+            now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+            preferred = {(venue, days[-1]) for venue, days in recent.items() if prioritize_close and days}
+            ready = chart_receipts.fair_ready_dates(planned, deferred, scoped, attempts, now_ms, preferred=preferred)
             report["session_files_deferred"] = len(planned) - len(ready)
             traces = {}
+            for venue, day in ready[:MAX_DATES_PER_CHECK]:
+                # Record a scheduling attempt even for a timeout/empty response,
+                # so repeating expired cooldowns cannot starve older dates.
+                await cache.set(chart_receipts.archive_attempt_key(venue, day), str(now_ms),
+                                ex=ATTEMPT_RECENCY_TTL)
             for venue, day in ready[:MAX_DATES_PER_CHECK]:
                 exact = needed_bars[venue, day]
                 trace = {"venue": venue, "session": day, "provider": venue + " exchange archive",

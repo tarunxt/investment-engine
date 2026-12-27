@@ -132,6 +132,49 @@ window.readDashboard=async url=>{
     const final = {id: 1, revision_id: 1, snapshot_id: 1, snapshot_at: stamp};
     return scenario === "malformed-basket" && url.includes("/scorecards/india/") ? final : {...final, rows: []};
   }
+
+  if(url.includes("market-reviews") && scenario === "market-review"){
+    const dateOf = d => new Intl.DateTimeFormat("en-CA", {timeZone:"Asia/Kolkata",year:"numeric",month:"2-digit",day:"2-digit"}).format(d);
+    const today = dateOf(new Date()), yesterday = dateOf(new Date(Date.now()-86400000));
+    const keys = ["indices","flows","macro","global","events","levels","sectors","stocks","situations","derivatives","risks","watchlist","dashboard"];
+    const columns = Object.fromEntries(keys.map(k=>[k, ["Subject","Value","Detail","Bias","Evidence"]]));
+    const archive = [{slot:"morning",date:today,bias:"Neutral",character:"Fixture current"}, {slot:"daily",date:yesterday,bias:"Neutral",character:"Fixture archive"}];
+    if(pathname.endsWith("/archive")) return archive;
+    const old = pathname.endsWith(yesterday);
+    const date = old ? yesterday : today, cutoff = date+"T06:00:00+05:30";
+    const sections = Object.fromEntries(keys.map(k=>[k,[{cells:["Fixture "+k,"Value","Evidence","Neutral","Context"],sources:[1],impact:"Mixed"}]]));
+    sections.indices = [{cells:["Fixture index up","100","+1.2%"],sources:[1]},{cells:["Fixture index down","100","−1.2%"],sources:[1]}];
+    sections.sectors = [
+      {cells:["Fixture positive sector","Positive","Catalyst","Risk","Tickers"],sources:[1]},
+      {cells:["Fixture negative sector","Negative","Catalyst","Risk","Tickers"],sources:[1]},
+      {cells:["Fixture cautious sector","Cautious","Catalyst","Risk","Tickers"],sources:[1]},
+      {cells:["Fixture neutral sector","Neutral","Catalyst","Risk","Tickers"],sources:[1]},
+    ];
+    sections.stocks = [{cells:["Fixture mixed catalyst","Value","Evidence","Mixed","Context"],sources:[1],impact:"Mixed"}];
+    sections.events = [{cells:["Fixture date","Fixture event","Context","Fact"],sources:[1],impact:"Mixed"}];
+    sections.dashboard = ["Nifty level","Bank Nifty level","Macro variable"].map(x=>({cells:[x,"100"],sources:[1],impact:"Neutral"}));
+    if(!old) sections.macro = [{cells:["Explicit unknown","Value","Expectation","Higher yields pressure bank treasury marks."],sources:[1],impact:"Unclassified"}];
+    if(old) {
+      sections.flows = [
+        {cells:["Conflicting flows","−1,855.15","+2,211.20"],sources:[1]},
+        {cells:["Available inflow","+10,393 rounded","Unavailable"],sources:[1]},
+      ];
+      sections.macro = [
+        {cells:["Funding pressure","Value","Expectation","Higher yields pressure bank treasury marks and developer funding."],sources:[1]},
+        {cells:["Direct order benefit","Value","Expectation","Awards add to the order book."],sources:[1]},
+        {cells:["Negated effect","Value","Expectation","The change does not improve margins."],sources:[1]},
+        {cells:["Unknown effect","Value","Expectation","Watch whether the next session confirms any effect."],sources:[1]},
+      ];
+      for(const rows of Object.values(sections)) for(const row of rows) delete row.impact;
+    }
+    const indiaReview = {version:1,date,session:yesterday,cutoff,bias:"Neutral",character:"Fixture character",participation:"Fixture participation",fact:"Fixture fact card",expectation:"Fixture expectation",inference:"Fixture opinion",breadth:{scope:"Fixture scope",advances:2,declines:1,sources:[1]},sections,sources:[{title:"Fixture link",publisher:"Fixture publisher",url:"https://example.com/source",as_of:cutoff}],...(old?{}:{headline_impacts:{fact:"Bullish",expectation:"Bearish",inference:"Mixed"},section_impacts:{macro:"Mixed"}})};
+    if(old) return {edition:indiaReview,published_at:cutoff,columns};
+    const observation = (subject, impact) => ({subject,fact:"Fixture event evidence",interpretation:"Fixture interpretation",uncertainty:"Fixture uncertainty",sources:["https://example.com/source"],as_of:cutoff,severity:"Watch",...(impact?{impact}:{})});
+    const feed = (status,detail) => ({status,as_of:cutoff,detail});
+    const portfolio = (prefix, impact) => ({captured_at:cutoff,freshness:"current",holdings_count:4,listings:[prefix+":A",prefix+":B",prefix+":C"],checked:{[prefix+":A"]:["https://example.com/source"]},partial_checks:{[prefix+":B"]:{sources:["https://example.com/partial"],gap:"Issuer IR unavailable"}},coverage:"partial",coverage_note:"Fixture coverage",notifications:feed("checked","Stored ledger read; delivery not verified"),threats:feed("partial","Independent evidence incomplete"),items:[{...observation(prefix+":A",impact),materiality:"material",materiality_reason:"Fixture significant exposure"},{...observation(prefix+":B"),materiality:"unresolved",materiality_reason:"Fixture material-risk uncertainty"},{...observation(prefix+":A","Neutral"),severity:"Information",fact:"Fixture routine no-impact filing",materiality:"immaterial",materiality_reason:"Fixture routine administrative change",sources:["https://example.com/routine"]}]});
+    const usSections = Object.fromEntries(["indices","macro","global","sectors","stocks","risks","watchlist"].map(k=>[k,[observation("US fixture "+k,k==="stocks"?"Bearish":"Mixed")]]));
+    return {edition:{version:2,date,cutoff,slot:"morning",portfolios:{india:portfolio("NSE","Bullish"),us:portfolio("NASDAQ","Bearish")},india:indiaReview,us:{session:yesterday,context:"Fixture US context",context_impact:"Neutral",sections:usSections,gaps:{},section_impacts:{stocks:"Bearish"}}},published_at:cutoff,columns};
+  }
   if(url.includes("market-reviews"))return [];
   if(pathname.includes("/dashboard/pnl-history/")){
     const domestic = pathname.endsWith("/india");

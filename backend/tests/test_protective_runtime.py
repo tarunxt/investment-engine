@@ -474,3 +474,81 @@ def test_non_incident_mail_test_designated_owner_when_unconfigured(monkeypatch):
         finally:
             await engine.dispose()
     asyncio.run(run())
+
+
+def test_readiness_is_fail_closed_and_counts_observed_trades_only():
+    from app.domains.portfolio_events.protective_readiness import observation_blocker, summarize
+    from types import SimpleNamespace
+    for market, feed in (("india", "upstox-exchange-trade"), ("us", "alpaca-iex-trade")):
+        m, p, _ = fixture(market, feed)
+        now = AT + timedelta(seconds=5)
+        pos = SimpleNamespace(user_id=m.owner, market=market, capture_key=m.capture_key, captured_at=m.captured_at,
+            membership_until=m.valid_until, last_observed_at=AT, last_checked_at=AT, last_valid_until=AT+timedelta(seconds=30),
+            last_price="100", last_distance="3", last_trade_key="fixture", status="Coverage limited" if market=="us" else "Above level")
+        admission = {"owner":m.owner, "capture_key":m.capture_key, "captured_at":m.captured_at.isoformat(),
+            "membership_until":m.valid_until.isoformat(), "membership_receipt":"fixture", "units":"10",
+            "valid_from":p.valid_from.isoformat(), "valid_until":p.valid_until.isoformat(), "feed":feed,
+            "eligible_iex_conditions":["@"], "calendar_receipt":"fixture", "calendar_known_at":m.captured_at.isoformat(),
+            "session_open":(AT-timedelta(hours=1)).isoformat(), "session_close":(AT+timedelta(hours=1)).isoformat(),
+            "max_age_seconds":30}
+        level = SimpleNamespace(evidence={"runtime_admission":admission, "validation_receipt":"fixture", "entitlement_receipt":"fixture"},
+            policy_revision="fixture", level="97", effective_at=AT-timedelta(minutes=1))
+        row={"identity":m.identity,"units":10}
+        assert observation_blocker(pos,level,row,now,monitor_enabled=True,contained=False) is None
+        assert observation_blocker(pos,level,row,now,monitor_enabled=False,contained=False)
+        assert observation_blocker(pos,level,row,now,monitor_enabled=True,contained=True)
+        assert observation_blocker(pos,level,{**row,"units":11},now,monitor_enabled=True,contained=False)
+        assert observation_blocker(pos,level,row,AT+timedelta(seconds=31),monitor_enabled=True,contained=False)
+        saved_feed=admission["feed"]
+        admission["feed"]="display" if market=="india" else "alpaca-sip-trade"
+        assert observation_blocker(pos,level,row,now,monitor_enabled=True,contained=False)
+        admission["feed"]=saved_feed
+        for count in (0,1):
+            projection={"market":market,"capture_valid":True,"expected_holdings":2,"reconciled_holdings":1,"rows":[row],"technical":{}}
+            summarize(projection,monitor_enabled=True,contained=False,current_levels=1,observations=count)
+            info=projection["technical"]
+            assert info["status"]==("Partial" if count else "Blocked") and info["assessed"]==count
+            assert "1/2 holding identities unresolved" in info["blocker"] and "Continuous worker coverage" in info["blocker"]
+            if market=="us":
+                assert "do not establish consolidated" in info["blocker"]
+
+
+@pytest.mark.parametrize("market,feed", [("india","upstox-exchange-trade"),("us","alpaca-iex-trade")])
+def test_projection_withdraws_observations_when_contained_and_preserves_events(monkeypatch, market, feed):
+    from app.domains.portfolio_events import protective_read
+    monkeypatch.setattr(protective_read.settings,"protective_monitor_enabled",True)
+    monkeypatch.setattr(protective_read,"recovery_mode",lambda:False)
+    async def run():
+        engine, factory = await setup()
+        try:
+            m,p,props=fixture(market,feed)
+            async with factory() as db:
+                await create(db,m,p,props)
+                receipt=trade(m,p,2,96)
+                event=await evaluate_trade(db,membership=m,policy=p,receipt=receipt,now=receipt.received_at)
+                ident=event.id
+                await db.commit()
+            def projection():
+                return {"market":market,"capture_valid":True,"capture_key":m.capture_key,
+                    "captured_at":m.captured_at.isoformat(),"expected_holdings":1,"reconciled_holdings":1,
+                    "technical":{},"rows":[{"listing":m.listing,"identity":m.identity,"units":10}]}
+            async with factory() as db:
+                result=await add_technical_runtime(db,owner=1,market=market,projection=projection(),now=AT+timedelta(seconds=3))
+                assert result["technical"]["assessed"]==1 and result["technical"]["status"]=="Partial"
+                assert result["rows"][0]["verified_ltp"]==96 and result["events"][0]["id"]==ident
+                monkeypatch.setattr(protective_read,"recovery_mode",lambda:True)
+                result=await add_technical_runtime(db,owner=1,market=market,projection=projection(),now=AT+timedelta(seconds=3))
+                assert result["technical"]["assessed"]==0 and result["technical"]["status"]=="Blocked"
+                assert result["rows"][0]["verified_ltp"] is None
+                assert result["rows"][0]["risk_exit_status"]=="Urgent Exit Review"
+                assert result["events"][0]["id"]==ident
+                monkeypatch.setattr(protective_read,"recovery_mode",lambda:False)
+                result=await add_technical_runtime(db,owner=1,market=market,projection=projection(),now=AT+timedelta(seconds=33))
+                assert result["technical"]["assessed"]==0 and result["rows"][0]["verified_ltp"] is None
+                changed=projection(); changed["capture_key"]="new-capture"
+                result=await add_technical_runtime(db,owner=1,market=market,projection=changed,now=AT+timedelta(seconds=3))
+                assert result["technical"]["current_reviewed_levels"]==0
+                assert result["events"][0]["id"]==ident
+        finally:
+            await engine.dispose()
+    asyncio.run(run())

@@ -64,3 +64,14 @@ It sweeps the compatibility inventory and forbids external requests. No live
 market, API or order data are required. A signed-in post-release spot check
 is still necessary; independent route data availability and permissions
 determine what can be exercised live.
+
+
+## Account theme synchronization in contained recovery
+
+Acceptance (theme-only scope, shared by India/US):
+- **TH01** Authenticated `PUT /auth/profile/theme` accepts only a required literal `light`, `dark`, or `system`. Unknown fields fail validation; owner is derived from the existing authenticated session. Only the existing user's theme and ordinary ORM update timestamp may change; identical saves are idempotent. No new schema or migration.
+- **TH02** Recovery allows exactly that method/path. General profile PUT, nearby methods/paths, account/access changes, queue/provider/financial-worker and broker-order containment are unchanged. Confirm unauthorized requests are rejected and cross-account data is not changed.
+- **TH03** Both market screens and Profile Preferences use the same theme controller and dedicated save; no bulk profile write is sent for theme, and unrelated profile controls stay read-only during recovery. System follows each browser OS setting without rewriting the stored preference.
+- **TH04** An acknowledged theme persists on reload/sign-in and a second independent authenticated browser learns it on reload/focus even with conflicting browser-local storage; other accounts retain their own values. No periodic polling.
+- **TH05** Delayed profile reads cannot overwrite newer explicit selections. A failed write is reported as local-only, can be retried, and is not represented as account-synced. Older backend without theme capability stays local-only; no generic write fallback.
+- **TH06** Run backend real-session tests `test_theme_preferences.py`, exact containment method/path regression, and `node scripts/theme-preference-recovery-offline.mjs` in Audit8 (independent browser contexts, no external calls). Preserve existing theme and portfolio navigation regression suites. Verify exact served build and actual account/theme in both live markets, restore original preference, and distinguish separate-device proof from same-browser reload.

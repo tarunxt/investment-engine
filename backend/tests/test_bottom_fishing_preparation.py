@@ -186,3 +186,35 @@ async def test_archive_preparation_uses_the_completed_calendar_for_each_venue(au
         ("NSE", STAMP.date(), {"NSE:ABC": FIRST}, False),
         ("BSE", bse_close.date(), {"BSE:123": SECOND}, False),
     ]
+
+
+@pytest.mark.anyio
+async def test_archive_preparation_and_catch_up_use_verified_historical_isin(audit_db, monkeypatch):
+    from app.domains.bottom_fishing.archive_readiness import catch_up
+
+    before = datetime.fromisoformat("2026-12-09T15:30:00+05:30")
+    after = datetime.fromisoformat("2026-12-10T15:30:00+05:30")
+    dates = {close.date().isoformat(): close.isoformat() for close in (before, after)}
+    calls = []
+
+    async def venue(self, client, name, identities, *, day, force):
+        calls.append((name, day, identities["NSE:KAPSTON"], force))
+        return {"verified": {}}
+
+    monkeypatch.setattr(ClosingInputs, "venue", venue)
+    inputs = ClosingInputs(audit_db.sessions, after, dates)
+    master = {"NSE:KAPSTON": {"isin": "INE542Z01036"}}
+    async with FakeRedis(decode_responses=True) as cache:
+        await preparation.warm_archive(None, cache, inputs, master, after + timedelta(hours=2))
+        await preparation.warm_archive(None, cache, inputs, master, after + timedelta(hours=2))
+    assert calls == [("NSE", after.date(), "INE542Z01036", False),
+                     ("NSE", before.date(), "INE542Z01028", False)]
+    calls.clear()
+    report = {"venues": {"NSE": {"sessions": [
+        {"session": day, "close_at": close, "status": "receipt_missing", "last_attempt": None}
+        for day, close in dates.items()]}}}
+    async with FakeRedis(decode_responses=True) as cache:
+        result = await catch_up(audit_db.sessions, None, cache, report, {"NSE:KAPSTON": "INE542Z01036"}, 2)
+    assert len(result["attempts"]) == 2
+    assert calls == [("NSE", after.date(), "INE542Z01036", False),
+                     ("NSE", before.date(), "INE542Z01028", False)]

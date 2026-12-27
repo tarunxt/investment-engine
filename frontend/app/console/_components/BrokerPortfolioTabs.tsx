@@ -13,6 +13,7 @@ import { scorecardTab } from '@/components/scorecards/ScorecardPresentation';
 import dynamic from "next/dynamic";
 import { PortfolioTradeReconciliation } from '@/components/PortfolioTradeReconciliation';
 import { PortfolioStrategyMenu } from './ZerodhaStrategyMenu';
+import { BrokerPortfolioNavigation, type BrokerPortfolioDestination } from './BrokerPortfolioNavigation';
 import { PortfolioStrategyTemplate, type ZerodhaTemplateSync } from './ZerodhaStrategyTemplate';
 import { usePortfolioStrategyPreferences, zerodhaStrategies, indmoneyStrategies } from './zerodhaStrategyPreferences';
 
@@ -35,7 +36,6 @@ function subscribe(onChange: () => void) {
 type Props = { children: ReactNode; market: 'zerodha' | 'indmoneyUs'; strategySync: ZerodhaTemplateSync };
 
 export function BrokerPortfolioTabs({ market, children, strategySync }: Props) {
-  const broker = market === 'zerodha' ? 'Zerodha' : 'IndMoney';
   const workflowHash = market === 'zerodha' ? '#india-workflow' : '#us-workflow';
   const userId = useContext(AuthContext)?.user?.id;
   const preferenceKey = userId ? `credx:broker-tab:${userId}:${market}` : null;
@@ -66,33 +66,17 @@ export function BrokerPortfolioTabs({ market, children, strategySync }: Props) {
       // Fragment navigation still works when browser storage is unavailable.
     }
   }, [hash, preferenceKey, showWorkflow, showOthers, showCsvOutput, showExit]);
-  const tabs = [
-    { label: 'Rebalance', href: workflowHash, current: showWorkflow },
-    { label: `My ${broker} Portfolio`, href: '#broker-portfolio', current: !showWorkflow && !showOthers && !showExit },
-    { label: 'Executed trades', href: market === 'zerodha' ? '/console/zerodha/trades' : '/console/indmoney-us/trades', current: false },
-    { label: 'Strategy Analytics', href: market === 'zerodha' ? '/console/zerodha/strategy-analytics' : '/console/indmoney-us/strategy-analytics', current: false },
-    { label: 'Exit Scans', href: exitHash, current: showExit },
-    { label: 'Others', href: othersHash, current: showOthers },
-  ];
+  const active: BrokerPortfolioDestination = showWorkflow ? 'rebalance' : showOthers ? 'others' : showExit ? 'exit' : 'portfolio';
 
   return (
     <>
-      <nav aria-label={`${broker} views`} className="fixed inset-x-0 top-0 z-[9] flex h-14 items-stretch border-b border-gray-200 bg-background pl-16 pr-4 lg:left-[var(--console-sidebar-width)] lg:px-6">
-        <div className="flex min-w-0 items-stretch overflow-x-auto">
-          {tabs.map(({ label, href, current }) => (
-            <a key={href} href={href} aria-current={current ? 'page' : undefined}
-              className={`inline-flex items-center border-b-[3px] px-3 py-3 text-sm font-medium whitespace-nowrap focus-visible:outline-offset-2 ${current ? 'border-emerald-600 text-gray-950' : 'border-transparent text-gray-600 hover:text-gray-950'}`}>
-              {label}
-            </a>
-          ))}
-        </div>
-        {showWorkflow && userId && <PortfolioStrategyMenu builtIns={builtIns} hidden={strategies.hidden} templates={strategies.templates}
+      <BrokerPortfolioNavigation market={market} active={active} strategyMenu={
+        showWorkflow && userId && <PortfolioStrategyMenu builtIns={builtIns} hidden={strategies.hidden} templates={strategies.templates}
           saving={strategies.saving} refresh={strategies.refresh} setVisible={strategies.setVisible} onAdd={async () => {
             const id = await strategies.addTemplate();
             if (id && window.location.hash === hash) window.location.hash = id;
-          }} />}
-      </nav>
-      <div aria-hidden="true" className="h-12" />
+          }} />
+      } />
       {userId && !showOthers && !showExit && <PortfolioTradeReconciliation key={`${userId}:${market}`} market={market === 'zerodha' ? 'india' : 'us'} summaryOnly />}
       <div id="broker-portfolio" className="scroll-mt-16" hidden={showWorkflow || showOthers || showExit}>{children}</div>
       {showExit && userId && <ExitScans key={`${market}:${userId}`} market={market === "zerodha" ? "india" : "us"} />}
