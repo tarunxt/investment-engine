@@ -19,6 +19,39 @@ export type BuyHistoryFill = {
   purchase_score_window_days?: number | null;
 };
 export type BuyHistoryResponse = Record<string, BuyHistoryFill[]>;
+
+// Basket-row acquisition evidence must use the holdings capture that supplied
+// the saved rows. A failed run has no such capture, even if the broker ledger
+// is independently reconciled against a newer snapshot.
+type BuyHistorySnapshot = ZerodhaPortfolioSnapshotDetail | IndMoneyUsPortfolioSnapshotDetail;
+export function selectBasketBuyHistorySnapshot(
+  market: BuyHistoryMarket, pinned: BuyHistorySnapshot | null,
+  current: BuyHistorySnapshot | null | undefined, hasSavedRows: boolean,
+): BuyHistorySnapshot | null {
+  if (market === "india") return current ?? pinned;
+  return hasSavedRows && pinned && "parse_status" in pinned ? pinned : null;
+}
+
+export type ReconciliationSnapshot = {id: number; captured_at: string; holdingCount: number};
+export function brokerReconciliationSnapshot(snapshot: BuyHistorySnapshot | null | undefined): ReconciliationSnapshot | null {
+  if (!snapshot || !("parse_status" in snapshot) || !Array.isArray(snapshot.holdings)
+      || !Number.isInteger(snapshot.id) || !Number.isFinite(Date.parse(snapshot.captured_at))) return null;
+  return {id: snapshot.id, captured_at: snapshot.captured_at, holdingCount: Math.max(snapshot.holdings.length,
+    Number.isInteger(snapshot.holdings_count) ? snapshot.holdings_count : 0,
+    Number.isInteger(snapshot.reported_holdings_count) ? snapshot.reported_holdings_count! : 0)};
+}
+
+export function reconciliationMatchesSnapshot(
+  expected: ReconciliationSnapshot, status: {snapshot_id?: number | null; snapshot_at: string | null;
+    holding_count: number; reconciled_count: number; checked_at: string} | null,
+): boolean {
+  return Boolean(status && status.snapshot_id === expected.id && status.snapshot_at &&
+    Number.isFinite(Date.parse(expected.captured_at)) && Date.parse(status.snapshot_at) === Date.parse(expected.captured_at) &&
+    Number.isFinite(Date.parse(status.checked_at)) && Date.parse(status.checked_at) >= Date.parse(expected.captured_at) &&
+    status.holding_count === expected.holdingCount && Number.isInteger(status.reconciled_count) &&
+    status.reconciled_count >= 0 && status.reconciled_count <= status.holding_count);
+}
+
 type BasketListing = BuyHistoryListing & {
   usIdentityIssue?: boolean;
   group?: {isin: string; listings: string[]};
