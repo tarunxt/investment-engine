@@ -24,12 +24,24 @@ export function duration(receipt: NativeThreatReceipt | null | undefined, observ
     .map((v, i) => (i === 0 ? v : String(v).padStart(2, "0"))).join(":");
 }
 export function publicationQuality(receipt?: NativeThreatReceipt | null) {
+  if (receipt?.assessment_type === "News-based LLM assessment") return null;
   const total = count(receipt?.holdings_expected);
   const quality = receipt?.holdings_quality;
   if (receipt?.trigger !== "periodic" || timestamp(receipt.published_at) == null || !receipt.result_digest ||
       total == null || !quality || [quality.complete, quality.provisional, quality.unassessed].some(v => count(v) == null) ||
       quality.complete + quality.provisional + quality.unassessed !== total) return null;
   return {total, assessed: quality.complete + quality.provisional, ...quality};
+}
+export function newsPublicationCoverage(receipt?: NativeThreatReceipt | null) {
+  const total = count(receipt?.holdings_expected), coverage = receipt?.holdings_news_coverage;
+  if (receipt?.assessment_type !== "News-based LLM assessment" || receipt.trigger !== "periodic" ||
+      timestamp(receipt.published_at) == null || !receipt.result_digest || total == null || !coverage) return null;
+  const adverse = count(coverage["News reviewed — material adverse news found"]),
+    clear = count(coverage["News reviewed — no material adverse news found"]),
+    partial = count(coverage["Partial news coverage"]), unavailable = count(coverage["News unavailable / unassessed"]);
+  if (adverse == null || clear == null || partial == null || unavailable == null ||
+      adverse + clear + partial + unavailable !== total) return null;
+  return {total, reviewed:adverse+clear, partial, unavailable};
 }
 export function periodicStatus(receipt?: NativeThreatReceipt | null, fallback?: string) {
   if (!receipt || receipt.trigger !== "periodic") return fallback === "Blocked" ? "Blocked" : "Unavailable";
@@ -38,10 +50,13 @@ export function periodicStatus(receipt?: NativeThreatReceipt | null, fallback?: 
     case "running": return "Running";
     case "awaiting_publication": return "Publishing";
     case "completed": {
+      const news = newsPublicationCoverage(receipt);
+      if (receipt.assessment_type === "News-based LLM assessment") return news && news.total > 0 && news.reviewed === news.total ? "Published" : "Partial";
       const quality = publicationQuality(receipt);
       return quality && quality.total > 0 && quality.complete === quality.total ? "Published" : "Partial";
     }
     case "partial": return "Partial";
+    case "unverified": return receipt.assessment_type === "News-based LLM assessment" && receipt.published_at ? "Unverified" : "Unavailable";
     case "blocked": return "Blocked";
     case "failed": return "Failed";
     default: return "Unavailable";
