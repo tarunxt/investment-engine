@@ -53,3 +53,38 @@ this is not a verified capitalization roster.
 
 - R5 (additional regression): exercise the genuine persisted successful owner-scoped saved-source handler through both RecoveryMiddleware and DeploymentBridgeMiddleware for India and US. The exact POST stays retryably denied during a deployment bridge handoff (503 DEPLOYMENT_HANDOFF, Retry-After 5); GET cannot mutate, cross-market cannot access the workflow (404). Only after bridge drain may the owned terminal saved-source recovery commit. The repeated request returns the identical revision/final; existing no-dispatch/no-usage, immutable original and zero-trade checks still run.
 - 27 Dec #193 confirmed read-only DB receipt (SSM 63e0b677-3a3e-4494-b06d-02bf5e8dac5d at 14:03:06 IST, checkout 8cb6024fd7a6614bb0bcba2b2fb416ccb33f68e6): workflow 424 failed; one exact Stage 1 snapshot #151 captured 26 Dec 13:06:45.429 IST; 25/25 holdings, reported count and known quantities, one frozen batch, parsed; market session unverified (NULL). The configured owner registry contains 20 records, only 4/25 held listings resolve and 21 remain unresolved through that registry. This is distinct from prospective public listing-source verification; do not declare the immutable #193 inputs fully verified or use a later price/cap snapshot. Canonical PG/Redis ready; recovery worker active and normal workers/beat inactive. Verify actual #1989 release and handler response separately.
+
+
+### 27 Dec 2026 — A18-R6 retrospective held-identity corroboration
+
+Frozen acceptance from owner-scoped read-only production diagnostics:
+#193 exact saved capture 25/25 parsed/quantity known, 4 configured identities,
+21 unresolved. Live existing official cache observed 2026-12-27T08:18:38.482828Z,
+checksum 509a6729db409cd02fe05190d14c974c288af67eead661c6d86c2d40dc7d1dcb,
+5,294 identity-only records (one SEC filing cover); the exact existing
+resolver verifies 25/25 held identities when those cached receipts are available
+(SSM c96d73a3-a4e4-44f4-9c0d-ea10e09810be). Not historical or cap evidence.
+
+- R6a: Only the terminal owner-scoped existing analysis-only recovery handler
+  can admit cached current identity receipts for previously unresolved exact
+  held listings; no candidate expansion, no registry overwrite, no fresh
+  provider call, Redis mutation, queue or trading permission. Require
+  checksummed coherent cache, source observation after original completion
+  and within 24 hours of that completion; cached exact SEC cover for otherwise
+  unclassified share class. Missing/stale/corrupt/ambiguous evidence stays blocked.
+- R6b: Preserve original capture, successful and failed screen receipts and
+  original terminal status. Record original completion, separate identity
+  observation and per-listing proof; present explicit retrospective/no-cap
+  notice in existing partial coverage label. Never imply historic identity
+  proof or full screening. Repeat returns same immutable revision and final.
+- R6c: Tests: real persisted India/US fixture, cache-only hit/miss/invalid/
+  expired/future/SEC cover, unrequested candidate exclusion, zero executable
+  quantities, foreign/active rejection, no new Job/Run/API usage. Exact CI,
+  guarded deployment, served backend SHA, then #193 saved-source button once.
+  Verify after refresh original failed source receipts, 25/25 held identities,
+  provisional/unassessed scores, V1/V2 preview and no selectable trades.
+  India #362 regression only; do not create a new rebalance.
+- R6d: CAP1 remains separate and OPEN (complete licensed no-cost current
+  market-cap roster; all selected rules verified; full Stage 2–4). Current
+  identity evidence cannot be used to produce cap, price or full-screening
+  success. No provider activation or additional paid calls/ broker orders.
