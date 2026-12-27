@@ -22,6 +22,7 @@ import { libraryPath, usLibraryPath, type Board } from "@/lib/scorecardBoard";
 import { cardNames, scorecardHref } from "@/lib/scorecardNavigation";
 import type { StageNavigation } from "@/lib/workflowStageNavigation";
 import { formatCompactStageTime } from "@/lib/datetime";
+import { mergeExecutionStatus } from "@/lib/mergeExecutionStatus";
 
 type Stage = ComponentProps<typeof WorkflowStageTile>;
 const compactFields = new Set([
@@ -224,10 +225,14 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
     const mergeInfo = active && workflowSequence != null && parameterStage?.info.workflowSequence === workflowSequence
       ? parameterStage.info : swing?.info;
     const partial = sameSequencePartial(mergeInfo, workflowSequence);
-    const merged = mergeInfo?.sourceRevision != null && (!mergeInfo.stage2Partial || Boolean(partial));
-    const mergeBlocked = !active && !merged && mergeInfo && workflowSequence != null &&
-      mergeInfo.workflowSequence === workflowSequence && getStageOutcome(mergeInfo) === "failed";
-    const mergeState = partial ? "idle" : merged ? "completed" : mergeBlocked ? "failed" : "idle";
+    const mergeState = mergeExecutionStatus({
+      sequence: mergeInfo?.workflowSequence, displayedSequence: workflowSequence,
+      revision: mergeInfo?.sourceMergeRevision ?? mergeInfo?.sourceRevision, listingCount: mergeInfo?.sourceListingCount,
+      partialAdmitted: partial?.admitted, active,
+      sourceFailed: Boolean(mergeInfo && (mergeInfo.sourceMergeError || getStageOutcome(mergeInfo) === "failed")),
+    });
+    const merged = mergeState === "completed";
+    const mergeBlocked = mergeState === "failed";
     const parametersLink = market
       ? { href: screenerParametersHref(market === "zerodha" ? "india" : "us", workflowSequence) } : undefined;
     const lanes = [
@@ -313,21 +318,22 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
               active={active || swing.info.state === "running"}
               waitingState={stages.some(stage => stage.stage === "sync" && stage.info.state === "running")
                 ? swing.info.state === "queued" ? "queued" : "idle" : undefined}/>}
-            <div className={`mt-4 rounded-lg border-t-2 p-3 text-sm ${partial ? "border-amber-400 bg-amber-50 dark:bg-amber-950/40" : mergeState === "idle" ? "border-indigo-300 bg-indigo-50" : getStageClasses(mergeState)}`}>
-              <p className={`mb-1 text-xs font-semibold ${partial ? "text-amber-800 dark:text-amber-200" : merged ? "text-emerald-800" : mergeBlocked ? "text-red-800" : "text-indigo-700"}`}>Stage 2 output</p>
-              {tileHeader("merge", partial ? "Merge contenders · PARTIAL / ANALYSIS-ONLY" : "Merge contenders", [...(onManageSource ? [{label:"Manage Stage 2 inputs",onSelect:onManageSource}] : []), ...(parametersLink ? [{label:"Get Technical and Fundamental parameters", ...parametersLink}] : []), { label: "Stock Flow", onSelect: onStockFlowClick }, { label: "History", href: historyHref }], { state: mergeState, ...(partial ? {runStatus: "PARTIAL / ANALYSIS-ONLY", stage2Partial: partial, partialNotice: partial.reason} : {}) }, onManageSource ? { onSelect: onManageSource } : undefined)}
+            <div className={`mt-4 rounded-lg border-t-2 p-3 text-sm ${mergeState === "idle" ? "border-indigo-300 bg-indigo-50" : getStageClasses(mergeState)}`}>
+              <p className={`mb-1 text-xs font-semibold ${merged ? "text-emerald-800" : mergeBlocked ? "text-red-800" : "text-indigo-700"}`}>Stage 2 output</p>
+              {tileHeader("merge", "Merge contenders", [...(onManageSource ? [{label:"Manage Stage 2 inputs",onSelect:onManageSource}] : []), ...(parametersLink ? [{label:"Get Technical and Fundamental parameters", ...parametersLink}] : []), { label: "Stock Flow", onSelect: onStockFlowClick }, { label: "History", href: historyHref }], { state: mergeState }, onManageSource ? { onSelect: onManageSource } : undefined)}
               <div id={`${detailId}-merge`}>
-                <p>{partial ? `${partial.admitted} verified listings · ${partial.successful}/${partial.selected} sources usable · ${partial.failed} failed · ${partial.missing ?? 0} missing · ${partial.cancelled ?? 0} cancelled · 0 executable orders` : mergeBlocked ? "Merge blocked by Swing Scan" : mergeSummary(mergeInfo, true, Boolean(expandedTiles.merge))}</p>
+                {partial && <p className="my-2 inline-flex rounded-md border border-amber-400 bg-amber-50 px-2 py-1 text-xs font-semibold text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">Partial source coverage · {partial.successful}/{partial.selected} sources usable · PARTIAL / ANALYSIS-ONLY</p>}
+                <p>{partial && merged ? `${partial.admitted} verified listings · ${partial.successful}/${partial.selected} sources usable · ${partial.failed} failed · ${partial.missing ?? 0} missing · ${partial.cancelled ?? 0} cancelled · 0 executable orders` : mergeBlocked ? (mergeInfo.sourceMergeError || "Merge blocked: no valid same-run roster") : merged ? mergeSummary(mergeInfo, true, Boolean(expandedTiles.merge)) : "Waiting for a verified same-run merge"}</p>
                 {partial && <><p className="mt-2 text-xs">{partial.holdings_available === false ? "Holdings unavailable · " + partial.contenders + " verified candidate listings" : partial.holdings + " held listings · " + partial.contenders + " additional contenders"}</p><p className="text-xs">Holdings capture: {partial.snapshot_at ? formatCompactStageTime(partial.snapshot_at) + " IST" : "Not available"} · Age at sync: {partial.snapshot_age_at_sync_seconds != null && partial.snapshot_age_at_sync_seconds >= 0 ? Math.floor(partial.snapshot_age_at_sync_seconds / 3600) + "h " + Math.floor(partial.snapshot_age_at_sync_seconds % 3600 / 60) + "m" : "Not available"}{partial.snapshot_provenance ? " · " + partial.snapshot_provenance : ""}</p><details className="mt-2 text-xs"><summary>Same-run source coverage and exclusions ({partial.exclusions})</summary><ul>{Object.entries(partial.sources).map(([key, source]) => <li key={key}>{key}: {source.status} · {source.count == null ? "not available" : source.count} rows{source.admitted_listings != null ? " · " + source.admitted_listings + " admitted" : ""}{source.finished_at || source.last_run_at ? " · receipt " + formatCompactStageTime(source.finished_at ?? source.last_run_at!) + " IST" : ""}{source.market_as_of ? " · data " + source.market_as_of : ""}{source.error ? " · " + source.error : ""}</li>)}</ul></details></>}
                 {!partial && recoverPartial && <button type="button" disabled={partialRecovering} className={control+" mt-2"} onClick={async () => {setPartialRecovering(true);setPartialError(null);try {await recoverPartial();} catch (error) {setPartialError(error instanceof Error ? error.message : "Partial recovery unavailable");} finally {setPartialRecovering(false);}}}>{partialRecovering ? "Checking saved sources…" : "Recover saved sources (analysis only)"}</button>}
-                {partial && resumePartialThreat && mergeInfo?.sourceRevision != null && <button type="button" disabled={partialRecovering} className={control+" mt-2"} onClick={async () => {
-                  const revision = mergeInfo.sourceRevision!;
+                {partial && resumePartialThreat && (mergeInfo?.sourceMergeRevision ?? mergeInfo?.sourceRevision) != null && <button type="button" disabled={partialRecovering} className={control+" mt-2"} onClick={async () => {
+                  const revision = (mergeInfo.sourceMergeRevision ?? mergeInfo.sourceRevision)!;
                   setPartialRecovering(true); setPartialError(null); setNativeReceipt(null);
                   try { const text = await resumePartialThreat(revision); setNativeReceipt({sequence:workflowSequence,revision,text}); }
                   catch (error) { setPartialError(error instanceof Error ? error.message : "Native saved receipt unavailable"); }
                   finally { setPartialRecovering(false); }
                 }}>{partialRecovering ? "Checking native receipt…" : "Resume missing native Threat receipt (analysis only)"}</button>}
-                {nativeReceipt && nativeReceipt.sequence === workflowSequence && nativeReceipt.revision === mergeInfo?.sourceRevision && <p role="status" className="mt-2 text-xs">{nativeReceipt.text}</p>}
+                {nativeReceipt && nativeReceipt.sequence === workflowSequence && nativeReceipt.revision === (mergeInfo?.sourceMergeRevision ?? mergeInfo?.sourceRevision) && <p role="status" className="mt-2 text-xs">{nativeReceipt.text}</p>}
                 {partialError && <p role="alert" className="mt-2 text-xs text-red-700">{partialError}</p>}
                 {expandedTiles.merge && <p className="text-xs">Swing listings · {mergeInfo.recommendedStocks ?? "Not available"}</p>}
               </div>

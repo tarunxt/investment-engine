@@ -1,0 +1,22 @@
+# Green merge / Stage 3 handoff — 27 Dec 2026
+
+DRAFT — production release gates OPEN. Successor reconciles main 79703ba97f6aaf9fc516cd9057befa6b4a8555ea (#2007), preserving its native Threat receipt. No new recovery middleware permission, broker permission, market-cap provider, paid model admission or financial worker enablement.
+
+## Frozen acceptance matrix (India and US)
+| ID | Acceptance | Concrete automated evidence | Live evidence required |
+|---|---|---|---|
+| GM-01 | Sync and assigned rule screeners independent; actual terminal errors; saved successful AI output only; original paid-model guard unchanged | existing audit persistence cases plus source receipt checks in test_degraded_stage2.py | real source execution, errors and detached receipts |
+| GM-02 | Complete nonempty exact same-run canonical roster is green; separate amber partial badge, missing/failure counts; invalid/empty blocked | merge-execution-status.test.mjs (16/16 local); persisted partial integration | latest authenticated ledger and refresh in both markets |
+| GM-03 | Immutable full or qualified partial request and inputs-ready event linked to run and hash; exact latest revision/current CSV; repeats idempotent; stale/cancelled/superseded refused | test_degraded_stage2.py, existing test_run_screener_parameters.py and audit durability tests | US #194 and an eligible India run, publisher receipt and real per-listing CSV provenance |
+| GM-04 | Four deterministic scorecard attempts + Stage 4 analysis after qualified partial CSV; explicit unassessed; zero eligibility | integrated SQLite tests and order guard cases | exact enriched revision, four cards, final and zero orders |
+| GM-05 | Durable active-to-terminal intent uses existing normal scheduler only; recovery mode remains contained; original receipt hash/failure unchanged | scheduler containment test, terminal replay tests | isolated recovery path and no new normal queue traffic |
+| GM-06 | Full-source normal success and rejection of incomplete or newer source runs | strict complete merge check for both markets; existing normal worker tests | actual full roster, published CSV and Stage 4 in both markets |
+| GM-07 | Verify served build, rollback readiness, containment and audit updates | full GitHub CI, deploy checks | exact deployed SHA, pre/post queue/worker counts, live evidence, both Masters and relevant PDFs |
+
+## Current engineering
+- Shared green execution state independent of partial coverage. Recovered partial revision and true blocked error survive refresh. Exact source identity/quantity verification and original failed status retained.
+- Active OG client starts assigned rule screeners independently of the sync outcome; permits saved same-run Swing reattachment but does not start additional paid Swing after an upstream failure. Durable intent is recorded with the frozen batch and evaluated by existing normal scheduler after terminal sources settle. Current production recovery mode does not run that scheduler; existing authenticated saved-source recovery and explicit Stage 3 resume remain the safe path.
+- Strict normal merge publication opts in via the fresh OG client: complete sync, exact selected rule receipts, same-run Swing or explicit skip, unique canonical roster and exact capture; persist current-input request and plan in the same transaction. Legacy callers remain compatible and are not upgraded by implication.
+- Qualified partial CSV is verified against exact base hash and original analysis-only final, uses current captured rows only; atomically creates immutable enriched revision, four frozen deterministic attempts and fenced final. Missing values are explicit. No native normal worker dispatch in partial recovery.
+- Local syntax compilation and 16/16 pure UI tests passed. New persisted checks require successor CI. No claim of current live deployment, verified CSV, independent end-to-end full-source operation, offline publisher receipt or complete-source detached Stage 4 acceptance. Do not treat synthetic test fixtures as market data.
+- Prior live US #194 baseline: 34 (25 held + 9 contenders), 1/4 successful sources, 3 failed, 1122 blank parameter cells, 4 unassessed scorecards, zero executable orders; India #363 cancelled. Do not recover cancelled/superseded runs. No new paid call/order is permissible for acceptance. Evidence capture may be blocked by unavailable free-source data.

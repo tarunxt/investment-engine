@@ -1,5 +1,6 @@
 """Read only saved outputs from one workflow and Stage 2 revision."""
 from collections import Counter
+import json
 import re
 from sqlalchemy import Integer, case, cast, func, literal, select, true
 from sqlalchemy.dialects.postgresql import JSONB
@@ -116,7 +117,17 @@ async def available(db, owner, portfolio, sequence, *, technical_only=False):
                             .where(storage.of_kind("attempt")).order_by(Stage.id.desc()).limit(1))
     rev=max((i for i in (rev,attempt_revision) if i),default=None)
     if not rev:
-        return {"revision_id":None,"cards":{}}
+        from app.domains.auth.models import ActivityLog
+        from .automatic_partial_merge import FINISHED, RESOURCE
+
+        receipt = await db.scalar(select(ActivityLog.details).join(
+            Workflow, Workflow.id == ActivityLog.resource_id).where(
+                Workflow.user_id == owner, Workflow.portfolio == portfolio, Workflow.sequence == sequence,
+                ActivityLog.user_id == owner, ActivityLog.action == FINISHED,
+                ActivityLog.resource_type == RESOURCE).order_by(ActivityLog.id.desc()).limit(1))
+        outcome = json.loads(receipt) if receipt else {}
+        return {"revision_id":None,"cards":{},
+                **({"merge_error": outcome["error"]} if outcome.get("status") == "blocked" and outcome.get("error") else {})}
     data = Stage.summary_json
     final = (await db.execute(scoped(Stage.id,data["result"]["attempts"],data["result"]["pending_cards"],data["result"]["threats"]).where(storage.of_kind("final",rev))
                              .order_by(Stage.id.desc()).limit(1))).first()

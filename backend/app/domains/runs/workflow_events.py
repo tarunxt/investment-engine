@@ -186,7 +186,8 @@ def record_artifact(db, row, kind: str):
         if not isinstance(coverage, dict):
             coverage = {}
         record(db, row.workflow_id, "merge.saved", "merge", **details,
-               status="partial" if partial else None, analysis_only=partial,
+               status="completed" if isinstance(listings, list) and listings else "blocked", analysis_only=partial,
+               reason="partial_source_coverage" if partial else None,
                successful_sources=coverage.get("successful"), failed_sources=coverage.get("failed"),
                strategy=manifest.get("strategy"), snapshot_id=manifest.get("snapshot_id"),
                snapshot_at=manifest.get("snapshot_at"), manifest_sha256=data.get("digest"),

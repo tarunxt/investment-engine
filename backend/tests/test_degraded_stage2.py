@@ -370,6 +370,53 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         assert all(not row["trade_eligible"] and row.get("suggested_units") is None for row in preview["rows"])
         assert await basket_preview.workflow_basket_preview(db, 8, 99, portfolio) is None
 
+        # Real upload against the frozen partial roster: preserve the original
+        # failure, CSV revision, four deterministic cards and zero eligibility.
+        from fastapi import Response
+        from app.domains.scorecards import screener_parameters_routes as parameter_routes
+        from app.domains.scorecards.partial_parameter_handoff import RULES
+        from test_run_screener_parameters import upload
+
+        owner = SimpleNamespace(id=7)
+        requested = await parameter_routes.pending_runs(portfolio, Response(), db, owner)
+        assert requested == [{"sequence": 99, "base_revision_id": revision.id}]
+        timestamp = datetime.now(timezone.utc).isoformat()
+        def csv_line(stock):
+            exchange, symbol = stock["listing"].split(":", 1)
+            identity = [symbol, exchange] if not india else [symbol, ""] if exchange == "NSE" else ["", symbol]
+            return [stock["name"], *identity, timestamp, *([""] * 33)]
+        lines = [csv_line(stock) for stock in revision.manifest["stocks"]]
+        body = upload(revision.id, market, lines)
+        wrong_base = upload(revision.id + 100000, market, lines)
+        with pytest.raises(HTTPException, match="merged Stage 2 inputs changed"):
+            await parameter_routes.publish_run(portfolio, 99, wrong_base, Response(), db, owner)
+        stale_lines = [[*line[:3], (now - timedelta(days=2)).isoformat(), *line[4:]] for line in lines]
+        with pytest.raises(HTTPException) as stale:
+            await parameter_routes.publish_run(portfolio, 99, upload(revision.id, market, stale_lines), Response(), db, owner)
+        assert stale.value.status_code == 422
+        saved = await parameter_routes.publish_run(portfolio, 99, body, Response(), db, owner)
+        assert saved["base_revision_id"] == revision.id and saved["revision_id"] != revision.id
+        assert saved["analysis_only"] and saved["upload"]["records"] == admitted
+        assert saved["input_readiness"]["rule_recovery"]["saved"] == 4
+        repeated = await parameter_routes.publish_run(portfolio, 99, body, Response(), db, owner)
+        assert repeated["revision_id"] == saved["revision_id"]
+        assert not await parameter_routes.pending_runs(portfolio, Response(), db, owner)
+        enriched_final = await storage.latest_final(db, 7, portfolio, 99)
+        assert enriched_final.data["revision_id"] == saved["revision_id"]
+        assert set(enriched_final.result_json["attempts"]) == set(RULES)
+        assert enriched_final.result_json["analysis_only"] and enriched_final.row.status == "partial"
+        assert all(not row["trade_eligible"] and row["suggested_units"] is None for row in enriched_final.result_json["rows"])
+        assert parent.status == terminal_status and failed.details == source_hash
+        assert await financial_activity() == before
+        audit_db.dispatch.assert_not_called()
+        # A later run cannot retrigger even the byte-identical older recovery.
+        db.add(AutoRebalanceWorkflow(user_id=7, portfolio=portfolio, sequence=100, label="Newer run"))
+        await db.commit()
+        with pytest.raises(HTTPException) as superseded:
+            await parameter_routes.publish_run(portfolio, 99, body, Response(), db, owner)
+        assert superseded.value.status_code == 409
+
+
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
@@ -427,3 +474,104 @@ def test_candidate_only_never_treats_missing_holdings_as_successful_zero(market)
     assert receipts["one"]["count"] == 4
     with pytest.raises(ValueError, match="standard verified merge"):
         classify(["one"], {"one": source("completed")}, terminal_replay=True)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
+async def test_strict_complete_merge_checks_frozen_sources_and_latest_run(audit_db, monkeypatch, portfolio):
+    from datetime import datetime, timezone
+    import json
+    from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    from app.domains.auth.models import ActivityLog
+    from app.domains.runs.models import AutoRebalanceWorkflow, AutoRebalanceWorkflowStage
+    from app.domains.scorecards import workflow_merge_admission as admission
+    from app.domains.scorecards.workflow_screeners import BATCH
+
+    now = datetime.now(timezone.utc)
+    async with audit_db.sessions() as db:
+        parent = AutoRebalanceWorkflow(user_id=7, portfolio=portfolio, sequence=99, label="Strict run", status="running")
+        db.add(parent)
+        await db.flush()
+        db.add_all([
+            ActivityLog(user_id=7, resource_id=parent.id, action=BATCH, details=json.dumps({"screen_ids": ["one", "two", "three"]})),
+            AutoRebalanceWorkflowStage(workflow_id=parent.id, stage="swing", status="skipped"),
+        ])
+        await db.commit()
+        monkeypatch.setattr(admission, "exact_sync_receipt", AsyncMock(return_value=(now, 1, now)))
+        monkeypatch.setattr(admission, "swing_receipt", AsyncMock(return_value=(None, [], None)))
+        completed = {name: source("completed", id=index+1, count=0)
+                     for index, name in enumerate(["one", "two", "three"])}
+        outputs = AsyncMock(return_value=completed)
+        monkeypatch.setattr(admission, "outputs", outputs)
+        body = SimpleNamespace(workflow_swing_id=None, swing_job_ids=[], captured_at=now)
+        assert await admission.verify_inputs(db, 7, parent, body) == (now, 1)
+        listing = "NSE:HELD" if portfolio == "india" else "NASDAQ:HELD"
+        manifest = {"snapshot_at": now.isoformat(), "stocks": [
+            {"listing": listing, "origin": "holding", "units": 1, "settled": 1}],
+            "run_parameters": {"eligible": 1}}
+        admission.validate_manifest(manifest, now, 1)
+        with pytest.raises(HTTPException) as no_roster:
+            admission.validate_manifest({**manifest, "stocks": []}, now, 1)
+        assert no_roster.value.status_code == 409
+        outputs.return_value = {**completed, "two": source("failed", id=2)}
+        with pytest.raises(HTTPException, match="two: timeout"):
+            await admission.verify_inputs(db, 7, parent, body)
+        outputs.return_value = completed
+        db.add(AutoRebalanceWorkflow(user_id=7, portfolio=portfolio, sequence=100, label="Superseding run"))
+        await db.commit()
+        with pytest.raises(HTTPException, match="superseded"):
+            await admission.verify_inputs(db, 7, parent, body)
+
+
+@pytest.mark.anyio
+async def test_automatic_merge_sweep_keeps_recovery_containment(audit_db, monkeypatch):
+    from app.domains.scorecards import automatic_partial_merge as auto
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setenv("CREDX_RECOVERY_MODE", "1")
+    consume = AsyncMock(side_effect=AssertionError("no recovery-mode normal scheduler dispatch"))
+    monkeypatch.setattr(auto, "consume", consume)
+    await auto.sweep(audit_db.sessions)
+    consume.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_partial_wakeup_retries_exact_pending_receipt_without_duplicates(audit_db, monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+    from sqlalchemy import select
+    from app.domains.auth.models import ActivityLog
+    from app.domains.mails import scorecard_wakeup, service, tasks
+    from app.domains.mails.completion_events import RESOURCE, PENDING_ACTION
+    from app.domains.scorecards import partial_parameter_handoff as partial, screener_parameters_routes as routes
+
+    base = SimpleNamespace(id=202)
+    parent = SimpleNamespace(id=7001)
+    owner = SimpleNamespace(id=7)
+    receipt = SimpleNamespace(id=203)
+    monkeypatch.setattr(routes, "latest_for_source", AsyncMock(return_value=base))
+    monkeypatch.setattr(scorecard_wakeup, "recipient", lambda _: "relay@example.test")
+    monkeypatch.setattr(service, "get_mail_preferences_from_session", lambda *args: {scorecard_wakeup.PREFERENCE: True})
+    dispatch = Mock(side_effect=RuntimeError("isolated transport unavailable"))
+    monkeypatch.setattr(tasks.deliver_scorecard_wakeup, "delay", dispatch)
+
+    async with audit_db.sessions() as db:
+        await partial.queue_wakeup(db, owner, parent, base, receipt)
+        await db.commit()
+        events = list(await db.scalars(select(ActivityLog).where(ActivityLog.resource_type == RESOURCE)))
+        assert len(events) == 1 and events[0].action == PENDING_ACTION
+        event_id = events[0].id
+        dispatch.assert_called_once_with(event_id)
+        dispatch.side_effect = None
+        await partial.queue_wakeup(db, owner, parent, base, receipt)
+        await partial.queue_wakeup(db, owner, parent, base, receipt)
+        await db.commit()
+        assert dispatch.call_count == 2
+        assert dispatch.call_args.args == (event_id,)
+        events = list(await db.scalars(select(ActivityLog).where(ActivityLog.resource_type == RESOURCE)))
+        assert len(events) == 1 and events[0].id == event_id
+        events[0].action = "completion.processed"
+        await db.commit()
+        await partial.queue_wakeup(db, owner, parent, base, receipt)
+        await db.commit()
+        assert dispatch.call_count == 2

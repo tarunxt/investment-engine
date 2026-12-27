@@ -705,6 +705,11 @@ async def reserve_auto_rebalance_label(
     current_user: User = Depends(get_current_user),
 ):
     await require_workflow_policy_schema(db)
+    # Serialize a new sequence with any exact-run parameter publication for
+    # this owner. No worker/queue reservation is changed by this DB lock.
+    from app.domains.bottom_fishing.store import lock
+
+    await lock(db, current_user.id)
     redis = _get_redis()
     try:
         sequence = await _reserve_auto_rebalance_sequence(db, redis, body.portfolio)

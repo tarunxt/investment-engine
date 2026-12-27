@@ -27,6 +27,7 @@ BATCH = "screeners.workflow.v1"
 class ScreenSelection(BaseModel):
     screen_ids: list[ScreenerId] | None = None
     us_rule_capture: bool = False
+    auto_partial_merge: bool = False
 
 
 async def workflow_id(db, owner, sequence, portfolio="india"):
@@ -247,6 +248,10 @@ async def start_workflow_runs(sequence, request, db, user, body, portfolio):
             db.add(ActivityLog(user_id=user.id, resource_id=key, resource_type=screen, action=action,
                                details=json.dumps(dict(status="queued", workflow_id=key, **data))))
         db.add(ActivityLog(user_id=user.id, resource_id=key, action=BATCH, details=json.dumps(batch)))
+        if body and body.auto_partial_merge:
+            from .automatic_partial_merge import enqueue
+
+            enqueue(db, user.id, key)
         await db.flush()
         csv = batch.get("csv_import") or {}
         record(db, key, "screeners.dispatched", "screeners", selected=chosen,
