@@ -86,9 +86,11 @@ import { WholeShareTrimChoice } from "@/components/WholeShareTrimChoice";
 import { BasketUnitsPopup } from "@/components/BasketUnitsPopup";
 import { type ChurnPolicyDraft, useAntiChurningReview, churnColumns, churnHeaders, churnCells, directionalBlockerReason, AntiChurningRiskControls, AntiChurningReplay } from "@/components/BasketAntiChurning";
 import { BasketChurnSettings } from "@/components/BasketChurnSettings";
+import { reconcileRawExits } from "@/lib/basketExitReconciliation";
 import { BasketColumnTable, BasketColumnPicker, BasketColumnRename } from "@/components/BasketColumnPicker";
 import { BuyHistoryTools, buyHistoryCells, buyHistoryColumns, buyHistoryHeaders, buyHistoryTransactionRows, useBasketBuyHistory } from "@/components/BasketBuyHistory";
-import { basketBuyHistory, basketBuyHoldings, basketBrokerBuyCoverage, recoverSavedUsBuyHoldings } from "@/lib/basketBuyHistory";
+import { basketBuyHistory, basketBuyHoldings, basketBrokerBuyCoverage, recoverSavedUsBuyHoldings, selectBasketBuyHistorySnapshot, brokerReconciliationSnapshot } from "@/lib/basketBuyHistory";
+import {PortfolioTradeReconciliation} from "@/components/PortfolioTradeReconciliation";
 import { FreezeBasketButton, type ApprovalRow } from "@/components/BasketExecutionTracker";
 import type { BasketUnitsTrace } from "@/lib/basketUnitsExplanation";
 import { useWorkflowConfiguration } from "@/app/console/_components/WorkflowConfiguration";
@@ -3504,7 +3506,10 @@ function ScopedZerodhaBasketPreviewDialog({
     .filter(row => !editableListings.has(row.listing));
   const displayedChurnKeys = new Set([...editableListings, ...reviewRows.map(row => row.listing)]);
   const additionalChurnReviews = Object.entries(churnRows).filter(([listing]) => !displayedChurnKeys.has(listing));
-  const buyHistorySnapshot = detailsData.buyHistorySnapshot ?? detailsData.portfolioSnapshot;
+  const buyHistorySnapshot = selectBasketBuyHistorySnapshot(tradingViewMarket, detailsData.portfolioSnapshot,
+    detailsData.buyHistorySnapshot, Boolean(scoreRevision?.finalRows));
+  const currentBrokerReceiptSnapshot = tradingViewMarket === "us"
+    ? brokerReconciliationSnapshot(detailsData.buyHistorySnapshot) : null;
   const buyCandidates = [
     ...basketRows.map(order => ({
       symbol: order.symbol, exchange: order.exchange,
@@ -3570,6 +3575,13 @@ function ScopedZerodhaBasketPreviewDialog({
   // Hypothetical basket rows may be displayed and sized, but never selected,
   // frozen for approval, sent to a broker, or captured for calibration.
   const selectableRows = churn.previewActive ? [] : candidateRows;
+  const rawExitListings = new Set(basketRows.filter(row => ["Trim", "Sell All"].includes(rawGroupById.get(row.id) ?? ""))
+    .map(row => stockIdentity(row.symbol, row.exchange)));
+  const rawExitsReady = !scoreRevision?.preview && !displayCalculations.loading && !quoteRead.loading && !loading &&
+    !displayCalculations.error && displayCalculations.historyReady && displayCalculations.indiaBasis !== "scores";
+  const exitReconciliation = churnEnabled && rawExitsReady && !churn.loading && !churn.error && churn.data
+    ? reconcileRawExits(rawExitListings, (churn.previewActive ? candidateRows : selectableRows).map(row =>
+      ({listing: stockIdentity(row.symbol, row.exchange), side: row.side})), churnRows) : null;
   const calculateEntry = (symbol: string, exchange: string, side: "BUY" | "SELL" | null, order?: ZerodhaBasketPreviewOrder, now = entryCheckedAt) => {
     const listing = stockIdentity(symbol, exchange);
     const saved = scoreRevision?.finalRows?.get(listing);
@@ -4160,18 +4172,39 @@ function ScopedZerodhaBasketPreviewDialog({
               <h3 data-basket-v2-section="orders blocked" className="sticky left-5 mb-2 text-lg font-bold text-slate-900">Order Basket</h3>
               <ExitRiskBanner state={exitCoverage} market={exitMarket} />
               {pilot.error && <p role="alert" className="sticky left-5 mb-3 text-sm text-red-700">{pilot.error}</p>}
+              {!savedSwingRun && tradingViewMarket === "us" && <div data-basket-v2-section="orders blocked" className="sticky left-5">
+                {open && widthOwner != null && currentBrokerReceiptSnapshot && <PortfolioTradeReconciliation
+                  key={String(widthOwner) + ":" + currentBrokerReceiptSnapshot.id + ":" + currentBrokerReceiptSnapshot.captured_at}
+                  market="us" expectedSnapshot={currentBrokerReceiptSnapshot} />}
+                {!loading && !currentBrokerReceiptSnapshot && <p role="status" className="mb-2 text-xs text-amber-800">Current broker ledger: holdings snapshot unavailable; reconciliation not verified.</p>}
+                {!loading && !buyHistorySnapshot && <p role="status" className="mb-2 text-xs text-amber-800">
+                  Basket buy history and purchase-time score coverage not assessed: no eligible saved basket holdings snapshot.
+                  The broker ledger is independent; no purchase evidence has been inferred.
+                </p>}
+                {buyHistorySnapshot && <p className="mb-2 text-xs text-slate-600">Basket buy-history holdings capture: <time
+                  dateTime={buyHistorySnapshot.captured_at}>{formatCompactQuoteTime(buyHistorySnapshot.captured_at)}</time>.
+                  Coverage below is for this saved basket, not a later broker capture.</p>}
+                {buyHistorySnapshot && buyHistory.loading && <p role="status" className="mb-2 text-xs text-slate-600">Checking saved basket acquisition history…</p>}
+                {buyHistorySnapshot && buyHistory.error && <p role="alert" className="mb-2 text-xs text-red-700">Basket acquisition history unavailable. <button type="button" className="underline" onClick={buyHistory.retry}>Retry</button></p>}
+              </div>}
               {!savedSwingRun && buyCoverage && <p role="status" className={`sticky left-5 mb-2 text-xs ${buyCoverage.reconciled === buyCoverage.total && !buyCoverage.identityGaps.length ? "text-emerald-700" : "text-amber-800"}`}>
                 Buy history: {buyCoverage.reconciled}/{buyCoverage.total} holdings reconciled · {buyCoverage.scored}/{buyCoverage.total} with purchase scores.
+                {buyCoverage.identityGaps.length > 0 && <> Unresolved holdings identity: {buyCoverage.identityGaps.join(", ")}.</>}
                 {buyCoverage.missing.length > 0 && <> Missing execution records: {buyCoverage.missing.join(", ")}.</>}
                 {buyCoverage.unreconciled.length > 0 && <> Quantity/cost or earlier FIFO discrepancy: {buyCoverage.unreconciled.join(", ")}.</>}
                 {buyCoverage.reconciled < buyCoverage.total && <> <button type="button" className="underline font-semibold" onClick={() => buyHistory.setShown(true)}>Review/import trades</button> · <button type="button" className="underline" onClick={buyHistory.retry}>Retry</button></>}
               </p>}
-              {buyHistory.shown && <BuyHistoryTools market={tradingViewMarket} loading={buyHistory.loading}
+              {buyHistory.shown && (tradingViewMarket !== "us" || buyHistorySnapshot) && <BuyHistoryTools market={tradingViewMarket} loading={buyHistory.loading}
                 hasTrades={Object.values(buyHistory.rows).some(rows => rows.length > 0)} error={buyHistory.error} onReload={buyHistory.retry} />}
               {!savedSwingRun && <div role="status" className={`mb-3 rounded-lg border p-3 text-sm ${scoreRevision?.preview || loading || displayCalculations.loading || quoteRead.loading || (churnEnabled && churn.loading) ? "border-slate-300 bg-slate-50 text-slate-700" : selectableRows.length > 0 ? "border-emerald-300 bg-emerald-50 text-emerald-900" : "border-amber-300 bg-amber-50 text-amber-900"}`}>
                 <strong>Order preview readiness:</strong>{" "}
                 {churn.previewActive ? (churn.loading ? "Recalculating unsaved policy preview… Orders disabled." : "Unsaved policy preview — not executable") : scoreRevision?.preview ? "Provisional scores — not executable" : loading || displayCalculations.loading || quoteRead.loading || (churnEnabled && churn.loading) ? "Checking saved inputs and safeguards…" : selectableRows.length > 0 ? `${selectableRows.length} selectable rows; final order checks still required` : "No selectable trades — review the evidence and order blockers below."}
                 <p>Completion of Stage 4 is not authorization or readiness to execute an order.</p>
+                {churnEnabled && (exitReconciliation ? <div aria-label="Raw exit reconciliation" className="mt-2 space-y-1 border-t border-slate-300 pt-2 text-xs">
+                  <p><strong>Raw model sell/trim proposals: {exitReconciliation.raw}</strong> · {churn.previewActive ? "Hypothetical sell candidates" : "Selectable sells"} from raw proposals: {exitReconciliation.matchingSells} · Sells outside raw proposals: {exitReconciliation.outsideRawSells}.</p>
+                  <p>Raw exit outcomes: {exitReconciliation.hold} hold · {exitReconciliation.manualReview} manual review ({exitReconciliation.urgentReview} urgent) · {exitReconciliation.otherNotSelectable} other non-selectable · {exitReconciliation.unavailable} review unavailable.</p>
+                  {exitReconciliation.blockers.length > 0 && <p>Exit checks (overlapping counts): {exitReconciliation.blockers.map(item => item.label + ": " + item.count).join(" · ")}. Raw allocations alone do not authorize exits.</p>}
+                </div> : <p className="mt-2 text-xs">Raw exit reconciliation {scoreRevision?.preview ? "unavailable — provisional scores" : rawExitsReady && !churn.loading ? "unavailable — verified guard review required" : "pending verified inputs"}.</p>)}
               </div>}
               {churnEnabled && <section data-basket-v2-section="blocked audit" aria-label="Anti-churning impact" className="mb-3 rounded-xl border border-violet-200 bg-violet-50 p-3 text-sm text-violet-950">
                 <strong>Anti-Churning Engine</strong> · {churn.loading ? "Checking verified evidence…" : churn.error ? "Review unavailable — orders blocked" : churn.data ? "Policy " + churn.data.policy : "Saved review unavailable"}
@@ -4182,11 +4215,10 @@ function ScopedZerodhaBasketPreviewDialog({
                   loading={churn.loading} reviewError={churn.error} disabled={!widthOwner || Boolean(submission) || placing || usOrderReview} onRefresh={churn.retry}
                   onSaved={() => {setChurnDraft(null); selectionEdited.current = true; onDefaultSelection?.(new Set<string>()); setManualDraftUnits({}); setPriceReviews(new Set()); setUsOrderReview(false); churn.retry();}}
                   sizingReasons={churnSizingReasons} sized={churnSizing} cashTarget={displayCalculations.parameters.cash}
-                  rawSellListings={new Set(basketRows.filter(row=>["Trim","Sell All"].includes(rawGroupById.get(row.id) ?? ""))
-                    .map(row=>stockIdentity(row.symbol,row.exchange)))}
+                  rawSellListings={rawExitsReady ? rawExitListings : undefined}
                   maximumStocks={displayCalculations.parameters.maximumStocks} maxWeight={displayCalculations.parameters.normalised} selectableCount={candidateRows.length}/>
                 {churn.error && <p role="alert">{churn.error} <button type="button" className="underline" onClick={churn.retry}>Retry</button></p>}
-                <p>Raw model sell/trim proposals: {displayCalculations.loading || quoteRead.loading || loading ? "Checking…" : displayCalculations.error || !displayCalculations.historyReady || displayCalculations.indiaBasis === "scores" ? "Unavailable" : [...rawGroupById.values()].filter(a => a === "Sell All" || a === "Trim").length} · {churn.previewActive ? "Preview candidates" : "Final selectable trades"}: {churn.previewActive ? candidateRows.length : selectableRows.length} · Raw allocations are estimates; final quantities follow evidence and portfolio checks.</p>
+                <p>{churn.previewActive ? "All-direction preview candidates" : "All-direction final selectable trades"}: {churn.previewActive ? candidateRows.length : selectableRows.length} · Raw allocations are estimates; final quantities follow evidence and portfolio checks.</p>
                 {churn.data && <p>Evidence checked {new Date(churn.data.checked_at).toLocaleString()} · weekly executed sales {Number(churn.data.weekly_sold).toFixed(2)} · remaining weekly sell budget {Number(churn.data.weekly_sell_budget).toFixed(2)} · {Object.values(churnRows).filter(r => r.decision === "Manual Review").length} manual reviews · {Object.values(churnRows).filter(r => r.decision === "Watchlist").length} watchlist candidates.</p>}
                 {additionalChurnReviews.length > 0 && <details className="mt-2 text-xs"><summary className="cursor-pointer font-medium">{additionalChurnReviews.length} additional guarded listing{additionalChurnReviews.length === 1 ? "" : "s"} outside the displayed allocation rows — no order available</summary><ul className="list-disc pl-5">{additionalChurnReviews.map(([listing, checked]) => <li key={listing}>{listing}: {checked.decision} · {checked.reason}</li>)}</ul></details>}
                 {pairReceipt.receipt && <p>Basket pair #{pairReceipt.receipt.id} saved for calibration · {pairReceipt.receipt.raw_trades} raw / {pairReceipt.receipt.guarded_trades} guarded trades{pairReceipt.receipt.snapshot_issue && ` · ${pairReceipt.receipt.snapshot_issue}`}.</p>}
@@ -6460,7 +6492,7 @@ export function RebalanceWorkflowSections({
         if (sequence && !previous) recordWorkflowObservation(runtimeOwner, "indmoney_us", sequence, {
           kind: "basket", stage: "basket", status: "waiting",
         });
-        setIndmoneyBasketDetailsData({ portfolioSnapshot: stockFlow.portfolioSnapshot, eventsAnalysis: null, threatsAnalysis: null, error: null });
+        setIndmoneyBasketDetailsData({ portfolioSnapshot: stockFlow.portfolioSnapshot, buyHistorySnapshot: stockFlow.portfolioSnapshot, eventsAnalysis: null, threatsAnalysis: null, error: null });
         setIndmoneyBasketError(sequence && !previous
           ? latestUsWorkflow?.sequence === sequence && !activeExecution(latestUsWorkflow.status)
             ? `Workflow #${sequence} ended (${latestUsWorkflow.status}) without an eligible saved basket. Open Stock Flow or view the last published basket.`
@@ -6469,6 +6501,7 @@ export function RebalanceWorkflowSections({
         return;
       }
       if (final.analysis_only) {
+        setIndmoneyBasketDetailsData({ portfolioSnapshot: null, buyHistorySnapshot: stockFlow.portfolioSnapshot, eventsAnalysis: null, threatsAnalysis: null, error: null });
         setIndmoneyBasketError(final.stage2_coverage?.reason ?? "PARTIAL / ANALYSIS-ONLY — no executable orders");
         return;
       }
@@ -6484,7 +6517,8 @@ export function RebalanceWorkflowSections({
         Promise.all(listingRequests),
       ]);
       if (generation !== indmoneyPreparation.current) return;
-      const snapshot = savedSnapshot && (!final.snapshot_at || Date.parse(savedSnapshot.captured_at) === Date.parse(final.snapshot_at)) ? savedSnapshot : null;
+      const snapshot = savedSnapshot && savedSnapshot.id === final.snapshot_id && final.snapshot_at &&
+        Number.isFinite(Date.parse(final.snapshot_at)) && Date.parse(savedSnapshot.captured_at) === Date.parse(final.snapshot_at) ? savedSnapshot : null;
       if (!snapshot) {
         setIndmoneyBasketError(`Workflow #${final.sequence} has no matching saved IndMoney snapshot. Quantities are unavailable.`);
       }
