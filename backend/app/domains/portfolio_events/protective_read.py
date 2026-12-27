@@ -4,6 +4,7 @@ Unresolved incidents survive a new rebalance, missing membership and feed loss.
 A missing/stale/limited price cannot turn an unresolved incident into green.
 """
 from datetime import UTC, datetime
+from math import isfinite
 
 from sqlalchemy import and_, or_, select
 
@@ -61,6 +62,7 @@ async def add_technical_runtime(db, *, owner, market, projection, now=None):
     projection["urgent_count"] = projection["unread_events"] if active else None
     projection["notification_history_limit"] = 50
     projection["technical"]["ledger"] = "Persistent review ledger available; no inferred policy or feed activation."
+    projection["technical"]["observed_at"] = now.isoformat()
     if not projection["capture_valid"]:
         summarize(projection, monitor_enabled=enabled, contained=contained, current_levels=0, observations=0)
         return projection
@@ -105,10 +107,21 @@ async def add_technical_runtime(db, *, owner, market, projection, now=None):
         previous = revisions.get((pos.id, level.revision - 1))
         row["initial_level"] = float(initial.level) if initial else None
         row["previous_level"] = float(previous.level) if previous else None
+        row["previous_level_revision"] = previous.revision if previous else None
+        row["previous_level_effective_at"] = stamp(previous.effective_at) if previous else None
         row["level_evidence"] = level.evidence
         row["level_effective_at"] = stamp(level.effective_at)
         row["last_checked_at"] = stamp(pos.last_checked_at)
         row["quote_at"] = stamp(pos.last_observed_at)
+        # The stored trade price is updated only after runtime qualification.
+        # Retain it for this exact matched capture/lifecycle even after expiry;
+        # do not copy it into the fresh LTP or distance fields.
+        try:
+            historical_price = float(pos.last_price)
+            if pos.last_trade_key and pos.last_observed_at and isfinite(historical_price) and historical_price > 0:
+                row["last_verified_ltp"] = historical_price
+        except (TypeError, ValueError, OverflowError):
+            pass
         reason = observation_blocker(pos, level, row, now, monitor_enabled=enabled, contained=contained)
         row["technical_reason"] = reason or pos.check_reason
         if reason is None:
