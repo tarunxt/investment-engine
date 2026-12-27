@@ -51,6 +51,20 @@ function ParameterTable({ market, initial, waitingOnly }: {
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [market, initial.sequence, recovering, busy]);
 
+  async function requestPartialCapture() {
+    if (busy || data.upload) return;
+    setBusy(true);
+    setIssue("");
+    try {
+      await apiService.post(screenerParametersApi(market) + "/request?revision_id=" + data.base_revision_id, {});
+      setData(await apiService.get<RunParameterCsv>(screenerParametersApi(market, data.sequence)));
+    } catch (error) {
+      setIssue(error instanceof Error ? error.message : "Could not request the exact saved partial roster.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function recoverSaved() {
     if (busy || retryingSaved) return;
     setBusy(true);
@@ -120,6 +134,9 @@ function ParameterTable({ market, initial, waitingOnly }: {
           onClick={() => fileInput.current?.click()}>Upload CSV</button>
         <button type="button" className={scorecardButton} disabled={busy || !data.rows.length} aria-expanded={pasteOpen}
           onClick={() => { setPasteOpen(open => !open); setIssue(""); }}>Paste CSV</button>
+        {data.analysis_only && !data.upload && !readiness?.requested_at && <button type="button"
+          className={scorecardButton} disabled={busy || !data.rows.length}
+          onClick={() => void requestPartialCapture()}>Resume Stage 3 CSV capture (analysis only)</button>}
         {savedRecovery?.available && <button type="button" className={scorecardButton} disabled={busy || retryingSaved}
           onClick={() => void recoverSaved()}>Recover inputs and recalculate scores</button>}
       </div>

@@ -310,6 +310,12 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         assert all(call.args[2].id == first["revision_id"] for call in native_branch.await_args_list)
         assert await financial_activity() == before
         audit_db.dispatch.assert_not_called()
+        # A later run cannot retrigger even the byte-identical older recovery.
+        db.add(AutoRebalanceWorkflow(user_id=7, portfolio=portfolio, sequence=100, label="Newer run"))
+        await db.commit()
+        with pytest.raises(HTTPException) as superseded:
+            await parameter_routes.publish_run(portfolio, 99, body, Response(), db, owner)
+        assert superseded.value.status_code == 409
         assert parent.status == terminal_status and failed.details == source_hash
         revision = await storage.lookup(db, 7, portfolio, "revision", first["revision_id"])
         final = await storage.lookup(db, 7, portfolio, "final", first["final_id"])
@@ -387,6 +393,13 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
             return [stock["name"], *identity, timestamp, *([""] * 33)]
         lines = [csv_line(stock) for stock in revision.manifest["stocks"]]
         body = upload(revision.id, market, lines)
+        wrong_base = upload(revision.id + 100000, market, lines)
+        with pytest.raises(HTTPException, match="merged Stage 2 inputs changed"):
+            await parameter_routes.publish_run(portfolio, 99, wrong_base, Response(), db, owner)
+        stale_lines = [[*line[:3], (now - timedelta(days=2)).isoformat(), *line[4:]] for line in lines]
+        with pytest.raises(HTTPException) as stale:
+            await parameter_routes.publish_run(portfolio, 99, upload(revision.id, market, stale_lines), Response(), db, owner)
+        assert stale.value.status_code == 422
         saved = await parameter_routes.publish_run(portfolio, 99, body, Response(), db, owner)
         assert saved["base_revision_id"] == revision.id and saved["revision_id"] != revision.id
         assert saved["analysis_only"] and saved["upload"]["records"] == admitted
@@ -461,3 +474,63 @@ def test_candidate_only_never_treats_missing_holdings_as_successful_zero(market)
     assert receipts["one"]["count"] == 4
     with pytest.raises(ValueError, match="standard verified merge"):
         classify(["one"], {"one": source("completed")}, terminal_replay=True)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
+async def test_strict_complete_merge_checks_frozen_sources_and_latest_run(audit_db, monkeypatch, portfolio):
+    from datetime import datetime, timezone
+    import json
+    from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    from app.domains.auth.models import ActivityLog
+    from app.domains.runs.models import AutoRebalanceWorkflow, AutoRebalanceWorkflowStage
+    from app.domains.scorecards import workflow_merge_admission as admission
+    from app.domains.scorecards.workflow_screeners import BATCH
+
+    now = datetime.now(timezone.utc)
+    async with audit_db.sessions() as db:
+        parent = AutoRebalanceWorkflow(user_id=7, portfolio=portfolio, sequence=99, label="Strict run", status="running")
+        db.add(parent)
+        await db.flush()
+        db.add_all([
+            ActivityLog(user_id=7, resource_id=parent.id, action=BATCH, details=json.dumps({"screen_ids": ["one", "two", "three"]})),
+            AutoRebalanceWorkflowStage(workflow_id=parent.id, stage="swing", status="skipped"),
+        ])
+        await db.commit()
+        monkeypatch.setattr(admission, "exact_sync_receipt", AsyncMock(return_value=(now, 1, now)))
+        monkeypatch.setattr(admission, "swing_receipt", AsyncMock(return_value=(None, [], None)))
+        completed = {name: source("completed", id=index+1, count=0)
+                     for index, name in enumerate(["one", "two", "three"])}
+        outputs = AsyncMock(return_value=completed)
+        monkeypatch.setattr(admission, "outputs", outputs)
+        body = SimpleNamespace(workflow_swing_id=None, swing_job_ids=[], captured_at=now)
+        assert await admission.verify_inputs(db, 7, parent, body) == (now, 1)
+        listing = "NSE:HELD" if portfolio == "india" else "NASDAQ:HELD"
+        manifest = {"snapshot_at": now.isoformat(), "stocks": [
+            {"listing": listing, "origin": "holding", "units": 1, "settled": 1}],
+            "run_parameters": {"eligible": 1}}
+        admission.validate_manifest(manifest, now, 1)
+        with pytest.raises(HTTPException) as no_roster:
+            admission.validate_manifest({**manifest, "stocks": []}, now, 1)
+        assert no_roster.value.status_code == 409
+        outputs.return_value = {**completed, "two": source("failed", id=2)}
+        with pytest.raises(HTTPException, match="two: timeout"):
+            await admission.verify_inputs(db, 7, parent, body)
+        outputs.return_value = completed
+        db.add(AutoRebalanceWorkflow(user_id=7, portfolio=portfolio, sequence=100, label="Superseding run"))
+        await db.commit()
+        with pytest.raises(HTTPException, match="superseded"):
+            await admission.verify_inputs(db, 7, parent, body)
+
+
+@pytest.mark.anyio
+async def test_automatic_merge_sweep_keeps_recovery_containment(audit_db, monkeypatch):
+    from app.domains.scorecards import automatic_partial_merge as auto
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setenv("CREDX_RECOVERY_MODE", "1")
+    consume = AsyncMock(side_effect=AssertionError("no recovery-mode normal scheduler dispatch"))
+    monkeypatch.setattr(auto, "consume", consume)
+    await auto.sweep(audit_db.sessions)
+    consume.assert_not_called()

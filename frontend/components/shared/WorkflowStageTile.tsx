@@ -71,6 +71,7 @@ export type StageInfo = StageCost & {
   rebalanceInputs?: number | null;
   sourceRevision?: number;
   sourceMergeRevision?: number;
+  sourceMergeError?: string | null;
   parameterCsv?: { sequence: number; startedAt?: string; endedAt?: string; missing?: number;
     ruleRecovery?: ParameterReadiness["rule_recovery"] } & (
     { status: "requesting" | "waiting" | "recovering" | "failed" } |

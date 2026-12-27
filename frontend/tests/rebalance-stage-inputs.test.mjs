@@ -806,3 +806,27 @@ test("terminal saved Stage 2 recovery is available for interrupted and failed ex
   const dashboard = read("../app/console/dashboard/_components/RebalanceWorkflowSections.tsx");
   assert.match(dashboard, /recoverPartial=\{displayedWorkflowSequence != null && canRecoverSavedStage2\(latestWorkflow, broker, displayedWorkflowSequence,[\s\S]*?Boolean\(isBusy \|\| hasActiveStage \|\| savedActive\)\) \? async \(\) => \{\s*const partial = await scorecardApi\(apiService, broker\)\.degradedMerge\(displayedWorkflowSequence\)/);
 });
+
+
+test("existing partial native resume requires exact saved revision and terminal same-run boundary", () => {
+  for (const portfolio of ["india", "indmoney_us"]) {
+    const parent = { portfolio, sequence: 194, status: "interrupted", completed_at: timestamp };
+    const resume = (p = parent, sequence = 194, revision = 100, sourceSequence = 194, status = "partial", busy = false) =>
+      inputs.canResumeSavedPartialNative(p, portfolio, sequence, revision, sourceSequence, status, busy);
+    assert.equal(resume(), true);
+    assert.equal(resume({...parent,status:"failed"}), true);
+    for (const state of ["cancelled", "completed", "running", "queued", "partial"]) assert.equal(resume({...parent,status:state}),false);
+    assert.equal(resume(parent,194,0),false);
+    assert.equal(resume(parent,194,100,193),false);
+    assert.equal(resume(parent,194,100,194,"completed"),false);
+    assert.equal(resume(parent,194,100,194,"partial",true),false);
+    assert.equal(resume({...parent,portfolio:portfolio === "india" ? "indmoney_us" : "india"}),false);
+    assert.equal(resume({...parent,completed_at:null}),false);
+  }
+  const api = read("../lib/independentScorecards.ts");
+  assert.match(api, /resumePartialNative:[\s\S]*?degraded-merge\?resume_native_revision_id=/);
+  const dashboard = read("../app/console/dashboard/_components/RebalanceWorkflowSections.tsx");
+  assert.match(dashboard, /resumePartialThreat=\{[\s\S]*?\.resumePartialNative\(displayedWorkflowSequence, revisionId\)/);
+  const ledger = read("../components/shared/WorkflowStageLedger.tsx");
+  assert.match(ledger, /partial && resumePartialThreat && mergeInfo\?\.sourceRevision != null/);
+});

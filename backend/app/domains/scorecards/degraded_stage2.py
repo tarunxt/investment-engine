@@ -250,6 +250,55 @@ async def ensure_terminal_replay_drained(db, workflow):
         raise HTTPException(409, "Workflow has active worker receipts; wait for terminal same-run evidence")
 
 
+async def resume_existing_native(db, user, workflow, revision_id):
+    """Resume exactly one missing native receipt; never re-merge or re-score a saved revision."""
+    from app.domains.portfolio_events import native_threat
+
+    if workflow.status not in {"failed", "interrupted"} or workflow.completed_at is None:
+        raise HTTPException(409, "Native saved recovery requires a terminal failed or interrupted workflow")
+    await ensure_terminal_replay_drained(db, workflow)
+    revision = await storage.lookup(db, user.id, workflow.portfolio, "revision", revision_id,
+                                    sequence=workflow.sequence, lock=True)
+    if not revision or revision.row.workflow_id != workflow.id:
+        raise HTTPException(404, "Exact saved partial revision not found")
+    manifest = revision.manifest
+    coverage = manifest.get("stage2_coverage") or {}
+    market = native_threat.MARKETS[workflow.portfolio]
+    if (manifest.get("owner_id") != user.id or manifest.get("market") != market
+            or manifest.get("sequence") != workflow.sequence or manifest.get("analysis_only") is not True
+            or coverage.get("status") != "partial" or coverage.get("analysis_only") is not True
+            or digest(manifest) != revision.digest):
+        raise HTTPException(409, "Saved revision is not verified immutable partial analysis")
+    final = await storage.by_key(db, "final", revision.data["identity"],
+                                 workflow_id=workflow.id, revision_id=revision.id)
+    result = final.result_json if final else None
+    if (not final or final.row.status != "partial" or not isinstance(result, dict)
+            or result.get("revision_id") != revision.id or result.get("manifest_hash") != revision.digest
+            or result.get("analysis_only") is not True or result.get("stage2_coverage") != coverage
+            or not isinstance(result.get("rows"), list)
+            or any(not isinstance(row, dict) or row.get("analysis_only") is not True or row.get("trade_eligible") is not False
+                   or row.get("action") is not None or row.get("suggested_units") is not None
+                   for row in result["rows"])):
+        raise HTTPException(409, "Exact immutable analysis-only final receipt or order fence is unavailable")
+    key = f"stage2:{workflow.id}:{revision.id}"
+    query = select(native_threat.Request).where(
+        native_threat.Request.user_id == user.id, native_threat.Request.market == market,
+        native_threat.Request.request_key == key, native_threat.Request.trigger == "stage2",
+        native_threat.Request.workflow_id == workflow.id, native_threat.Request.revision_id == revision.id,
+        native_threat.Request.sequence == workflow.sequence)
+    receipt = await db.scalar(query)
+    if not receipt:
+        if reason := native_threat.admission(user.id):
+            raise HTTPException(409, reason)
+        await native_threat.enqueue_stage(db, workflow, revision)
+        receipt = await db.scalar(query)
+        if not receipt:
+            raise HTTPException(409, "Native Threat request could not be recorded for this exact saved revision")
+        await db.commit()
+    return {"revision_id": revision.id, "final_id": final.id, "coverage": coverage,
+            "native_request_id": str(receipt.id), "native_status": receipt.status}
+
+
 async def recover(db, user, workflow):
     from .router import Publication
     from .screener_parameters import seed_rows, selected_sources

@@ -26,9 +26,20 @@ def qualified(manifest):
             and (manifest.get("run_parameters") or {}).get("eligible") == len(listings))
 
 
+def validate_capture_time(base, as_of):
+    capture = datetime.fromisoformat(as_of)
+    now = datetime.now(timezone.utc)
+    if capture < datetime.fromisoformat(base.manifest["as_of"]) or not timedelta(0) <= now - capture <= timedelta(hours=24):
+        raise HTTPException(422, "Capture a current CSV after this merge revision was frozen.")
+
+
 async def current(db, parent, base):
     if (not parent or parent.status not in TERMINAL or parent.completed_at is None
-            or base.row.workflow_id != parent.id or not qualified(base.manifest)):
+            or base.row.workflow_id != parent.id or not qualified(base.manifest)
+            or digest(base.manifest) != base.digest
+            or base.manifest.get("owner_id") != parent.user_id
+            or base.manifest.get("sequence") != parent.sequence
+            or base.manifest.get("market") != ("india" if parent.portfolio == "india" else "us")):
         return False
     newest = await db.scalar(select(storage.Workflow.id).where(
         storage.Workflow.user_id == parent.user_id, storage.Workflow.portfolio == parent.portfolio
@@ -37,6 +48,23 @@ async def current(db, parent, base):
         return False
     from .screener_parameters_routes import base_revision
     return (await base_revision(db, parent.user_id, parent.portfolio, parent.sequence)).id == base.id
+
+
+async def validate_initial_final(db, parent, base):
+    final = await storage.by_key(db, "final", base.data["identity"],
+                                 workflow_id=parent.id, revision_id=base.id)
+    result = final.result_json if final else None
+    rows = result.get("rows") if isinstance(result, dict) else None
+    if (not final or final.row.status != "partial" or not isinstance(rows, list)
+            or result.get("manifest_hash") != base.digest or result.get("revision_id") != base.id
+            or result.get("stage2_coverage") != base.manifest["stage2_coverage"]
+            or result.get("analysis_only") is not True
+            or any(not isinstance(row, dict) for row in rows)
+            or len(rows) != len(base.manifest["stocks"])
+            or {row.get("listing") for row in rows} != {stock["listing"] for stock in base.manifest["stocks"]}
+            or any(row.get("analysis_only") is not True or row.get("trade_eligible") is not False
+                   or row.get("action") is not None or row.get("suggested_units") is not None for row in rows)):
+        raise HTTPException(409, "Exact immutable partial final or analysis-only order fence unavailable.")
 
 
 async def request(db, user, parent, base):
@@ -50,8 +78,11 @@ async def request(db, user, parent, base):
     from app.domains.mails.service import get_mail_preferences_from_session
 
     await ensure_terminal_replay_drained(db, parent)
+    await validate_initial_final(db, parent, base)
     existing = await find_request(db, base)
     if existing:
+        if existing.data.get("qualified_partial") is not True or existing.data.get("manifest_sha256") != base.digest:
+            raise HTTPException(409, "Existing request does not qualify for this immutable partial merge.")
         return existing
     preferences = {card: await csv_scorecard_runs.settings(db, user.id, parent.portfolio, card)
                    for card in RULES}
@@ -85,6 +116,7 @@ async def publish(db, parent, base, request, filename, raw, as_of, rows):
             request.data.get("manifest_sha256") != base.digest):
         raise HTTPException(409, "No current qualified partial CSV request for this merge.")
     await ensure_terminal_replay_drained(db, parent)
+    await validate_initial_final(db, parent, base)
     expected = {stock["listing"] for stock in base.manifest["stocks"]}
     if set(rows) != expected:
         raise HTTPException(422, "CSV must include every exact merged listing.")
@@ -97,10 +129,8 @@ async def publish(db, parent, base, request, filename, raw, as_of, rows):
             if final and final.data.get("revision_id") == latest.id and final.result_json.get("analysis_only"):
                 return latest
         raise HTTPException(409, "This partial merge already has an immutable Stage 3 revision.")
-    capture = datetime.fromisoformat(as_of)
+    validate_capture_time(base, as_of)
     now = datetime.now(timezone.utc)
-    if capture < datetime.fromisoformat(base.manifest["as_of"]) or not timedelta(0) <= now - capture <= timedelta(hours=24):
-        raise HTTPException(422, "Capture a current CSV after this merge revision was frozen.")
     preferences = request.data.get("rule_preferences") or {}
     if set(preferences) != set(RULES):
         raise HTTPException(409, "Four frozen deterministic rule configurations are required.")

@@ -199,6 +199,7 @@ import {
 import {
   technicalInputPlanIssue,
   canRecoverSavedStage2,
+  canResumeSavedPartialNative,
   deduplicateStageRunInputs,
   getSelectedStageRunIds,
   selectStageRunInputs,
@@ -7278,14 +7279,17 @@ ${zerodhaExecutionMode === "direct_market"
           Object.assign(technicalStage, patch);
         }
       }
+      if (saved?.merge_error && !saved.revision_id) Object.assign(nextByPortfolio[portfolio].swing, {
+        workflowSequence:sequence, sourceMergeError:saved.merge_error,
+      });
       if (saved?.revision_id) {
         const swing = nextByPortfolio[portfolio].swing;
         Object.assign(swing, {workflowSequence:sequence, sourceRevision:saved.revision_id, sourceListingCount:saved.listing_count,
-          stage2Partial:saved.stage2_coverage});
+          sourceMergeError:null, stage2Partial:saved.stage2_coverage});
         if (!workflowExecution.current[portfolio].executing && !runningPortfolios[portfolio]) {
           const [readiness, pending] = await Promise.all([
             api.parameterReadiness(saved.revision_id).catch(() => null),
-            latest?.sequence === sequence && activeExecution(latest.status)
+            latest?.sequence === sequence && (activeExecution(latest.status) || saved.stage2_coverage)
               ? api.pendingParameterRuns().catch(() => [])
               : [],
           ]);
@@ -7300,6 +7304,9 @@ ${zerodhaExecutionMode === "direct_market"
               startedAt: readiness.requested_at, endedAt: readiness.uploaded_at, missing: readiness.coverage?.unavailable.length,
               ruleRecovery: readiness.rule_recovery,
               ...(readiness.listing_breakdown ? {listingBreakdown: readiness.listing_breakdown} : {}) };
+          } else if (saved.stage2_coverage && readiness?.requested_at && latest?.sequence === sequence) {
+            swing.parameterCsv = { sequence, status: "waiting", startedAt: readiness.requested_at,
+              ruleRecovery: readiness.rule_recovery };
           } else if (readiness?.input_state === "recovering" && latest?.sequence === sequence && activeExecution(latest.status)) {
             swing.parameterCsv = { sequence, status: "recovering", startedAt: readiness.requested_at,
               ruleRecovery: readiness.rule_recovery };
@@ -8482,6 +8489,8 @@ ${zerodhaExecutionMode === "direct_market"
         return;
       }
       let currentStage: WorkflowStageKey = "sync";
+      let preflightSyncError: unknown = null;
+      let swingAdmissionError: unknown = null;
 
       // Zerodha authentication must be opened synchronously from the Run click.
       // Waiting for the run-label reservation first loses the browser user gesture
@@ -8511,6 +8520,7 @@ ${zerodhaExecutionMode === "direct_market"
       const checks: PreflightCheck[] = [
         { label: "LLM configuration", run: async () => {
           if (resume) return;
+          try {
           const modelStages = (["swing", ...cards] as const).filter(stage =>
             shouldRunCurrentStage(stage) && (stage !== "technical" || portfolio === "zerodha"));
           if (!modelStages.length) return;
@@ -8544,6 +8554,12 @@ ${zerodhaExecutionMode === "direct_market"
           if (maxCostInr !== undefined && targets.swing?.length) {
             checkSwingRequestBudget(providers, targets.swing, maxCostInr);
           }
+          } catch (error) {
+            if (!mergeSelected || !assignedScreens.length) throw error;
+            // Independent rule screeners may still produce verified data.
+            // Never turn an unavailable model or budget refusal into a launch.
+            swingAdmissionError = error;
+          }
         } },
       ];
       if (board) checks.push({label:"Stage 3 board",run:async()=>{
@@ -8571,8 +8587,13 @@ ${zerodhaExecutionMode === "direct_market"
             if (!indmoneyPayload.raw_text.trim()) throw new Error("Paste the INDmoney holdings snapshot before running.");
             return;
           }
-          const snapshot = await readIndmoneySnapshotSource(readLatestIndmoneySnapshot, savedSnapshot);
-          assertIndmoneyHoldingsSnapshot(snapshot);
+          try {
+            const snapshot = await readIndmoneySnapshotSource(readLatestIndmoneySnapshot, savedSnapshot);
+            assertIndmoneyHoldingsSnapshot(snapshot);
+          } catch (error) {
+            if (!mergeSelected || !assignedScreens.length) throw error;
+            preflightSyncError = error;
+          }
         } });
       }
       let errors: string[];
@@ -8778,16 +8799,20 @@ ${zerodhaExecutionMode === "direct_market"
       };
       let generatedSwingRun: RunResponse | null = null;
       let workflowSnapshot: ZerodhaPortfolioSnapshotDetail | IndMoneyUsPortfolioSnapshotDetail | null = null;
+      let syncFailure: unknown = null;
+      let recoverAfterSourceFailure = false;
 
       try {
-        if (portfolio === "indmoneyUs" && savedSnapshot && !indmoneyPayload) {
-          workflowSnapshot = await readIndmoneySnapshotSource(readLatestIndmoneySnapshot, savedSnapshot);
-        }
         if (await stopIfRequested()) {
           zerodhaPopup?.close();
           return;
         }
         currentStage = "sync";
+        try {
+        if (preflightSyncError !== null) throw preflightSyncError;
+        if (portfolio === "indmoneyUs" && savedSnapshot && !indmoneyPayload) {
+          workflowSnapshot = await readIndmoneySnapshotSource(readLatestIndmoneySnapshot, savedSnapshot);
+        }
         if (shouldRunCurrentStage("sync")) {
           markRunning(portfolio, "sync");
           if (portfolio === "zerodha") {
@@ -8855,6 +8880,15 @@ ${zerodhaExecutionMode === "direct_market"
           );
         }
 
+        } catch (error) {
+          if (!mergeSelected || execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner)) throw error;
+          // Defer the terminal audit write until the independent screeners
+          // have settled. Do not use a newer snapshot or launch a paid Swing.
+          syncFailure = error;
+          recoverAfterSourceFailure = true;
+          updateStage(portfolio, "sync", {state:"failed", endedAt:new Date().toISOString(),
+            error:normalizeError(error), runStatus:"failed"});
+        }
         finishedStages.add("sync");
         const nextStageAfterSync = STAGE_ORDER.find(
           (stage) => stage !== "sync" && shouldRunCurrentStage(stage),
@@ -8884,7 +8918,7 @@ ${zerodhaExecutionMode === "direct_market"
             });
             const stopped = () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner);
             const runAssignedScreens = async () => {
-              if (market === "us" && !assignedScreens.length && !mergeSelected) return;
+              if (market === "us" && !assignedScreens.length && !mergeSelected) return {blocked: false, error: null};
               const url = screenerApi(market) + "/workflow/" + runMetadata.auto_rebalance_sequence;
               const showScreens = (outputs: WorkflowScreens) => {
                 if (stopped()) return;
@@ -8896,7 +8930,7 @@ ${zerodhaExecutionMode === "direct_market"
                 });
               };
               const start = () => retryWorkflowRead(
-                () => apiService.post<WorkflowScreens>(url, {screen_ids:assignedScreens, ...(market === "us" ? {us_rule_capture:true} : {})}),
+                () => apiService.post<WorkflowScreens>(url, {screen_ids:assignedScreens, ...(mergeSelected ? {auto_partial_merge:true} : {}), ...(market === "us" ? {us_rule_capture:true} : {})}),
                 "Stage 2 screeners", stopped,
                 undefined, traceRetry("screeners", "screener_dispatch"),
               );
@@ -8905,7 +8939,7 @@ ${zerodhaExecutionMode === "direct_market"
               while (Object.values(outputs).some(screen => ["queued", "running"].includes(screen.status))) {
                 const waitingForFreshScan = Object.values(outputs).some(screen => screen.waiting_for_fresh_scan);
                 await sleep(waitingForFreshScan ? 10_000 : POLL_INTERVAL_MS);
-                if (stopped()) return;
+                if (stopped()) return {blocked:true, error:"Workflow stopped"};
                 outputs = waitingForFreshScan ? await start()
                   : await retryWorkflowRead(() => apiService.get<WorkflowScreens>(url), "Stage 2 results", stopped,
                     undefined, traceRetry("screeners", "screener_results"));
@@ -8915,9 +8949,10 @@ ${zerodhaExecutionMode === "direct_market"
               // Require complete receipts before a new paid Swing; the
               // analysis-only recovery path can still publish partial data.
               const mandatory = assignedScreens.filter(key => market === "india" || (key !== "bottom" && key !== "bottom-bulk"));
-              const requireComplete = shouldRunCurrentStage("swing") && !checkpoint?.swingRunId;
-              const blocking = mandatory.filter(key => !["completed", ...(requireComplete ? [] : ["partial"])].includes(outputs[key]?.status));
-              if (blocking.length) throw new Error(blocking.map(key => key + ": " + (outputs[key]?.error || outputs[key]?.status || "missing receipt")).join("\n"));
+              const blocking = mandatory.filter(key => outputs[key]?.status !== "completed");
+              const incomplete = assignedScreens.filter(key => outputs[key]?.status !== "completed");
+              return {blocked: blocking.length > 0,
+                error: incomplete.length ? incomplete.map(key => key + ": " + (outputs[key]?.error || outputs[key]?.status || "missing receipt")).join("\n") : null};
             };
             const runSwing = async () => {
               const launch = () => apiService.createRun({
@@ -8943,37 +8978,32 @@ ${zerodhaExecutionMode === "direct_market"
             if (stopped() || await stopIfRequested()) return;
             // Reattach an already-saved run even after a failed source check;
             // never launch a new paid run while selected mandatory sources fail.
-            const mayLaunchSwing = shouldRunCurrentStage("swing") && (screens.status === "fulfilled" || Boolean(checkpoint?.swingRunId));
+            const mayLaunchSwing = shouldRunCurrentStage("swing") && (Boolean(checkpoint?.swingRunId) ||
+              (syncFailure === null && swingAdmissionError === null && screens.status === "fulfilled" && !screens.value.blocked));
             if (mayLaunchSwing) updateStage(portfolio, "swing", {runStatus: "processing"});
             const [swing] = await Promise.allSettled([mayLaunchSwing ? runSwing() : Promise.resolve(null)]);
             if (swing.status === "fulfilled") generatedSwingRun = swing.value;
             if (!shouldRunCurrentStage("swing")) completeSkippedStage(portfolio,"swing","Swing not selected");
-            if (screens.status === "rejected") {
-              let explanation = "Merge contenders blocked. " + normalizeError(screens.reason);
-              if (mergeSelected && !stopped()) {
-                try {
-                  const partial = await scorecardApi(apiService, runMetadata.auto_rebalance_portfolio).degradedMerge(runMetadata.auto_rebalance_sequence);
-                  if (stopped()) return;
-                  updateStage(portfolio, "swing", {workflowSequence:runMetadata.auto_rebalance_sequence, sourceRevision:partial.revision_id, sourceMergeRevision:partial.revision_id,
-                    sourceListingCount:partial.coverage.admitted, stage2Partial:partial.coverage});
-                  updateStage(portfolio, "actionables", {workflowSequence:runMetadata.auto_rebalance_sequence,
-                    partialNotice:partial.coverage.reason, recommendedStocks:0, stage2Partial:partial.coverage,
-                    frozenFinal:{schema:"independent-scorecards-v1", final_id:partial.final_id, workflow_sequence:runMetadata.auto_rebalance_sequence}});
-                  explanation = partial.coverage.reason + "\nOriginal source failures: " + normalizeError(screens.reason);
-                } catch (error) {
-                  explanation += "\nAnalysis-only merge unavailable: " + normalizeError(error);
-                }
-              }
-              // Preserve the original terminal failure even when a separate
-              // immutable research-only publication was possible.
+            const sourceError = screens.status === "rejected" ? normalizeError(screens.reason) : screens.value.error;
+            if (syncFailure !== null || swingAdmissionError !== null || sourceError || swing.status === "rejected") {
+              recoverAfterSourceFailure = mergeSelected;
+              const explanation = sourceError || (swing.status === "rejected" ? normalizeError(swing.reason) : normalizeError(syncFailure ?? swingAdmissionError));
               if (shouldRunCurrentStage("swing") && !mayLaunchSwing) {
-                continueAfterStageFailure("swing", new Error("Paid Swing not launched: " + explanation));
+                updateStage(portfolio, "swing", {state:"failed", endedAt:new Date().toISOString(),
+                  runStatus:"Not launched", error:"Paid Swing not launched: " + explanation});
+                if (syncFailure !== null) {
+                  await recordAutoRebalanceStage(portfolio, "swing", "failed", {
+                    runStatus:"Not launched", endedAt:new Date().toISOString(), error:"Paid Swing not launched: " + explanation,
+                  });
+                } else continueAfterStageFailure("swing", new Error("Paid Swing not launched: " + explanation));
               }
+              if (syncFailure !== null) continueAfterStageFailure("sync", syncFailure);
+              if (swing.status === "rejected") continueAfterStageFailure("swing", swing.reason);
               continueAfterStageFailure("actionables", new Error(explanation));
             }
-            if (swing.status === "rejected") throw swing.reason;
           } catch (error) {
             if (error instanceof RecordedWorkflowStageFailure) throw error;
+            recoverAfterSourceFailure = mergeSelected;
             continueAfterStageFailure("swing", error);
           }
         } else {
@@ -8995,33 +9025,34 @@ ${zerodhaExecutionMode === "direct_market"
           if (selectedCards.length) currentStage = selectedCards[0];
           else if (shouldRunCurrentStage("actionables")) currentStage = "actionables";
           let revision = checkpoint?.revision ?? recovery?.revision ?? sourceSelections[portfolio];
-          const swingSelection = checkpoint?.selectedInputs ?? selectedInputs[portfolio].rebalance;
-          const explicitJobs = [...swingSelection].flatMap(key => {
-            const match = /^run:[1-9]\d*:job:([1-9]\d*)$/.exec(key);
-            return match ? [Number(match[1])] : [];
-          });
           // Selecting a saved Stage 2 publication never re-reads holdings or Swing.
           if (checkpoint?.publishedRevision) {
             revision = checkpoint.publishedRevision;
           } else if (mergeSelected) {
             const currentJobs = generatedSwingRun?.run_jobs ?? [];
-            const currentIds = new Set(currentJobs.map(link => link.job_id));
             const usableIds = currentJobs
               .filter(link => isUsableStageJob(link.job) && link.job?.response?.trim())
               .map(link => link.job_id);
-            const selectedIds = generatedSwingRun
-              ? [...new Set([...explicitJobs.filter(id => !currentIds.has(id)), ...usableIds])] : [];
+            const selectedIds = [...new Set(usableIds)];
             if (generatedSwingRun && !selectedIds.length) {
               throw new Error("The Swing scan has no completed or partial job with saved output. Review its diagnostics before scoring.");
             }
             const snapshot = portfolio === "indmoneyUs" ? workflowSnapshot ?? savedSnapshot : undefined;
+            // All preceding exact Stage 1/2 audit receipts must be durable
+            // before the server admits a full same-run merge.
+            recoverAfterSourceFailure = true;
+            await auditSession.drain();
+            const plannedRules = customToRun.filter(card => isCsvScorecard(card.id)).map(card => card.id);
             const publication = await retryWorkflowRead(
               () => api.publish({sequence, request_key:"workflow-"+sequence, strategy:"og",
                 ...(snapshot ? {snapshot_id:snapshot.id, captured_at:snapshot.captured_at} : {}),
                 workflow_screen_batch:true, workflow_swing_id:generatedSwingRun?.id, include_run_parameters:true,
+                strict_workflow_merge:true,
+                ...(plannedRules.length ? {parameter_plan:{cards:plannedRules, board_version:board.version}} : {}),
                 swing_job_ids:selectedIds}),
               "Merge contenders", () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner),
             );
+            recoverAfterSourceFailure = false;
             revision = publication.id;
             if (checkpoint) { checkpoint.publishedRevision = revision; saveIndiaCheckpoint(checkpoint); }
             setSourceSelections(prev=>({...prev,[portfolio]:revision}));
@@ -9471,6 +9502,31 @@ ${zerodhaExecutionMode === "direct_market"
         // pending audit writes until bounded persistence attempts finish.
         try {
           await auditSession.drain();
+          // The terminal audit update is now persisted; only now may the
+          // containment-safe endpoint admit same-run saved partial evidence.
+          if (recoverAfterSourceFailure && !execution.cancelled && isCurrentWorkflowOwner(runtimeOwner)) {
+            try {
+              const api = scorecardApi(apiService, runMetadata.auto_rebalance_portfolio);
+              const sequence = runMetadata.auto_rebalance_sequence;
+              const partial = await api.degradedMerge(sequence);
+              if (!execution.cancelled && isCurrentWorkflowOwner(runtimeOwner)) {
+                const ready = await api.parameterReadiness(partial.revision_id).catch(() => null);
+                updateStage(portfolio, "swing", {workflowSequence:sequence, sourceRevision:partial.revision_id,
+                  sourceMergeRevision:partial.revision_id, sourceListingCount:partial.coverage.admitted, sourceMergeError:null,
+                  stage2Partial:partial.coverage, ...(ready?.requested_at ? {parameterCsv:{sequence,
+                    status:ready.uploaded ? "accepted" : "waiting", startedAt:ready.requested_at,
+                    ...(ready.uploaded ? {revision:ready.revision_id, endedAt:ready.uploaded_at} : {})}} : {})});
+                updateStage(portfolio, "actionables", {workflowSequence:sequence, partialNotice:partial.coverage.reason,
+                  recommendedStocks:0, stage2Partial:partial.coverage, frozenFinal:{schema:"independent-scorecards-v1",
+                    final_id:partial.final_id, workflow_sequence:sequence}});
+              }
+            } catch (error) {
+              updateStage(portfolio, "swing", {workflowSequence:runMetadata.auto_rebalance_sequence,
+                sourceMergeError:normalizeError(error)});
+              setCompletionEmailWarnings(current => ({...current, [portfolio]:
+                "Saved-source merge not yet available: " + normalizeError(error)}));
+            }
+          }
           if (checkpoint) {
             if (portfolio === "zerodha") clearIndiaCheckpoint(checkpoint);
             else clearUsRuleCheckpoint(checkpoint);
@@ -10150,6 +10206,13 @@ ${zerodhaExecutionMode === "direct_market"
             updateStage(section.portfolio, "actionables", {workflowSequence:displayedWorkflowSequence, stage2Partial:partial.coverage,
               partialNotice:partial.coverage.reason, recommendedStocks:0});
             await loadLatestIdleStageInfo();
+          } : undefined}
+          resumePartialThreat={displayedWorkflowSequence != null && canResumeSavedPartialNative(latestWorkflow, broker, displayedWorkflowSequence,
+            states[section.portfolio].swing.sourceMergeRevision ?? states[section.portfolio].swing.sourceRevision, states[section.portfolio].swing.workflowSequence,
+            states[section.portfolio].swing.stage2Partial?.status, Boolean(isBusy || hasActiveStage || savedActive)) ? async revisionId => {
+            const receipt = await scorecardApi(apiService, broker).resumePartialNative(displayedWorkflowSequence, revisionId);
+            await loadLatestIdleStageInfo();
+            return "Native Threat receipt " + receipt.native_request_id + " · " + receipt.native_status + " · saved analysis only";
           } : undefined}
           swingAssigned={swingAssigned} swingRemoval={swingAssigned ? {onSelect: () => void screenerSettings.remove("swing", "og"), disabled: isBusy || Boolean(savedActive) || screenerSettings.removing} : undefined}
           scorecardRemoval={id => ({onSelect: () => void scorecards.remove(id), disabled: !board || isBusy || Boolean(savedActive) || scorecards.removing})}

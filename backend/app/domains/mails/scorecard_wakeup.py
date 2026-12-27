@@ -34,22 +34,25 @@ def still_waiting(session, owner_id, workflow_id, revision_id):
     from app.domains.scorecards.screener_parameters_routes import baselines
 
     parent = session.get(storage.Workflow, workflow_id)
-    if (parent is None or parent.user_id != owner_id or parent.portfolio not in {"india", "indmoney_us"}
-            ):
+    if parent is None or parent.user_id != owner_id or parent.portfolio not in {"india", "indmoney_us"}:
         return False
     stage = storage.Stage
     newest = session.scalar(select(stage.id).where(stage.workflow_id == parent.id, *baselines())
         .order_by(stage.id.desc()).limit(1))
     if newest != revision_id:
         return False
+    latest_workflow = session.scalar(select(storage.Workflow.id).where(
+        storage.Workflow.user_id == owner_id, storage.Workflow.portfolio == parent.portfolio
+    ).order_by(storage.Workflow.sequence.desc()).limit(1))
+    if latest_workflow != parent.id:
+        return False
     if parent.status not in AUTO_REBALANCE_ACTIVE_STATUSES:
         from app.domains.scorecards.partial_parameter_handoff import TERMINAL, qualified
+        from app.domains.scorecards.universe import digest
         revision = session.get(stage, revision_id)
-        latest_workflow = session.scalar(select(storage.Workflow.id).where(
-            storage.Workflow.user_id == owner_id, storage.Workflow.portfolio == parent.portfolio
-        ).order_by(storage.Workflow.sequence.desc()).limit(1))
         if (parent.status not in TERMINAL or parent.completed_at is None or latest_workflow != parent.id
-                or not revision or not qualified(revision.summary_json.get("manifest") or {})):
+                or not revision or not qualified(revision.summary_json.get("manifest") or {})
+                or digest(revision.summary_json["manifest"]) != revision.summary_json.get("digest")):
             return False
         request = session.scalar(select(stage).where(stage.workflow_id == parent.id,
             storage.of_kind("parameters_request", revision_id)).limit(1))

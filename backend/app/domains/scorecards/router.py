@@ -80,10 +80,18 @@ class VerifiedListing(Request):
     source_url: str = Field(pattern=r"^https://[^ /]+/[^ ]+$",max_length=1000)
 
 
+class MergeParameterPlan(Request):
+    cards: list[CsvCardId] = Field(default_factory=list, max_length=4)
+    board_version: int = Field(ge=0)
+    resume_saved: bool = False
+
+
 class Publication(Request):
     use_screeners: bool = False
     workflow_screen_batch: bool = False
     include_run_parameters: bool = False
+    strict_workflow_merge: bool = False
+    parameter_plan: MergeParameterPlan | None = None
     workflow_swing_id: int | None = Field(default=None, gt=0)
     request_key: str = Field(min_length=1,max_length=80)
     sequence: int = Field(gt=0)
@@ -97,6 +105,10 @@ class Publication(Request):
     def validate_snapshot_reference(self):
         if self.snapshot_id is not None and self.captured_at is None:
             raise ValueError("A reviewed snapshot ID requires its capture timestamp.")
+        if self.strict_workflow_merge and not (self.workflow_screen_batch and self.include_run_parameters and self.strategy == "og"):
+            raise ValueError("Strict workflow merge is reserved for run-scoped OG inputs.")
+        if self.parameter_plan is not None and not self.strict_workflow_merge:
+            raise ValueError("An automatic parameter plan requires a strict workflow merge.")
         return self
 
 
@@ -469,13 +481,22 @@ async def technical_execution_review(observations:list[ExecutionObservation],db:
 
 
 @router.post("/{portfolio}/workflows/{sequence}/degraded-merge")
-async def degraded_merge(portfolio:Portfolio, sequence:int, db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
+async def degraded_merge(portfolio:Portfolio, sequence:int, db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user),
+                         resume_native_revision_id:int | None=None):
     from app.core.recovery import recovery_mode
-    from .degraded_stage2 import recover
+    from .degraded_stage2 import recover, resume_existing_native
 
+    if resume_native_revision_id is None:
+        from app.domains.bottom_fishing.store import lock
+
+        await lock(db, user.id)
     parent = await workflow(db, user.id, portfolio, sequence)
     if recovery_mode() and (parent.status not in {"failed", "interrupted"} or parent.completed_at is None):
         raise HTTPException(409, "Analysis-only recovery requires a terminal failed or interrupted workflow")
+    if resume_native_revision_id is not None:
+        if resume_native_revision_id <= 0:
+            raise HTTPException(422, "Positive exact partial revision ID required")
+        return await resume_existing_native(db, user, parent, resume_native_revision_id)
     return await recover(db, user, parent)
 
 
@@ -526,10 +547,20 @@ async def prepare_saved_swing(sequence: int, db: AsyncSession = Depends(get_asyn
 @router.post("/{portfolio}/revisions")
 async def publish(portfolio:Portfolio, body:Publication, db:AsyncSession=Depends(get_async_db),
                   user:User=Depends(get_current_user), background: BackgroundTasks = None):
+    if body.strict_workflow_merge:
+        from app.domains.bottom_fishing.store import lock
+
+        await lock(db, user.id)
     w=await workflow(db,user.id,portfolio,body.sequence)
     previous=await storage.by_key(db, "revision", body.request_key, workflow_id=w.id)
     if previous:
         m=previous.manifest
+        if body.strict_workflow_merge:
+            from .screener_parameters_routes import latest_workflow
+            from app.domains.runs.router import AUTO_REBALANCE_ACTIVE_STATUSES
+
+            if w.status not in AUTO_REBALANCE_ACTIVE_STATUSES or not await latest_workflow(db, w):
+                raise HTTPException(409, "Workflow cancelled, terminal or superseded.")
         if m.get("strategy") and body.strategy and m["strategy"] != body.strategy:
             raise HTTPException(409, "Publication key already names a different strategy")
         latest = uses_latest_snapshot(body, portfolio)
@@ -538,15 +569,26 @@ async def publish(portfolio:Portfolio, body:Publication, db:AsyncSession=Depends
         )
         snapshot_matches = latest == saved_as_latest and (
             latest or (body.snapshot_id in (None, m["snapshot_id"]) and
-                       utc(datetime.fromisoformat(m["snapshot_at"])) == utc(body.captured_at))
+                       (body.strict_workflow_merge and body.captured_at is None or
+                        utc(datetime.fromisoformat(m["snapshot_at"])) == utc(body.captured_at)))
         )
         if (not snapshot_matches
+                or bool(m.get("strict_workflow_merge")) != body.strict_workflow_merge
+                or m.get("parameter_plan") != (body.parameter_plan.model_dump() if body.parameter_plan else None)
                 or bool(m.get("workflow_screen_batch")) != body.workflow_screen_batch
                 or m.get("workflow_swing_id") != body.workflow_swing_id
                 or m.get("verified_listings", []) != [v.model_dump() for v in body.verified_listings]
                 or m.get("requested_swing_jobs", m["swing_job_ids"]) != sorted(set(body.swing_job_ids))):
             raise HTTPException(409,"Publication key already names different source inputs")
         return {"id":previous.id,"manifest":m,"digest":previous.digest}
+    strict_inputs = None
+    if body.strict_workflow_merge:
+        from .workflow_merge_admission import verify_inputs
+
+        strict_inputs = await verify_inputs(db, user.id, w, body)
+        # The old India client latest-snapshot hint still resolves the pinned
+        # sync; US uses the exact recorded capture. Never read a current import.
+        body = body.model_copy(update={"captured_at": strict_inputs[0]})
     if portfolio == "india" and body.use_screeners:
         from .screener_manifest import publish_with_screeners
         m = await publish_with_screeners(db, user.id, w, body)
@@ -571,7 +613,18 @@ async def publish(portfolio:Portfolio, body:Publication, db:AsyncSession=Depends
         from .screener_parameters import initialize
 
         await initialize(db, user.id, w, m)
+    if strict_inputs:
+        from .workflow_merge_admission import validate_manifest
+
+        validate_manifest(m, *strict_inputs)
+        m["strict_workflow_merge"] = True
+        if body.parameter_plan is not None:
+            m["parameter_plan"] = body.parameter_plan.model_dump()
     record=await storage.append(db, w.id, "revision", body.request_key, {"digest": digest(m), "manifest": m})
+    if strict_inputs:
+        from .screener_parameters_routes import ensure_normal_request
+
+        await ensure_normal_request(db, user, w, record, body.parameter_plan)
     out={"id":record.id,"manifest":m,"digest":record.digest}
     threat_request = None
     if body.workflow_screen_batch or body.include_run_parameters:

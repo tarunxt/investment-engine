@@ -110,6 +110,14 @@ def present(base, revision, request=None):
                if manifest.get("analysis_only") else {})}
 
 
+async def latest_workflow(db, parent):
+    """Reject an older run even if a detached browser still reports it active."""
+    newest = await db.scalar(select(Workflow.id).where(
+        Workflow.user_id == parent.user_id, Workflow.portfolio == parent.portfolio
+    ).order_by(Workflow.sequence.desc()).limit(1))
+    return newest == parent.id
+
+
 async def find_request(db, revision):
     base_id = revision.data.get("parameters_base_revision_id") or revision.id
     return await storage.by_key(db, "parameters_request", str(base_id),
@@ -180,7 +188,7 @@ async def pending_runs(portfolio: Portfolio, response: Response, db=Depends(get_
                         and await partial_parameter_handoff.current(db, parent, base)):
                     waiting.append({"sequence": sequence, "base_revision_id": revision_id})
                 continue
-            if parent.status not in AUTO_REBALANCE_ACTIVE_STATUSES:
+            if parent.status not in AUTO_REBALANCE_ACTIVE_STATUSES or not await latest_workflow(db, parent):
                 continue
             if portfolio == "indmoney_us" and base.manifest.get("us_og_rule_capture"):
                 continue   # The US workflow has a native parameter collector.
@@ -196,6 +204,9 @@ async def request_run(portfolio: Portfolio, revision_id: Sequence, response: Res
     if revision is None:
         raise HTTPException(404, "This Stage 2 revision is unavailable.")
     sequence = revision.manifest["sequence"]
+    from app.domains.bottom_fishing.store import lock
+
+    await lock(db, user.id)
     parent = await workflow(db, user.id, portfolio, sequence)
     base = await base_revision(db, user.id, portfolio, sequence)
     if revision.manifest.get("analysis_only"):
@@ -212,6 +223,22 @@ async def request_run(portfolio: Portfolio, revision_id: Sequence, response: Res
         raise HTTPException(409, "This run is no longer waiting for that Stage 2 revision.")
     if not base.manifest.get("run_parameters", {}).get("eligible"):
         raise HTTPException(422, "This run has no merged parameter rows.")
+    if not await latest_workflow(db, parent):
+        raise HTTPException(409, "This run has been superseded.")
+    result = await ensure_normal_request(db, user, parent, base, plan)
+    await db.commit()
+    return result
+
+
+async def ensure_normal_request(db, user, parent, base, plan=None):
+    """Persist the request as part of the merge, or resume the exact same request.
+
+    The merge calls this before commit; the existing authenticated request route
+    uses the same path and can add its selected-card plan without a second wakeup.
+    """
+    from app.core.recovery import recovery_mode
+
+    portfolio = parent.portfolio
     enriched = await latest_for_source(db, base)
     request = await find_request(db, base)
     managed = run_parameter_work.managed(base.manifest)
@@ -220,7 +247,11 @@ async def request_run(portfolio: Portfolio, revision_id: Sequence, response: Res
         return handoff_status(enriched, request)
     notify = request is None and not accepted and portfolio == "india"
     if request is None:
-        request = await storage.append(db, parent.id, "parameters_request", str(base.id), {}, revision_id=base.id)
+        request = await storage.append(db, parent.id, "parameters_request", str(base.id),
+            {"manifest_sha256": base.digest, **({"strict_workflow_merge": True} if base.manifest.get("strict_workflow_merge") else {})}, revision_id=base.id)
+        record(db, parent.id, "parameters.inputs_ready", "parameters", status="ready",
+               base_revision_id=base.id, request_id=request.id, manifest_sha256=base.digest,
+               listings=base.manifest["run_parameters"]["eligible"], analysis_only=False)
     new_plan = managed and plan and plan.cards and not request.data.get("rule_plan")
     if new_plan:
         from .board import read_board
@@ -239,7 +270,7 @@ async def request_run(portfolio: Portfolio, revision_id: Sequence, response: Res
             if not previous_attempt and not params.get("input_coverage") and assess(enriched.manifest, params["rows"])["unavailable"]:
                 details["repair_revision"] = enriched.id
         request.row.summary_json = details
-    if managed and (not accepted or new_plan):
+    if managed and not recovery_mode() and (not accepted or new_plan):
         await run_parameter_work.enqueue(db, user.id, base, immediate=bool(accepted))
     if notify and scorecard_wakeup.recipient(user) and await db.run_sync(
         lambda session: get_mail_preferences_from_session(session, user.id)[scorecard_wakeup.PREFERENCE]
@@ -248,9 +279,7 @@ async def request_run(portfolio: Portfolio, revision_id: Sequence, response: Res
                              payload={"kind": scorecard_wakeup.KIND, "base_revision_id": base.id})
         record(db, parent.id, "parameters.wakeup_queued", "parameters",
                request_id=request.id, revision_id=base.id)
-    result = handoff_status(enriched, request)
-    await db.commit()
-    return result
+    return handoff_status(enriched, request)
 
 
 @router.get("")
@@ -305,6 +334,9 @@ async def publish_run(portfolio: Portfolio, sequence: Sequence, body: Capture, r
                       db=Depends(get_async_db), user=Depends(get_current_user)):
     response.headers["Cache-Control"] = "private, no-store"
     filename, raw = decode_upload(body)
+    from app.domains.bottom_fishing.store import lock
+
+    await lock(db, user.id)
     parent = await workflow(db, user.id, portfolio, sequence)
     base = await base_revision(db, user.id, portfolio, sequence)
     if body.base_revision_id != base.id:
@@ -312,7 +344,9 @@ async def publish_run(portfolio: Portfolio, sequence: Sequence, body: Capture, r
     request = await find_request(db, base)
     active = parent.status in AUTO_REBALANCE_ACTIVE_STATUSES
     partial = base.manifest.get("analysis_only") is True
-    if body.waiting_run_only and not partial and (not active or not request):
+    if not partial and request and not await latest_workflow(db, parent):
+        raise HTTPException(409, "This run has been superseded.")
+    if not partial and (body.waiting_run_only or (request and request.data.get("strict_workflow_merge"))) and (not active or not request):
         raise HTTPException(409, "This run is no longer waiting for a parameter CSV.")
     try:
         headers, records, _ = await asyncio.to_thread(read_csv, raw, max_bytes=MAX_RUN_CSV_BYTES,
@@ -321,6 +355,10 @@ async def publish_run(portfolio: Portfolio, sequence: Sequence, body: Capture, r
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
+    if not partial and base.manifest.get("strict_workflow_merge"):
+        from .partial_parameter_handoff import validate_capture_time
+
+        validate_capture_time(base, as_of)
     if partial:
         revision = await partial_parameter_handoff.publish(db, parent, base, request, filename, raw, as_of, rows)
     elif active and run_parameter_work.managed(base.manifest) and (request or base.manifest["run_parameters"].get("eligible")):
