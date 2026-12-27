@@ -2,6 +2,7 @@
 
 import styles from "./review.module.css";
 import { ImpactBadge, type Impact } from "./ImpactBadge";
+import { observationView, sectionView, textView } from "./legacyImpact";
 
 type Observation = {
   subject: string;
@@ -58,7 +59,7 @@ const labels: Record<string, string> = {
   watchlist: "Watchlist",
 };
 
-function EvidenceTable({ rows }: { rows: Observation[] }) {
+function EvidenceTable({ rows, section }: { rows: Observation[]; section?: string }) {
   return (
     <div className={styles.scroll}>
       <table>
@@ -90,7 +91,7 @@ function EvidenceTable({ rows }: { rows: Observation[] }) {
               </th>
               <td>{r.fact}</td>
               <td>{r.interpretation}</td>
-              <td><ImpactBadge value={r.impact} /></td>
+              <td><ImpactBadge {...observationView(r,section)} /></td>
               <td>{r.uncertainty}</td>
               <td>{time(r.as_of)}</td>
               <td>
@@ -195,12 +196,12 @@ export function USReview({ market }: { market: USMarket }) {
     <section className={styles.reviewSection}>
       <h3>United States</h3>
       <p>Latest completed cash session · {market.session}</p>
-      <p><ImpactBadge value={market.context_impact} /> {market.context}</p>
+      <p><ImpactBadge {...textView(market.context_impact,market.context)} /> {market.context}</p>
       {Object.entries(labels).map(([key, label]) => (
         <section className={styles.panel} key={key}>
-          <h3>{label} <ImpactBadge value={market.section_impacts?.[key]} /></h3>
+          <h3>{label} <ImpactBadge {...sectionView(market.section_impacts?.[key],market.sections[key].map(r=>observationView(r,key)))} /></h3>
           {market.sections[key].length ? (
-            <EvidenceTable rows={market.sections[key]} />
+            <EvidenceTable rows={market.sections[key]} section={key} />
           ) : (
             <p>{market.gaps[key]}</p>
           )}
