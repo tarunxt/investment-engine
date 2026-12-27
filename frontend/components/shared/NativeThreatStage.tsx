@@ -84,6 +84,10 @@ export type NativeThreatAssessment = {
 
 export type NativeThreatReceipt = {
   status: Status;
+  trigger?: "stage2" | "periodic";
+  market?: Market;
+  captured_at?: string | null;
+  research_rows?: number;
   detail?: string | null;
   request_id?: string;
   sequence: number | null;

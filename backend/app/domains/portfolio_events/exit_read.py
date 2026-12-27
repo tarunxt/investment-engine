@@ -14,6 +14,7 @@ from app.domains.runs.final_us_positions import utc
 
 from .exit_projection import project_exit_coverage
 from .protective_read import add_technical_runtime
+from .technical_reference_read import add_technical_references
 from .risk_evidence import snapshot_holdings_with_gaps
 from .risk_models import PortfolioRiskSnapshot
 from .risk_service import CAPTURE_MODELS, capture_key, valid_capture
@@ -69,7 +70,7 @@ async def matching_current_manifest(db, owner, market, snapshot):
     return None, None
 
 
-async def add_current_shadow(db, owner, market, snapshot, projection):
+async def add_current_shadow(db, owner, market, snapshot, projection, *, include_reference_candidates=False):
     """Only publish shadow scorecard provenance matching the exact current capture."""
     document, manifest = await matching_current_manifest(db, owner, market, snapshot)
     if not document:
@@ -109,6 +110,8 @@ async def add_current_shadow(db, owner, market, snapshot, projection):
             exact += 1
             row["shadow_proposals"] = {**proposal, "input_revision": document.id,
                                        "receipt_id": published.id if published else document.id}
+            if include_reference_candidates:
+                row["saved_reference_candidates"] = [row["shadow_proposals"]]
             continue
         gaps += 1
         alternatives = sorted({listing for listing, identity in stocks
@@ -140,6 +143,8 @@ async def add_current_shadow(db, owner, market, snapshot, projection):
             if len(matches) == 1 and row.get("shadow_proposals"):
                 row["shadow_proposals"] = {**row["shadow_proposals"], "proposals": matches[0]["proposals"],
                                            "research_receipt_id": research.id}
+                if include_reference_candidates:
+                    row.setdefault("saved_reference_candidates", []).append(row["shadow_proposals"])
         projection["shadow_research"] = {"receipt_id": research.id, **research.data["coverage"]}
     from app.domains.scorecards.protective_recovery import latest
     recovered = await latest(db, document.workflow_id, document.id)
@@ -154,6 +159,8 @@ async def add_current_shadow(db, owner, market, snapshot, projection):
                 row["shadow_proposals"] = {**row["shadow_proposals"],
                     "proposals": stock["protective_setup_proposals"]["proposals"],
                     "research_receipt_id": recovered.id}
+                if include_reference_candidates:
+                    row.setdefault("saved_reference_candidates", []).append(row["shadow_proposals"])
                 matched += 1
         projection["shadow_history_research"] = {"receipt_id": recovered.id, "matched_holdings": matched,
             "observed_at": recovered.data["observed_at"], "input_cutoff": recovered.data["input_cutoff"],
@@ -270,7 +277,7 @@ async def build_current_shadow(db, owner, market):
             "revision_id": document.id, "reused": reused}
 
 
-async def current_exit_coverage(db, owner, market):
+async def current_exit_coverage(db, owner, market, *, technical_references=False):
     from .native_threat_read import add_native_assessment
 
     model = CAPTURE_MODELS[market]
@@ -288,6 +295,9 @@ async def current_exit_coverage(db, owner, market):
                                        holdings=holdings, gaps=gaps, expected=snapshot.holdings_count,
                                        records=records, capture_valid=valid)
     if valid:
-        projection = await add_current_shadow(db, owner, market, snapshot, projection)
+        projection = await add_current_shadow(db, owner, market, snapshot, projection,
+                                              include_reference_candidates=technical_references)
+    if technical_references:
+        projection = await add_technical_references(db, market, projection)
     projection = await add_technical_runtime(db, owner=owner, market=market, projection=projection)
     return await add_native_assessment(db, owner, market, snapshot, projection)

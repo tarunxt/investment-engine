@@ -51,6 +51,34 @@ async def stage3_status(db, owner, market, sequence, *, include_rows=False, requ
     return {"status": "waiting", "detail": "Awaiting verified Stage 2.", "sequence": sequence}
 
 
+def periodic_summary(current, recent, fingerprint, now, next_check):
+    """Display-only projection from the existing bounded, owner/market-scoped ledger reads.
+
+    Never use Stage 3 as a periodic scan, or copy the last report's coverage into
+    a running request. A publication from an older capture is historical only.
+    """
+    newest = next((request for request in current if request.trigger == "periodic"), None)
+    published = max((request for request in recent
+                     if request.trigger == "periodic" and (request.status in {"completed", "partial"}
+                         or (request.status == "unverified" and (request.result or {}).get("assessment_type") == news.LABEL))
+                     and request.published_at and request.result_digest
+                     and utc_stamp(request.published_at) <= now),
+                    key=lambda request: utc_stamp(request.published_at), default=None)
+    last = relay.receipt(published, now) if published else None
+    urgent = None
+    if last and last["holdings_quality"] is not None:
+        urgent = sum(bool(row.get("alert")) for row in (published.result or {}).get("rows", [])
+                     if row.get("held"))
+    return {
+        "observed_at": now.isoformat(), "next_scheduled_run": next_check.isoformat(),
+        "receipt": relay.receipt(newest, now) if newest else None,
+        "last_publication": last,
+        "publication_matches_capture": bool(published and published.capture_digest == fingerprint),
+        "publication_urgent_holdings": urgent,
+        "detail": None if newest else "No periodic receipt for this exact saved capture in the bounded ledger.",
+    }
+
+
 async def add_native_assessment(db, owner, market, snapshot, projection):
     track = projection["threat"]
     if problem := relay.admission(owner):
@@ -81,10 +109,11 @@ async def add_native_assessment(db, owner, market, snapshot, projection):
     previous = next((item for item in current if item.result and item.status in relay.TERMINAL), None)
     next_check = relay.periodic_slot(now) + relay.SLOT
     current_receipt = relay.receipt(newest, now) if newest else None
+    periodic = periodic_summary(current, recent, fingerprint, now, next_check)
     projection["threat"] = {**track, "status": LABELS[current_receipt["status"]] if newest else "Unverified",
                             "blocker": (current_receipt["detail"] if newest else None) or (
                                 "No fresh publication for this exact saved capture." if not newest else None),
-                            "next_scheduled_run": next_check.isoformat(), "receipt": current_receipt}
+                            "next_scheduled_run": next_check.isoformat(), "receipt": current_receipt, "periodic": periodic}
     rows = (previous.result or {}).get("rows", []) if previous else []
     # Show the exact immutable research roster even where the separate broker
     # registry is not reconciled. Never use this read-only report to alter
