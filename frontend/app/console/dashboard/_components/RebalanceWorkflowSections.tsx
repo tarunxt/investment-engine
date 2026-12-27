@@ -10141,7 +10141,7 @@ ${zerodhaExecutionMode === "direct_market"
         {preferences.saving && <p role="status" className="my-2 text-xs text-slate-600">Saving run selections…</p>}
         {(screenerSettings.removeError || scorecards.removeError) && <p role="alert" className="my-2 text-sm text-rose-800">{screenerSettings.removeError || scorecards.removeError}</p>}
         <TileRunSelection.Provider value={{checked,toggle,select:preferences.select,disabled:selectionDisabled}}><WorkflowStageLedger workflowSequence={displayedWorkflowSequence} onOpenStage={openStage} scorecardBoard={board}
-          recoverPartial={displayedWorkflowSequence != null && latestWorkflow?.sequence === displayedWorkflowSequence && latestWorkflow?.status === "failed" && !states[section.portfolio].swing.sourceRevision && !isBusy ? async () => {
+          recoverPartial={displayedWorkflowSequence != null && latestWorkflow?.sequence === displayedWorkflowSequence && (latestWorkflow?.status === "failed" || latestWorkflow?.status === "interrupted") && !states[section.portfolio].swing.sourceRevision && !isBusy ? async () => {
             const partial = await scorecardApi(apiService, broker).degradedMerge(displayedWorkflowSequence);
             updateStage(section.portfolio, "swing", {workflowSequence:displayedWorkflowSequence, sourceRevision:partial.revision_id, sourceMergeRevision:partial.revision_id,
               sourceListingCount:partial.coverage.admitted, stage2Partial:partial.coverage});

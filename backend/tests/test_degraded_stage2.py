@@ -115,8 +115,12 @@ from test_auto_rebalance_audit_durability import anyio_backend, audit_db
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("portfolio,retrospective", [("india", False), ("indmoney_us", False), ("indmoney_us", True)])
-async def test_partial_revision_persists_own_source_and_never_promotes_failed_workflow(audit_db, monkeypatch, portfolio, retrospective):
+@pytest.mark.parametrize("portfolio,retrospective,mode", [
+    ("india", False, "mixed"), ("indmoney_us", False, "mixed"), ("indmoney_us", True, "mixed"),
+    ("india", False, "all_failed"), ("indmoney_us", False, "all_failed"),
+    ("india", False, "missing"), ("indmoney_us", False, "missing"),
+])
+async def test_partial_revision_persists_own_source_and_never_promotes_failed_workflow(audit_db, monkeypatch, portfolio, retrospective, mode):
     from datetime import datetime, timedelta, timezone
     import json
     from unittest.mock import AsyncMock
@@ -136,7 +140,7 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
     monkeypatch.setenv("CREDX_RECOVERY_MODE", "1")
     from app.domains.scorecards.screener_library import CSV_SCREENER, UPSTOX_SCREENER
     from app.domains.scorecards.screener_parameters import measures, units_for
-    from app.domains.scorecards.screener_runs import FINISHED
+    from app.domains.scorecards.screener_runs import FINISHED, PENDING
     from app.domains.scorecards.us_rule_screeners import RESOURCE
     from app.domains.scorecards.workflow_screeners import BATCH
     from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
@@ -204,6 +208,20 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
                 details=json.dumps({"status": "partial", "directory_provenance": {"status": "live", "observed_at": capture_at.isoformat(), "sha256": "a"*64}, "us_rule_queries": {"trend-pullback": "q", "tight-base": "q"},
                     "report": {"scans": {"trend-pullback": {"status": "completed", "total": 1, "rows": [candidate], "csv": csv},
                                           "tight-base": {"status": "failed", "error": "timeout"}}}}))
+        if mode != "mixed":
+            if india:
+                batch.pop("csv_import")
+                if mode == "all_failed":
+                    db.add(ActivityLog(user_id=7, resource_id=parent.id, resource_type=CSV_SCREENER,
+                        action=FINISHED, details=json.dumps({"status": "failed", "error": "CSV capture failed"})))
+            else:
+                data = json.loads(failed.details)
+                if mode == "all_failed":
+                    data["report"]["scans"]["trend-pullback"] = {"status": "failed", "error": "directory timeout"}
+                else:
+                    data["report"]["scans"].pop("trend-pullback")
+                    data["us_rule_queries"].pop("trend-pullback")
+                failed.details = json.dumps(data)
         db.add_all([ActivityLog(user_id=7, resource_id=parent.id, action=BATCH, details=json.dumps(batch)), failed])
         await db.commit()
         source_hash = failed.details
@@ -224,6 +242,16 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         with pytest.raises(HTTPException, match="terminal failed or interrupted"):
             await routes.degraded_merge(portfolio, 99, db, SimpleNamespace(id=7))
         parent.completed_at = now
+        terminal_status = "interrupted" if mode == "missing" else "failed"
+        parent.status = terminal_status
+        pending = ActivityLog(user_id=7, resource_id=parent.id, resource_type="test", action=PENDING,
+                              details=json.dumps({"status": "queued"}))
+        db.add(pending)
+        await db.flush()
+        with pytest.raises(HTTPException, match="active worker receipts"):
+            await routes.degraded_merge(portfolio, 99, db, SimpleNamespace(id=7))
+        await db.delete(pending)
+        await db.flush()
         # Test the real successful persistence path through both deployed
         # middleware layers, not just direct calls to the authenticated handler.
         app = FastAPI()
@@ -258,14 +286,21 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         assert first == second
         assert await financial_activity() == before
         audit_db.dispatch.assert_not_called()
-        assert parent.status == "failed" and failed.details == source_hash
+        assert parent.status == terminal_status and failed.details == source_hash
         revision = await storage.lookup(db, 7, portfolio, "revision", first["revision_id"])
         final = await storage.lookup(db, 7, portfolio, "final", first["final_id"])
         assert revision.manifest["snapshot_id"] == snapshot.id and revision.manifest["sequence"] == 99
         assert revision.manifest["analysis_only"] and final.row.status == "partial"
-        assert revision.manifest["stage2_coverage"]["failed"] == 1
+        coverage = revision.manifest["stage2_coverage"]
+        assert coverage["failed"] == (2 if mode == "all_failed" else 1)
+        assert coverage["missing"] == (1 if mode == "missing" else 0)
+        assert coverage["successful"] == (1 if mode == "mixed" else 0)
+        if mode != "mixed":
+            assert "Holdings-only" in coverage["reason"]
+            assert all(row["count"] is None for row in coverage["sources"].values())
         assert revision.manifest["stage2_coverage"]["snapshot_age_at_sync_seconds"] == 1
-        assert revision.manifest["stage2_coverage"]["admitted"] == 2
+        admitted = 2 if mode == "mixed" else 1
+        assert revision.manifest["stage2_coverage"]["admitted"] == admitted
         if retrospective:
             replay.assert_awaited_once()
             assert replay.await_args.args[2] == {"HELD"}
@@ -278,9 +313,10 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         else:
             replay.assert_not_awaited()
             assert "retrospective_identity" not in revision.manifest
-        assert len(final.result_json["rows"]) == 2
+        assert len(final.result_json["rows"]) == admitted
         assert final.result_json["analysis_only"]
-        assert any(row["final"] is not None for row in final.result_json["rows"])
+        if mode == "mixed":
+            assert any(row["final"] is not None for row in final.result_json["rows"])
         assert all(row["suggested_units"] is None and not row["trade_eligible"]
                    and row["status"] != "Complete" for row in final.result_json["rows"])
         assert await storage.lookup(db, 8, portfolio, "revision", first["revision_id"]) is None
@@ -311,3 +347,29 @@ async def test_partial_recovery_never_admits_paid_threats_via_scheduler_or_direc
         with pytest.raises(HTTPException, match="ANALYSIS-ONLY") as err:
             await call
         assert err.value.status_code == 409
+
+
+@pytest.mark.parametrize("market", ["india", "us"])
+def test_terminal_replay_holds_only_distinguishes_missing_failed_and_zero(market):
+    selected = ["one", "two"]
+    states = {"one": source("failed", count=12)}
+    receipt = classify(selected, states, terminal_replay=True, verified_holdings=1)
+    assert receipt["one"]["count"] is None
+    assert receipt["two"] == {"id": None, "status": "missing", "count": None,
+                               "error": "No saved same-run screener receipt"}
+    assert states["one"]["count"] == 12
+    with pytest.raises(ValueError, match="no verified holdings"):
+        classify(selected, states, terminal_replay=True, verified_holdings=0)
+    with pytest.raises(ValueError, match="terminal same-run"):
+        classify(selected, {**states, "two": source("running")}, terminal_replay=True, verified_holdings=1)
+    with pytest.raises(ValueError, match="Duplicate"):
+        classify(["one", "one"], states, terminal_replay=True, verified_holdings=1)
+    with pytest.raises(ValueError, match="standard verified merge"):
+        classify(selected, {"one": source("completed"), "two": source("completed")},
+                 terminal_replay=True, verified_holdings=1)
+    zero = classify(selected, {"one": source("completed", count=0)}, terminal_replay=True)
+    assert zero["one"]["count"] == 0 and zero["two"]["count"] is None
+    from app.domains.runs.log_safety import partial_source_receipts, severity
+    logs = partial_source_receipts({"analysis_only": True, "stage2_coverage": {"sources": receipt}})
+    assert logs[1]["status"] == "missing" and logs[1]["error_code"] == "stage2_source_missing"
+    assert severity("merge.source_outcome", logs[1]) == "error"
