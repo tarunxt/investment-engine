@@ -575,6 +575,7 @@ jobs:
           node scripts/profile-helper-offline-playwright.mjs
           node scripts/broker-portfolio-navigation-playwright.mjs
           node scripts/theme-preference-recovery-offline.mjs
+          node tests/exit-scan-summary.browser.mjs
 
   frontend-build-benchmark:
     name: Frontend ${{ matrix.bundler }} cold build and runtime verification

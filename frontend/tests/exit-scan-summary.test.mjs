@@ -1,0 +1,66 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import {count, monitorStatus, periodicStatus, publicationQuality, references, technicalMetrics, duration} from "../app/console/_components/broker/exitScanSummary.ts";
+
+const now = "2026-12-28T06:00:00Z";
+const bar = "2026-12-24T10:00:00Z";
+const receipt = {trigger:"periodic",status:"completed",published_at:"2026-12-28T05:00:00Z",result_digest:"proof",holdings_expected:2,
+  holdings_quality:{complete:2,provisional:0,unassessed:0},claimed_at:"2026-12-28T04:30:00Z"};
+for (const market of ["india","us"]) {
+  const listing = market === "india" ? "NSE:TEST" : "NASDAQ:TEST";
+  const base = {listing,identity:"exact-fixture",units:1,technical_status:"Evidence Pending",active_level:null,verified_ltp:null};
+  const proposal = {listing,identity:base.identity,market,review_only:true, basis:"verified-basis",card:"csv-scorecard",
+    bar_revision:"verified-revision",source_url:"https://example.test/verified",decision_at:bar,received_at:bar,
+    status:"Shadow support",support:100,resistance:120,atr14:"3",last_completed_close:110};
+  const group = {proposals:{"csv-scorecard":proposal}};
+  const data = {market,capture_valid:true,expected_holdings:2,reconciled_holdings:1,rows:[{...base,shadow_proposals:group},{...base,listing:"UNKNOWN",identity:null}],
+    technical:{status:"Blocked",recovery_contained:true,worker_enabled:false,observed_at:now,current_reviewed_levels:0,fresh_observations:0},
+    threat:{},events:[]};
+  test(market+" contained, zero observations, verified references retained with partial membership",()=>{
+    const m=technicalMetrics(data);
+    assert.equal(m.reference,1); assert.equal(m.support,1); assert.equal(m.atr,1); assert.equal(m.close,1);
+    assert.equal(m.fresh,0); assert.equal(m.stops,0); assert.equal(m.unassessed,2); assert.equal(m.urgent,0);
+    assert.equal(monitorStatus(data.technical,true),"Monitoring Blocked");
+    assert.notEqual(m.referenceAt,null);
+  });
+  test(market+" newest incomplete archive does not erase older verified metric; identities never cross",()=>{
+    const fresh={...proposal,decision_at:"2026-12-27T00:00:00Z",received_at:"2026-12-27T00:00:00Z",support:null,status:"N/A",resistance:125};
+    const r=references({...base,shadow_proposals:group,archive_references:{proposals:{"csv-scorecard":fresh}}},market,now);
+    assert.equal(r.setups[0].support.value,100); assert.equal(r.setups[0].resistance.value,125);
+    assert.equal(r.setups[0].support.proposal.decision_at,bar);
+    assert.equal(references({...base,identity:"different",shadow_proposals:group},market,now).support,false);
+    assert.equal(references({...base,shadow_proposals:{proposals:{"csv-scorecard":{...proposal,listing:"OTHER:TEST"}}}},market,now).support,false);
+    assert.equal(references({...base,shadow_proposals:{proposals:{"csv-scorecard":{...proposal,received_at:"2026-12-29T00:00:00Z"}}}},market,now).support,false);
+  });
+  test(market+" off hours, disabled, restored canonical active and unavailable are distinct",()=>{
+    assert.equal(monitorStatus({status:"Blocked",worker_enabled:true,session_reference:{state:"Market Closed"}},true),"Market Closed");
+    assert.equal(monitorStatus({status:"Blocked",worker_enabled:false},true),"Monitoring Inactive");
+    assert.equal(monitorStatus({status:"Partial",worker_enabled:true,fresh_observations:1},true),"Evidence Pending");
+    assert.equal(monitorStatus({status:"Active",worker_enabled:true,fresh_observations:1},true),"Live");
+    assert.equal(technicalMetrics({...data,capture_valid:false}).total,null);
+    assert.equal(technicalMetrics(undefined).reference,null);
+  });
+}
+test("periodic publication quality, queued/running/publishing and zero distinct from missing",()=>{
+  assert.equal(periodicStatus(receipt),"Published");
+  assert.equal(publicationQuality(receipt).assessed,2);
+  assert.equal(periodicStatus({...receipt,trigger:"stage2"}),"Unavailable");
+  for (const [status,label] of [["queued","Queued"],["running","Running"],["awaiting_publication","Publishing"],["failed","Failed"],["blocked","Blocked"],["partial","Partial"]]) {
+    assert.equal(periodicStatus({...receipt,status}),label);
+  }
+  assert.equal(publicationQuality({...receipt,published_at:null}),null);
+  assert.equal(periodicStatus({...receipt,holdings_quality:{complete:1,provisional:0,unassessed:1}}),"Partial");
+  assert.equal(publicationQuality({...receipt,holdings_expected:0,holdings_quality:{complete:0,provisional:0,unassessed:0}}).assessed,0);
+  assert.notEqual(periodicStatus({...receipt,holdings_expected:0,holdings_quality:{complete:0,provisional:0,unassessed:0}}),"Published");
+  assert.equal(count(null),null); assert.equal(count(0),0);
+  assert.equal(duration(receipt),"0:30:00"); assert.equal(duration({...receipt,claimed_at:null}),"Not yet verified");
+});
+test("both summaries precede every detailed table and use same read, no new timer",()=>{
+  const source=readFileSync(new URL("../app/console/_components/broker/ExitScans.tsx",import.meta.url),"utf8");
+  assert.ok(source.indexOf("<ExitScanSummaryTiles")<source.indexOf("<NativeThreatRun market="));
+  assert.match(source,/id="exit-technical-detail"/); assert.match(source,/id="exit-threat-detail"/);
+  assert.equal((source.match(/setTimeout\(read, 60_000\)/g)||[]).length,1);
+  const summary=readFileSync(new URL("../app/console/_components/broker/ExitScanSummaryTiles.tsx",import.meta.url),"utf8");
+  assert.doesNotMatch(summary,/apiService|setTimeout|setInterval|fetch\(/);
+});

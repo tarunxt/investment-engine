@@ -1,0 +1,70 @@
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from app.domains.portfolio_events import native_threat_read, technical_reference_read
+
+NOW = datetime(2026, 12, 28, 6, tzinfo=UTC)
+
+
+def request(trigger, status, *, published=None, digest="current", alerts=0):
+    return SimpleNamespace(trigger=trigger, status=status, published_at=published,
+                           result_digest="proof" if published else None,
+                           capture_digest=digest,
+                           result={"rows": [{"held": True, "alert": {} if not alerts else {"id": "event"}}]})
+
+
+@pytest.mark.parametrize("market", ["india", "us"])
+def test_periodic_projection_separates_running_stage_and_last_publication(monkeypatch, market):
+    stage = request("stage2", "completed", published=NOW)
+    running = request("periodic", "running")
+    old = request("periodic", "partial", published=NOW-timedelta(hours=3), digest="old", alerts=1)
+    failure = request("periodic", "failed", published=NOW)
+    def receipt(row, now):
+        return {"trigger":row.trigger, "status":row.status, "market":market,
+                "holdings_quality":{"complete":0,"provisional":1,"unassessed":0} if row.published_at else None}
+    monkeypatch.setattr(native_threat_read.relay, "receipt", receipt)
+    result = native_threat_read.periodic_summary([stage,running], [stage,failure,old], "current", NOW, NOW+timedelta(hours=3))
+    assert result["receipt"]["status"] == "running"
+    assert result["last_publication"]["status"] == "partial"
+    assert result["publication_matches_capture"] is False
+    assert result["publication_urgent_holdings"] == 1
+    assert result["next_scheduled_run"] == (NOW+timedelta(hours=3)).isoformat()
+    missing = native_threat_read.periodic_summary([stage], [stage], "current", NOW, NOW+timedelta(hours=3))
+    assert missing["receipt"] is None and missing["last_publication"] is None
+    assert missing["publication_urgent_holdings"] is None
+
+
+@pytest.mark.parametrize("market,venues", [("india",{"NSE","BSE"}),("us",{"NASDAQ"})])
+def test_known_regular_calendar_off_hours(market, venues):
+    sunday = datetime(2026,12,27,12,tzinfo=UTC)
+    reference = technical_reference_read.calendar_reference(market,sunday,venues,[])
+    assert reference["state"] == "Market Closed"
+    assert datetime.fromisoformat(reference["next_open_at"]) > sunday
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("market", ["india", "us"])
+async def test_archive_reference_gap_preserves_existing_saved_proposals(monkeypatch, market):
+    listing = "NSE:TEST" if market == "india" else "NASDAQ:TEST"
+    saved = {"proposals":{"csv-scorecard":{"support":1,"review_only":True}}}
+    row = {"listing":listing,"identity":"exact","shadow_proposals":saved,"active_level":None}
+    projection = {"technical":{},"capture_valid":True,"rows":[row]}
+    class DB:
+        @asynccontextmanager
+        async def begin_nested(self):
+            yield
+    monkeypatch.setattr(technical_reference_read.market_archive,"identity_matches",lambda *args:True)
+    async def calendar(*args,**kw): return []
+    monkeypatch.setattr(technical_reference_read,"read_verified_calendar_events",calendar)
+    monkeypatch.setattr(technical_reference_read,"archive_schedule",lambda *args:{})
+    async def history(*args,**kw):
+        return {},{listing:{"reason":"Latest session missing"}}
+    monkeypatch.setattr(technical_reference_read,"read_history",history)
+    result = await technical_reference_read.add_technical_references(DB(),market,projection)
+    assert result["rows"][0]["shadow_proposals"] is saved
+    assert result["rows"][0]["reference_gap"] == "Latest session missing"
+    assert result["rows"][0]["active_level"] is None
+    assert "archive_references" not in row
