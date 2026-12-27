@@ -171,6 +171,10 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
     # No external identity recovery or active broker sync may be reached.
     monkeypatch.setattr(universe, "add_us_input_directory", AsyncMock(side_effect=AssertionError("network identity lookup")))
     monkeypatch.setattr(board, "read_board", AsyncMock(return_value={"version": 1, "enabled": [csv_scorecard.CARD]}))
+    from app.domains.portfolio_events import native_threat
+
+    native_branch = AsyncMock(return_value=None)
+    monkeypatch.setattr(native_threat, "enqueue_stage", native_branch)
     venue = "NSE" if india else "NASDAQ"
     columns = [{"name": header} for _, header, _ in measures(market)]
     units = [sorted(units_for(measure, market))[0] for _, _, measure in measures(market)]
@@ -294,6 +298,8 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
             assert response.status_code == 200, response.text
             second = response.json()
         assert first == second
+        assert native_branch.await_count == 2
+        assert all(call.args[2].id == first["revision_id"] for call in native_branch.await_args_list)
         assert await financial_activity() == before
         audit_db.dispatch.assert_not_called()
         assert parent.status == terminal_status and failed.details == source_hash

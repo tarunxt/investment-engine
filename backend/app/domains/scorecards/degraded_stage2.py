@@ -333,6 +333,13 @@ async def recover(db, user, workflow):
     if existing:
         final = await storage.by_key(db, "final", key, workflow_id=workflow.id, revision_id=existing.id)
         if final:
+            if terminal_replay:
+                # Resume only the existing admitted native branch when absent;
+                # its revision-based key is immutable and duplicate-safe.
+                from app.domains.portfolio_events.native_threat import enqueue_stage
+
+                await enqueue_stage(db, workflow, existing)
+                await db.commit()
             return {"revision_id": existing.id, "final_id": final.id, "coverage": existing.manifest["stage2_coverage"]}
         raise HTTPException(409, "Partial recovery is missing its immutable final receipt")
     manifest = await publish_manifest(db, owner, workflow, body, frozen_only=True,
@@ -430,6 +437,12 @@ async def recover(db, user, workflow):
                                     "settings_vintage": "analysis replay settings; not original scorecard evidence",
                                     "no_model_dispatch": True}
     revision = await storage.append(db, workflow.id, "revision", key, {"digest": digest(manifest), "manifest": manifest})
+    # Native Threat Analysis is a separate, existing owner-admitted branch.
+    # Do not route to paid threat_workflow or wait for a scorecard to finish.
+    if terminal_replay:
+        from app.domains.portfolio_events.native_threat import enqueue_stage
+
+        await enqueue_stage(db, workflow, revision)
     attempts, results = {}, {}
     for card in rule_cards:
         result = await csv_scorecard_runs.save_attempt(db, workflow, revision, card, preferences[card])
