@@ -179,6 +179,24 @@ class ResearchResumeTest(unittest.TestCase):
         self.assertTrue(any("Native review receipt incomplete" in gap and "independent_news" in gap for gap in gaps))
 
 
+    def test_resume_private_exact_server_packets_on_new_attempt(self):
+        state = self.state("us", 2)
+        state["claim"]["checkpointed_rows"] = ["1"]
+        row = state["claim"]["rows"][1]
+        evidence = self.packet("us", "1")
+        native = {"listing": row["listing"], "identity": row["identity"], "sources": [], "reviews": [{"channel": "issuer_ir", "coverage_recorded": True}]}
+        native["digest"] = cli.sha256(json.dumps(native, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+        review_file, source_file = self.dir / "receipts.json", self.dir / "sources.json"
+        with patch.object(cli, "relay_call", return_value={"request_id": str(REQUEST), "evidence_packet": {"1": evidence}, "research_packet": {"1": native}}) as calls:
+            summary=cli.resume(REQUEST, 2, state, self.evidence, self.research, review_file, source_file, held_only=True)
+            self.assertEqual(summary["resumed_rows"], 1)
+            self.assertEqual(calls.call_args.kwargs["body"]["resume_rows"], ["1"])
+        self.assertEqual(json.loads(self.evidence.read_text())["1"], evidence)
+        self.assertEqual(json.loads(self.research.read_text())["1"], native["digest"])
+        self.assertEqual(json.loads(source_file.read_text())["1"], native)
+        self.assertEqual(json.loads(review_file.read_text())["1"]["channels"], ["issuer_ir"])
+
+
 class IdentityDiagnosticsTest(unittest.IsolatedAsyncioTestCase):
     async def test_saved_partial_identity_and_distinct_unqualified_reasons(self):
         from app.domains.portfolio_events import native_threat_collection as collector
