@@ -1,10 +1,20 @@
 "use client";
 
 import { createContext, useContext } from "react";
+import type { ThemePreference } from "@/lib/theme";
 
-// undefined means the authenticated profile has not reported its write policy.
-export const ThemeProfileWritableContext = createContext<boolean | undefined>(undefined);
+export type ThemeProfileSync = {
+  preference: ThemePreference;
+  writable: boolean | undefined;
+  saving: boolean;
+  error: string | null;
+  selectTheme: (theme: ThemePreference) => Promise<void>;
+};
 
-export function useThemeProfileWritable() {
-  return useContext(ThemeProfileWritableContext);
+export const ThemeProfileContext = createContext<ThemeProfileSync | null>(null);
+
+export function useThemeProfileSync() {
+  const context = useContext(ThemeProfileContext);
+  if (!context) throw new Error("Theme preferences require ThemeProvider");
+  return context;
 }

@@ -296,6 +296,10 @@ def recovery_http_allowed(method, path):
         return True
     if method == "DELETE" and path == "/zerodha/disconnect":
         return True
+    # Explicitly approved, authenticated owner theme only. General profile PUT
+    # and every adjacent mutation remain denied during recovery.
+    if (method, path) == ("PUT", "/auth/profile/theme"):
+        return True
     # Presentation and model preferences cannot execute a run.
     if method == "PUT" and path in {
         "/auth/profile/workflow-models", "/auth/profile/sidebar-visibility/settings", "/auth/profile/strategy-preferences",
