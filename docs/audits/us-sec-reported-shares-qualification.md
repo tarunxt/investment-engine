@@ -167,3 +167,36 @@ roster receipt. Do not multiply by a modern price and present the result
 as verified current cap. Corporate-action/share issuance evidence, entitled
 free closes, venue roster and freshness/coverage floors must be independently
 qualified. Keep PR #1994 draft; no production deployment.
+
+## Offline direct-input integrity guard — 27 Dec 2026
+
+Source-schema qualification identified a distinct date trap: Nasdaq's public
+file specification distinguishes its File Effective Date (start of day,
+not trade date) from Total Shares Outstanding Date; a file updated today
+does not prove today's economic shares outstanding. See the official
+Nasdaq Trader specifications:
+https://nasdaqtrader.com/content/technicalSupport/specifications/dataproducts/fdcompletespec.pdf
+and the SEC's 2026 Nasdaq proprietary data rule-filing disclosures:
+https://www.sec.gov/files/rules/sro/nasdaq/2026/34-106034.pdf.
+Free directory accessibility does not establish rights, complete class-level
+shares or actual observed entitlement for a current price-plus-shares feed.
+
+An isolated, non-runtime input checker has been added for a possible *direct*
+common-class end-of-session receipt path (not for rolling SEC filing facts).
+It requires an exact frozen CIK/symbol/MIC/expanded class identity on both
+inputs, actual identical economic effective session, timezone-aware receipt
+availability and observation bounded by the selected completed-session
+cutoff, raw receipt bytes matching their SHA256, exact positive integral
+shares explicitly measured at that session's close, and an unadjusted
+official USD close supplied as a finite positive Decimal. It refuses prior
+share dates, proxies, rounded facts, issuer totals, float, ADR inference,
+display-only prices, mismatched class, and invalid raw receipts. The result is
+explicitly typed as unadmitted offline arithmetic; no runtime callers,
+provider requests, cache writes, scoring, eligibility or order paths exist.
+Input strings, hashes and timestamps do not authenticate provider assertions:
+source provenance, usage rights, exchange calendar, evidence of share/action
+completeness and independent roster/coverage qualification remain required.
+The exact arithmetic does not depend on process Decimal rounding settings.
+Local tests: 26/26 total, including 11 new synthetic guard tests; these are
+not authentic source or coverage evidence. S4–S6 remain open, and production
+activation/deployment is not authorized by these tests.

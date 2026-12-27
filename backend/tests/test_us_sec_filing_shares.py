@@ -5,10 +5,15 @@ market-cap inputs. The dated Alphabet and Berkshire numbers are independently
 visible in their official SEC R1 cover reports listed in the audit note.
 """
 import hashlib
-from datetime import date, datetime, timezone
+from dataclasses import replace
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, localcontext
 from html import escape
 import unittest
 
+from app.domains.scorecards.us_class_cap_input_check import (
+    ListingClass, InputReceipt, DirectShares, RawClose, check_direct_class_value,
+)
 from app.domains.scorecards.us_sec_filing_shares import reported_shares
 
 
@@ -210,6 +215,130 @@ class ReportedSharesTests(unittest.TestCase):
         for broken in (b'<!DOCTYPE x:xbrl [<!ENTITY e SYSTEM "file:///not-read">]>' + raw, raw[:-10]):
             with self.subTest(broken=broken[:50]), self.assertRaises(ValueError):
                 self.parse(broken)
+
+
+# Synthetic direct-source receipt shapes only, never real market data.
+class DirectClassInputTests(unittest.TestCase):
+    def setUp(self):
+        self.session = date(2026, 12, 24)
+        self.end = datetime(2026, 12, 24, 18, tzinfo=timezone.utc)
+        self.cutoff = self.end + timedelta(hours=12)
+        self.key = ListingClass(100, "TEST.A", "XNYS",
+                                ("urn:fictional:axis", "ClassAxis"),
+                                ("urn:fictional:member", "AMember"))
+        self.share_raw = b"synthetic share evidence"
+        self.price_raw = b"synthetic close evidence"
+        share_receipt = InputReceipt(self.key, self.session, self.end + timedelta(minutes=1),
+                                     self.end + timedelta(minutes=2), "fixture/share",
+                                     hashlib.sha256(self.share_raw).hexdigest())
+        price_receipt = replace(share_receipt, source_ref="fixture/close",
+                                raw_sha256=hashlib.sha256(self.price_raw).hexdigest())
+        self.shares = DirectShares(share_receipt, 100, "exact-common-class-at-close", "exact")
+        self.close = RawClose(price_receipt, Decimal("12.345"), "USD", "unadjusted-official-close")
+
+    def check(self, **changes):
+        args = dict(listing=self.key, session=self.session, session_close=self.end,
+                    cutoff=self.cutoff, shares=self.shares, close=self.close,
+                    share_raw=self.share_raw, close_raw=self.price_raw)
+        args.update(changes)
+        return check_direct_class_value(**args)
+
+    def test_arithmetic_only_never_roster(self):
+        result = self.check()
+        self.assertEqual(result.candidate_value_usd, Decimal("1234.500"))
+        self.assertEqual(result.evidence_type, "offline-arithmetic-only-not-admitted")
+        self.assertEqual(result.session, self.session)
+        self.assertEqual(result.share_sha256, hashlib.sha256(self.share_raw).hexdigest())
+        self.assertFalse(hasattr(result, "cap"))
+        self.assertFalse(hasattr(result, "eligible"))
+
+    def test_precise_arithmetic_even_under_ambient_decimal_rounding(self):
+        with localcontext() as ctx:
+            ctx.prec = 4
+            ctx.Emax = 9
+            result = self.check(shares=replace(self.shares, shares=12345678901234567890),
+                                close=replace(self.close, usd=Decimal("1.123456789012345678")))
+        with localcontext() as ctx:
+            ctx.prec = 60
+            expect = Decimal("1.123456789012345678") * 12345678901234567890
+        self.assertEqual(result.candidate_value_usd, expect)
+
+    def test_previous_tso_effective_date_not_fresh_file_date(self):
+        # The source was received after today's close, but its TSO was
+        # effective last month. A recent file can't refresh the fact.
+        old = replace(self.shares.receipt, effective_session=date(2026, 11, 30))
+        with self.assertRaisesRegex(ValueError, "effective session mismatch"):
+            self.check(shares=replace(self.shares, receipt=old))
+
+    def test_wrong_trade_date_even_if_file_observed_today(self):
+        wrong = replace(self.close.receipt, effective_session=date(2026, 12, 23))
+        with self.assertRaisesRegex(ValueError, "effective session mismatch"):
+            self.check(close=replace(self.close, receipt=wrong))
+
+    def test_exact_class_issuer_symbol_and_venue_not_aliases(self):
+        for other in (replace(self.key, class_member=("urn:fictional:member", "BMember")),
+                      replace(self.key, class_dimension=("urn:fictional:other", "ClassAxis")),
+                      replace(self.key, symbol="TEST.B"), replace(self.key, mic="XASE"),
+                      replace(self.key, cik=101)):
+            with self.subTest(other=other), self.assertRaisesRegex(ValueError, "listing class mismatch"):
+                self.check(shares=replace(self.shares, receipt=replace(self.shares.receipt, listing=other)))
+            with self.subTest(other=other), self.assertRaisesRegex(ValueError, "listing class mismatch"):
+                self.check(close=replace(self.close, receipt=replace(self.close.receipt, listing=other)))
+
+    def test_invalid_receipt_identity_cannot_compare_equal_by_bool_coercion(self):
+        listing = replace(self.key, cik=1)
+        good = replace(self.close, receipt=replace(self.close.receipt, listing=listing))
+        bad = replace(self.shares, receipt=replace(self.shares.receipt, listing=replace(listing, cik=True)))
+        with self.assertRaisesRegex(ValueError, "Invalid frozen listing class"):
+            self.check(listing=listing, shares=bad, close=good)
+
+    def test_historical_rounded_or_issuer_aggregates_not_direct_inputs(self):
+        for basis in ("dated-sec-reported-shares-only", "issuer-wide", "public-float",
+                      "adr-ratio-inferred", "weighted-average", "action-estimate"):
+            with self.subTest(basis=basis), self.assertRaises(ValueError):
+                self.check(shares=replace(self.shares, basis=basis))
+        for precision in ("rounded", "-6", "unknown"):
+            with self.subTest(precision=precision), self.assertRaises(ValueError):
+                self.check(shares=replace(self.shares, precision=precision))
+        for n in (True, 0, -1, 1.0, 10**30):
+            with self.subTest(n=n), self.assertRaises(ValueError):
+                self.check(shares=replace(self.shares, shares=n))
+
+    def test_wrong_quote_basis_currency_and_nonexact_price(self):
+        for basis in ("split-adjusted", "intraday", "IEX-display-only", "estimated"):
+            with self.subTest(basis=basis), self.assertRaises(ValueError):
+                self.check(close=replace(self.close, basis=basis))
+        with self.assertRaises(ValueError):
+            self.check(close=replace(self.close, currency="INR"))
+        for price in (1.0, Decimal("NaN"), Decimal("Infinity"), Decimal("-1"),
+                      Decimal("0"), Decimal("1e-19"), Decimal("1e19")):
+            with self.subTest(price=price), self.assertRaises(ValueError):
+                self.check(close=replace(self.close, usd=price))
+
+    def test_public_availability_and_observation_before_cutoff(self):
+        for bad in (replace(self.shares.receipt, available_at=self.end-timedelta(seconds=1)),
+                    replace(self.shares.receipt, observed_at=self.cutoff+timedelta(seconds=1)),
+                    replace(self.shares.receipt, observed_at=self.end),
+                    replace(self.shares.receipt, available_at=self.end.replace(tzinfo=None)),
+                    replace(self.shares.receipt, available_at=self.cutoff+timedelta(seconds=1))):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "outside frozen cutoff"):
+                self.check(shares=replace(self.shares, receipt=bad))
+
+    def test_raw_receipt_hashes_and_source_reference_required(self):
+        for changes in (dict(share_raw=b"other"), dict(close_raw=b"other"),
+                        dict(share_raw=b""), dict(close_raw=None),
+                        dict(shares=replace(self.shares, receipt=replace(self.shares.receipt, source_ref="")))):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "raw receipt"):
+                self.check(**changes)
+
+    def test_unfinished_session_or_inconsistent_identity_rejected(self):
+        for changes in (dict(cutoff=self.end-timedelta(seconds=1)),
+                        dict(session_close=self.end.replace(tzinfo=None)),
+                        dict(session=date(2026, 12, 25)),
+                        dict(listing=replace(self.key, class_member=None)),
+                        dict(listing=replace(self.key, mic="ARCX"))):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.check(**changes)
 
 
 if __name__ == "__main__":
