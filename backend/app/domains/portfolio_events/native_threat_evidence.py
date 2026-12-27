@@ -243,11 +243,39 @@ def evaluate_row(expected, submitted, *, market, cutoff, now, archived, evidence
                 "coverage_digest": evidence["digest"],
                 "analysis": note + submitted.analysis}
     if not verified_source_urls or submitted.confidence is None or submitted.likelihood is None or submitted.impact is None:
-        return unverified(expected, "No matching primary publication in the saved evidence window. " + submitted.analysis, sources)
+        # A matched filing and an incomplete numeric assessment are different
+        # failures. Retain the unassessed disposition and explain the observed
+        # gap without denying archived evidence that was actually matched.
+        gaps = []
+        if not verified_source_urls:
+            if index_complete and not any(index["records"] for index in available_indices):
+                gaps.append("Bounded official indices contain no in-window documents to cite")
+            else:
+                gaps.append("No submitted citation matched a retained primary publication")
+        if submitted.confidence is None:
+            gaps.append("Assessment confidence not submitted")
+        if submitted.likelihood is None:
+            gaps.append("Assessment likelihood not submitted")
+        if submitted.impact is None:
+            gaps.append("Assessment impact not submitted")
+        if index_complete:
+            note = "Bounded official indices and documents verified; assessment remains unassessed. "
+            if not reviewed:
+                gaps.append("Coverage digest missing or mismatched")
+            missing_channels = sorted(REVIEW_CHANNELS - set(submitted.reviewed_channels))
+            if missing_channels:
+                gaps.append("Independent review not declared for: " + ", ".join(missing_channels))
+        elif verified_source_urls:
+            note = "Matched primary publications retained; full-window official index coverage is not verified. Assessment remains unassessed. "
+        else:
+            note = "No matching primary publication in the saved evidence window. "
+        return unverified(expected, note + ". ".join(gaps) + ". " + submitted.analysis, sources)
     # An individual filing can't attest that all issuer, sector, and market
     # channels were searched through the cutoff. Preserve that coverage gap.
     if submitted.recommendation == "No Exit Signal" or submitted.impact == 0:
-        return unverified(expected, "Full-window primary source coverage is unavailable. " + submitted.analysis, sources)
+        note = ("Bounded official indices and documents verified; assessment remains unassessed. Coverage digest missing or mismatched. "
+                if index_complete and not reviewed else "Full-window primary source coverage is unavailable. ")
+        return unverified(expected, note + submitted.analysis, sources)
     score = 4 * submitted.likelihood * submitted.impact
     severity = "high" if score >= 64 else "elevated" if score >= 36 else "low"
     return {**expected, "recommendation": "Monitor", "score": score, "severity": severity,
@@ -339,4 +367,3 @@ def coverage_counts(rows):
     complete = sum(row.get("score") is not None for row in rows)
     unassessed = sum(row["recommendation"] == "Unverified" for row in rows)
     return {"complete": complete, "provisional": len(rows) - complete - unassessed, "unassessed": unassessed}
-
