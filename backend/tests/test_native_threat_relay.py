@@ -1066,6 +1066,8 @@ async def test_resume_exact_existing_partial_native_receipt_only(native, monkeyp
     from app.domains.scorecards.universe import digest
     from app.core.deployment_bridge import DeploymentBridgeMiddleware
     from app.domains.auth import dependencies as auth
+    from app.domains.auth.models import ActivityLog
+    from app.domains.scorecards.screener_runs import PENDING
 
     approve_contained_native(monkeypatch)
     sessions, captures, _ = native
@@ -1124,6 +1126,31 @@ async def test_resume_exact_existing_partial_native_receipt_only(native, monkeyp
         current.id = 7
         assert (await client.post(path, params={"resume_native_revision_id": 0})).status_code == 422
         assert (await client.post(path, params={"resume_native_revision_id": 999999})).status_code == 404
+        other_portfolio = "indmoney_us" if portfolio == "india" else "india"
+        assert (await client.post(f"/runs/scorecards/{other_portfolio}/workflows/{sequence}/degraded-merge",
+                                  params={"resume_native_revision_id": revision_id})).status_code in (404, 409)
+        async with sessions() as db:
+            active = ActivityLog(user_id=7, resource_id=workflow_id, resource_type="test", action=PENDING,
+                                 details=json.dumps({"status": "queued"}))
+            db.add(active)
+            await db.commit()
+            active_id = active.id
+        refused = await client.post(path, params={"resume_native_revision_id": revision_id})
+        assert refused.status_code == 409 and "active worker receipts" in refused.text
+        async with sessions() as db:
+            await db.delete(await db.get(ActivityLog, active_id))
+            final = await storage.lookup(db, 7, portfolio, "final", final_id)
+            original_data = json.loads(json.dumps(final.data))
+            final.row.summary_json = {**original_data, "result": {**original_data["result"],
+                "rows": [{**original_data["result"]["rows"][0], "suggested_units": 1}]}}
+            await db.commit()
+        refused = await client.post(path, params={"resume_native_revision_id": revision_id})
+        assert refused.status_code == 409 and "order fence" in refused.text
+        async with sessions() as db:
+            final = await storage.lookup(db, 7, portfolio, "final", final_id)
+            final.row.summary_json = original_data
+            await db.commit()
+            assert await db.scalar(select(func.count()).select_from(Request)) == 0
         monkeypatch.setenv("CREDX_DEPLOYMENT_BRIDGE", "1")
         assert (await client.post(path, params={"resume_native_revision_id": revision_id})).status_code == 503
         monkeypatch.setenv("CREDX_DEPLOYMENT_BRIDGE", "0")
