@@ -13,6 +13,8 @@ type Observation = {
   as_of: string;
   severity?: string;
   impact?: Impact | null;
+  materiality?: "material" | "immaterial" | "unresolved" | null;
+  materiality_reason?: string | null;
 };
 type Feed = { status: string; as_of: string | null; detail: string };
 type Portfolio = {
@@ -90,7 +92,7 @@ function EvidenceTable({ rows, section }: { rows: Observation[]; section?: strin
                 )}
               </th>
               <td>{r.fact}</td>
-              <td>{r.interpretation}</td>
+              <td>{r.interpretation}{r.materiality && r.materiality_reason && <p><b>{r.materiality === "unresolved" ? "Materiality unresolved" : r.materiality === "immaterial" ? "Routine / immaterial" : "Materiality"}</b> · {r.materiality_reason}</p>}</td>
               <td><ImpactBadge {...observationView(r,section)} /></td>
               <td>{r.uncertainty}</td>
               <td>{time(r.as_of)}</td>
@@ -124,6 +126,12 @@ export function PortfolioReview({ portfolios }: { portfolios: Portfolios }) {
             severity.indexOf(a.severity!) - severity.indexOf(b.severity!) ||
             Date.parse(b.as_of) - Date.parse(a.as_of),
         );
+        // Hide only an explicitly assessed routine item; unknown and high/urgent
+        // evidence stays visible. Do not infer materiality from direction or filing type.
+        const routine = (r: Observation) => r.materiality === "immaterial" && Boolean(r.materiality_reason?.trim()) &&
+          (r.severity === "Information" || r.severity === "Watch");
+        const routineItems = items.filter(routine);
+        const materialItems = items.filter(r => !routine(r));
         return (
           <article className={styles.panel} key={m}>
             <h3>{m === "india" ? "Zerodha India" : "INDmoney US"}</h3>
@@ -132,15 +140,20 @@ export function PortfolioReview({ portfolios }: { portfolios: Portfolios }) {
               · {time(p.captured_at)}
             </p>
             <p>{p.coverage_note}</p>
-            {items.length ? (
-              <EvidenceTable rows={items} />
+            {materialItems.length ? (
+              <EvidenceTable rows={materialItems} />
             ) : (
               <p>
                 {p.coverage === "verified"
                   ? "No material updates across verified holdings."
-                  : "Material updates could not be ruled out."}
+                  : "No qualifying material item in the recorded observations; material updates could not be ruled out."}
               </p>
             )}
+            {routineItems.length > 0 && <details>
+              <summary>Routine disclosures retained for audit ({routineItems.length})</summary>
+              <p>Explicitly assessed as having no significant market, technical or fundamental implication. Original observations and source links retained; excluded from the main news table.</p>
+              <EvidenceTable rows={routineItems} />
+            </details>}
             <details>
               <summary>
                 Holdings and source coverage ({p.holdings_count ?? "unknown"} holdings; {p.listings.length} reconciled)
