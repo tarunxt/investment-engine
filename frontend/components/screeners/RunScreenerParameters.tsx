@@ -36,6 +36,10 @@ function ParameterTable({ market, initial, waitingOnly }: {
   const rows = selected.size === data.tabs.length ? data.rows : data.rows.filter(row => row.sources.some(source => selected.has(source)));
   const counts = new Map<string, number>();
   for (const row of data.rows) for (const source of row.sources) counts.set(source, (counts.get(source) ?? 0) + 1);
+  const metricCounts = data.rows.map(row => ({ holding: row.holding, populated: row.cells.slice(4).filter(cell => cell !== "").length }));
+  const heldRows = metricCounts.filter(row => row.holding);
+  const emptyHeld = heldRows.filter(row => row.populated === 0).length;
+  const fullHeld = heldRows.filter(row => row.populated === 33).length;
   const readiness = data.input_readiness;
   const coverage = readiness?.coverage;
   const savedRecovery = data.saved_recovery;
@@ -115,6 +119,7 @@ function ParameterTable({ market, initial, waitingOnly }: {
       <div className="space-y-1 text-sm text-slate-700">
         <h2 className="text-base font-semibold text-slate-950">Run #{data.sequence}</h2>
         <p>{data.rows.length.toLocaleString()} unique listings · 33 parameters · {data.blank_values.toLocaleString()} blank values</p>
+        <p>Holdings metric coverage · {fullHeld}/{heldRows.length} all 33 populated; {emptyHeld} have no populated metrics. Population is not evidence qualification.</p>
         <p>Stage 1 snapshot · {data.holdings_as_of ? <time dateTime={data.holdings_as_of}>{runTime(data.holdings_as_of)}</time> : "Unavailable"}</p>
         <p>Merge revision #{data.base_revision_id}</p>
         {data.analysis_only && <p className="rounded border border-amber-400 bg-amber-50 px-2 py-1 text-amber-900">
@@ -175,6 +180,14 @@ function ParameterTable({ market, initial, waitingOnly }: {
       {savedRecovery?.final_id && <p>Recalculated from verified inputs · Final #{savedRecovery.final_id}.</p>}
       {savedRecovery?.status === "unchanged" && <p>{savedRecovery.error ?? "Verified inputs are still unavailable for the remaining listings."}</p>}
     </div>
+    {!!data.same_run_held_evidence?.length && <details className="text-sm text-slate-700">
+      <summary className="cursor-pointer font-medium">{data.same_run_held_evidence.length} held listings use separate same-run archived observations (analysis only)</summary>
+      <ul className="mt-2 space-y-1">
+        {data.same_run_held_evidence.map(item => <li key={item.listing}>
+          <strong>{item.listing}</strong> · {runTime(item.as_of)} · {item.source_reference} · capture #{item.portfolio_upload_id}. Not a screener match.
+        </li>)}
+      </ul>
+    </details>}
     {readiness?.dispatch_error && <p role="alert" className="text-sm text-amber-800">{readiness.dispatch_error}</p>}
     {!!coverage?.unavailable.length && <details open={readiness?.input_state === "partial"} className="text-sm text-slate-700">
       <summary className="cursor-pointer font-medium">{coverage.unavailable.length} listings missing required inputs</summary>
