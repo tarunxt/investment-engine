@@ -27,6 +27,19 @@ def event_row(evt, pos, mail):
             "email_accepted_at": stamp(mail.accepted_at) if mail else None}
 
 
+def monitor_gate_state():
+    """Configuration is not worker health; default/off/recovery is never live."""
+    from app.core.config import settings
+    from app.core.recovery import recovery_mode
+
+    blockers = []
+    if recovery_mode():
+        blockers.append("Analysis-only recovery blocks the independent technical worker.")
+    if settings.protective_monitor_enabled is not True:
+        blockers.append("Technical monitor feature is disabled.")
+    return blockers
+
+
 async def add_technical_runtime(db, *, owner, market, projection, now=None):
     now = now or datetime.now(UTC)
     q = select(ProtectiveEvent, ProtectivePosition, ProtectiveMail).select_from(ProtectiveEvent).join(
@@ -55,8 +68,14 @@ async def add_technical_runtime(db, *, owner, market, projection, now=None):
     projection["notifications_status"] = "Stored ledger; producer not qualified"
     projection["urgent_count"] = projection["unread_events"] if active else None
     projection["notification_history_limit"] = 50
-    projection["technical"]["ledger"] = "Persistent review ledger available; no inferred policy or feed activation."
+    gate_blockers = monitor_gate_state()
+    track = projection["technical"]
+    track.update(ledger="Persistent review ledger available; no inferred policy or feed activation.",
+                 admission_blockers=list(gate_blockers), exact_current_levels=0,
+                 fresh_observations=0)
     if not projection["capture_valid"]:
+        track["admission_blockers"].append("No valid current saved holdings capture.")
+        track["blocker"] = " ".join(track["admission_blockers"])
         return projection
     positions = (await db.execute(select(ProtectivePosition, ProtectiveLevelRevision).join(
         ProtectiveLevelRevision, and_(ProtectiveLevelRevision.position_id == ProtectivePosition.id,
@@ -88,6 +107,7 @@ async def add_technical_runtime(db, *, owner, market, projection, now=None):
         pos, level = matches[0]
         if pos.capture_key != projection["capture_key"] or stamp(pos.captured_at) != projection["captured_at"]:
             continue
+        track["exact_current_levels"] += 1
         row["active_level"] = float(level.level)
         row["active_level_revision"] = level.revision
         initial = revisions.get((pos.id, 1))
@@ -99,10 +119,28 @@ async def add_technical_runtime(db, *, owner, market, projection, now=None):
         row["last_checked_at"] = stamp(pos.last_checked_at)
         row["quote_at"] = stamp(pos.last_observed_at)
         row["technical_reason"] = pos.check_reason
-        if pos.last_valid_until and now < utc(pos.last_valid_until) and now < utc(pos.membership_until):
+        if gate_blockers:
+            # Cached observations can survive a worker stop or a mode switch.
+            # Keep level/incident history, but never call a cached quote live.
+            row["technical_status"] = "Evidence Pending"
+            row["technical_reason"] = " ".join(gate_blockers)
+            row["verified_ltp"] = None
+            row["distance_percent"] = None
+        elif (pos.last_valid_until and now < utc(pos.last_valid_until) and now < utc(pos.membership_until)
+              and pos.last_price is not None and pos.last_distance is not None):
             row["verified_ltp"] = float(pos.last_price)
             row["distance_percent"] = float(pos.last_distance)
             row["technical_status"] = pos.status
+            track["fresh_observations"] += 1
         else:
             row["technical_status"] = "Evidence Pending"
+    expected = projection.get("expected_holdings", len(projection["rows"]))
+    if track["exact_current_levels"] < expected:
+        track["admission_blockers"].append(
+            f"Exact current-capture level records: {track['exact_current_levels']}/{expected}; "
+            "reviewed stop selection, membership and policy qualification still required for uncovered holdings.")
+    # A configuration flag or one saved observation is not verified ongoing
+    # worker health, portfolio-wide coverage, session admission or delivery.
+    track["admission_blockers"].append("Continuous worker/feed health has not been independently verified.")
+    track["blocker"] = " ".join(track["admission_blockers"])
     return projection
