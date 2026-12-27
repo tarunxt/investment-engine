@@ -522,8 +522,10 @@ async def test_periodic_mail_uses_one_authorized_relay_and_publication_accounts_
         publish = f"/portfolio-threat-relay/requests/{request_id}/publish"
         result = await client.post(publish, json=publication(packet, [row]))
         assert result.status_code == 200
-        assert result.json()["status"] == "completed"
-        assert result.json()["holdings_quality"] == {"complete": 1, "provisional": 0, "unassessed": 0}
+        # A verified individual event can retain its score without claiming
+        # full-window evidence coverage across the missing review channels.
+        assert result.json()["status"] == "partial"
+        assert result.json()["holdings_quality"] == {"complete": 0, "provisional": 1, "unassessed": 0}
         assert result.json()["scheduler_identity"] == relay.settings.native_threat_scheduler_identity
         assert result.json() == (await client.get(publish.removesuffix("publish") + "receipt")).json()
     assert markets == {"india", "us"}
@@ -927,3 +929,78 @@ def test_native_rejected_review_preserves_diagnostics_without_promoting_score(ma
         "official_documents_cited_and_matched": 0,
     }
     assert "alert" not in saved and "reviewed_channels" not in saved
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("market", ["india", "us"])
+async def test_engine_targeted_recovery_preserves_old_checkpoint_and_is_idempotent(native, monkeypatch, market):
+    from app.domains.portfolio_events import native_threat_collection, native_threat_engine as engine
+    sessions, _, client = native
+    packet = next(r for r in (await client.post("/portfolio-threat-relay/claim", json={"trigger":"periodic"})).json()["requests"] if r["market"] == market)
+    assert packet["evidence_engine_protocol"] == engine.VERSION
+    row = packet["rows"][0]
+    key = row["row_id"]
+    channels = sorted(engine.CHANNELS[market])
+    initial = {"indices": [{"listing":row["listing"],"identity":row["identity"],"channel":ch,"records":[],
+                            "complete":False,"reason":"Primary index unavailable: HTTP 503" if i==0 else "HTTP 403"}
+                           for i,ch in enumerate(channels)]}
+    initial["digest"] = engine.digest(initial)
+    improved = {"indices":[{**i,"complete":True,"documents_complete":True,"response_sha256":"a"*64} if idx==0 else i
+                           for idx,i in enumerate(initial["indices"])]}
+    improved["digest"] = engine.digest(improved)
+    collector = AsyncMock(side_effect=[{key:initial},{key:improved}])
+    monkeypatch.setattr(native_threat_collection,"collect",collector)
+    route = f"/portfolio-threat-relay/requests/{packet['request_id']}"
+    body = {k:packet[k] for k in ("market","revision_id","lease","roster_digest")}
+    assert (await client.post(route+"/ready",json={**body,"recover_rows":[key]})).status_code==409
+    first=(await client.post(route+"/ready",json={**body,"collect_rows":[key]})).json()["evidence"][key]
+    assert first==initial
+    recovered=(await client.post(route+"/ready",json={**body,"recover_rows":[key]})).json()["evidence"][key]
+    assert recovered["recovered_from_digest"]==initial["digest"] and engine.valid_packet(recovered)
+    assert collector.await_args.kwargs["recovery"]=={key:initial}
+    duplicate=(await client.post(route+"/ready",json={**body,"recover_rows":[key]})).json()["evidence"][key]
+    assert duplicate==recovered and collector.await_count==2
+    result=await client.post(route+"/publish",json=publication(packet))
+    assert result.status_code==200
+    async with sessions() as db:
+        saved=await db.get(Request,packet["request_id"])
+        assert saved.result["evidence_history"][key]==initial
+        assert saved.result["evidence_packet"][key]==recovered
+    assert (await client.post(route+"/ready",json={**body,"recover_rows":[key]})).status_code==409
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("market",["india","us"])
+async def test_engine_research_repair_is_digest_fenced_and_keeps_original(native, market):
+    from app.domains.portfolio_events import native_threat_engine as engine
+    from app.domains.portfolio_events.native_threat_evidence import LOOKBACK
+    sessions, _, client=native
+    packet=next(r for r in (await client.post("/portfolio-threat-relay/claim",json={"trigger":"periodic"})).json()["requests"] if r["market"]==market)
+    row={k:packet["rows"][0][k] for k in ("row_id","listing","identity")}
+    key=row["row_id"]
+    cutoff=datetime.fromisoformat(packet["requested_at"])
+    body={k:packet[k] for k in ("market","revision_id","lease","roster_digest")}
+    route=f"/portfolio-threat-relay/requests/{packet['request_id']}"
+    first={**row,"sources":[],"reviews":[{"channel":"independent_news","outcome":"incomplete","window_start":(cutoff-LOOKBACK).isoformat(),
+                    "window_end":cutoff.isoformat(),"checked_at":NOW.isoformat(),"urls":[],"notes":"Synthetic initial source was unavailable for this offline fixture."}]}
+    response=await client.post(route+"/ready",json={**body,"research_rows":[first]})
+    assert response.status_code==200,response.text
+    original=response.json()["research_digests"][key]
+    assert response.json()["review_channels"][key]==[]
+    repair={**first,"base_digest":"f"*64,"reviews":[{**first["reviews"][0],"outcome":"complete","urls":["https://www.reuters.com/markets/"],
+             "notes":"Synthetic full-window review receipt for an offline fixture only."}]}
+    assert (await client.post(route+"/ready",json={**body,"research_rows":[repair]})).status_code==409
+    repair["base_digest"]=original
+    response=await client.post(route+"/ready",json={**body,"research_rows":[repair]})
+    assert response.status_code==200,response.text
+    assert response.json()["review_channels"][key]==["independent_news"]
+    updated=response.json()["research_digests"][key]
+    assert updated!=original
+    retry=await client.post(route+"/ready",json={**body,"research_rows":[repair]})
+    assert retry.status_code==200 and retry.json()["research_digests"][key]==updated
+    assert (await client.post(route+"/publish",json=publication(packet))).status_code==200
+    async with sessions() as db:
+        saved=await db.get(Request,packet["request_id"])
+        assert saved.result["research_history"][key]["digest"]==original
+        assert saved.result["research_packet"][key]["digest"]==updated
+        assert engine.valid_packet(saved.result["research_packet"][key])
