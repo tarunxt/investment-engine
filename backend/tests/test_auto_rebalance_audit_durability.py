@@ -6,7 +6,7 @@ separate, explicitly opted-in integration suite.
 import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -227,6 +227,58 @@ async def test_failure_and_manual_stop_preserve_parent_reason(audit_db, status):
     workflow, _, _ = await snapshot(audit_db)
     assert (workflow.status, workflow.current_stage, workflow.error_message) == (status, "swing", "Stopped here")
     assert workflow.completed_at.replace(tzinfo=timezone.utc) == FINISH
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
+@pytest.mark.parametrize("action", ["screeners.run.pending", "screeners.run.running", "screeners.bulk.running"])
+async def test_browser_interruption_does_not_terminate_detached_screeners(audit_db, portfolio, action):
+    async with audit_db.sessions() as db:
+        parent = await db.get(AutoRebalanceWorkflow, 7001)
+        parent.portfolio = portfolio
+        parent.status = "processing"
+        db.add(ActivityLog(user_id=7, resource_id=parent.id, resource_type="test-screen", action=action,
+                           details=json.dumps({"status": "running"})))
+        await db.commit()
+    async with audit_db.sessions() as db:
+        with pytest.raises(HTTPException, match="active worker receipts") as error:
+            await routes.update_auto_rebalance_stage(portfolio, 42, "swing",
+                AutoRebalanceStageUpdateRequest(status="interrupted"), db, OWNER)
+        assert error.value.status_code == 409
+    parent, stages, _ = await snapshot(audit_db)
+    assert parent.status == "processing" and parent.completed_at is None and stages == 0
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
+@pytest.mark.parametrize("status", ["queued", "running", "failed", "partial", None])
+async def test_swing_admission_rejects_incomplete_selected_screener(portfolio, status, monkeypatch):
+    from app.domains.scorecards import workflow_screeners
+
+    db = AsyncMock()
+    db.scalar.return_value = SimpleNamespace(details=json.dumps({"screen_ids": ["tight-base"]}))
+    result = {"tight-base": {"status": status}} if status is not None else {}
+    monkeypatch.setattr(workflow_screeners, "outputs", AsyncMock(return_value=result))
+    with pytest.raises(HTTPException, match="missing, incomplete or failed") as error:
+        await workflow_screeners.ensure_swing_screeners_ready(db, 7, 7001, portfolio, ["tight-base"])
+    assert error.value.status_code == 409
+
+
+@pytest.mark.anyio
+async def test_swing_admission_accepts_exact_complete_batch_and_rejects_missing_or_different_batch(monkeypatch):
+    from app.domains.scorecards import workflow_screeners
+
+    db = AsyncMock()
+    db.scalar.return_value = SimpleNamespace(details=json.dumps({"screen_ids": ["tight-base"]}))
+    read = AsyncMock(return_value={"tight-base": {"status": "completed"}})
+    monkeypatch.setattr(workflow_screeners, "outputs", read)
+    await workflow_screeners.ensure_swing_screeners_ready(db, 7, 7001, "indmoney_us", ["tight-base"])
+    read.assert_awaited_once_with(db, 7, 7001)
+    with pytest.raises(HTTPException, match="does not match"):
+        await workflow_screeners.ensure_swing_screeners_ready(db, 7, 7001, "indmoney_us", [])
+    db.scalar.return_value = None
+    with pytest.raises(HTTPException, match="no frozen workflow batch"):
+        await workflow_screeners.ensure_swing_screeners_ready(db, 7, 7001, "india", ["tight-base"])
 
 
 @pytest.mark.anyio

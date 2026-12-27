@@ -141,7 +141,7 @@ export function WorkflowStageLedgerViews({ market, view, onChange, portfolioOnly
 const control = "inline-flex min-h-9 items-center rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2";
 
 /** Presentation adapter: the workflow continues to own every value and callback. */
-export function WorkflowStageLedger({ workflowSequence, children, enabled, view = "ledger", historyHref, onStockFlowClick, onManageSource, onManageCard, onOpenStage, market, active = false, basketReady = false, board = false, scorecardBoard, renderScorecards, swingAssigned, swingRemoval, scorecardRemoval, recoverPartial }: {
+export function WorkflowStageLedger({ workflowSequence, children, enabled, view = "ledger", historyHref, onStockFlowClick, onManageSource, onManageCard, onOpenStage, market, active = false, basketReady = false, board = false, scorecardBoard, renderScorecards, swingAssigned, swingRemoval, scorecardRemoval, recoverPartial, resumePartialThreat }: {
   workflowSequence?: number | null;
   children: ReactElement<Stage>[];
   enabled: boolean;
@@ -152,6 +152,7 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
   swingRemoval?: TileRemoval;
   scorecardRemoval?: (id: CardKey) => TileRemoval;
   recoverPartial?: () => Promise<void>;
+  resumePartialThreat?: (revisionId:number) => Promise<string>;
   renderScorecards?: (tiles: ReactNode) => ReactNode;
   active?: boolean;
   view?: WorkflowLedgerView;
@@ -165,6 +166,7 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
   const [selectedStage, setSelectedStage] = useState("sync");
   const [partialRecovering, setPartialRecovering] = useState(false);
   const [partialError, setPartialError] = useState<string|null>(null);
+  const [nativeReceipt, setNativeReceipt] = useState<{sequence:number|null|undefined;revision:number;text:string}|null>(null);
   const [durationStage, setDurationStage] = useState<Stage | null>(null);
   const [expandedTiles, setExpandedTiles] = useState<Record<string, boolean>>({});
   const detailId = useId();
@@ -315,9 +317,17 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
               <p className={`mb-1 text-xs font-semibold ${partial ? "text-amber-800 dark:text-amber-200" : merged ? "text-emerald-800" : mergeBlocked ? "text-red-800" : "text-indigo-700"}`}>Stage 2 output</p>
               {tileHeader("merge", partial ? "Merge contenders · PARTIAL / ANALYSIS-ONLY" : "Merge contenders", [...(onManageSource ? [{label:"Manage Stage 2 inputs",onSelect:onManageSource}] : []), ...(parametersLink ? [{label:"Get Technical and Fundamental parameters", ...parametersLink}] : []), { label: "Stock Flow", onSelect: onStockFlowClick }, { label: "History", href: historyHref }], { state: mergeState, ...(partial ? {runStatus: "PARTIAL / ANALYSIS-ONLY", stage2Partial: partial, partialNotice: partial.reason} : {}) }, onManageSource ? { onSelect: onManageSource } : undefined)}
               <div id={`${detailId}-merge`}>
-                <p>{partial ? `${partial.admitted} verified listings · ${partial.successful}/${partial.selected} sources usable · ${partial.failed} failed · 0 executable orders` : mergeBlocked ? "Merge blocked by Swing Scan" : mergeSummary(mergeInfo, true, Boolean(expandedTiles.merge))}</p>
-                {partial && <><p className="mt-2 text-xs">{partial.holdings} held listings · {partial.contenders} additional contenders</p><p className="text-xs">Holdings capture: {partial.snapshot_at ? formatCompactStageTime(partial.snapshot_at) + " IST" : "Not available"} · Age at sync: {partial.snapshot_age_at_sync_seconds != null && partial.snapshot_age_at_sync_seconds >= 0 ? Math.floor(partial.snapshot_age_at_sync_seconds / 3600) + "h " + Math.floor(partial.snapshot_age_at_sync_seconds % 3600 / 60) + "m" : "Not available"}{partial.snapshot_provenance ? " · " + partial.snapshot_provenance : ""}</p><details className="mt-2 text-xs"><summary>Same-run source coverage and exclusions ({partial.exclusions})</summary><ul>{Object.entries(partial.sources).map(([key, source]) => <li key={key}>{key}: {source.status} · {source.count == null ? "not available" : source.count} rows{source.admitted_listings != null ? " · " + source.admitted_listings + " admitted" : ""}{source.error ? " · " + source.error : ""}</li>)}</ul></details></>}
+                <p>{partial ? `${partial.admitted} verified listings · ${partial.successful}/${partial.selected} sources usable · ${partial.failed} failed · ${partial.missing ?? 0} missing · ${partial.cancelled ?? 0} cancelled · 0 executable orders` : mergeBlocked ? "Merge blocked by Swing Scan" : mergeSummary(mergeInfo, true, Boolean(expandedTiles.merge))}</p>
+                {partial && <><p className="mt-2 text-xs">{partial.holdings_available === false ? "Holdings unavailable · " + partial.contenders + " verified candidate listings" : partial.holdings + " held listings · " + partial.contenders + " additional contenders"}</p><p className="text-xs">Holdings capture: {partial.snapshot_at ? formatCompactStageTime(partial.snapshot_at) + " IST" : "Not available"} · Age at sync: {partial.snapshot_age_at_sync_seconds != null && partial.snapshot_age_at_sync_seconds >= 0 ? Math.floor(partial.snapshot_age_at_sync_seconds / 3600) + "h " + Math.floor(partial.snapshot_age_at_sync_seconds % 3600 / 60) + "m" : "Not available"}{partial.snapshot_provenance ? " · " + partial.snapshot_provenance : ""}</p><details className="mt-2 text-xs"><summary>Same-run source coverage and exclusions ({partial.exclusions})</summary><ul>{Object.entries(partial.sources).map(([key, source]) => <li key={key}>{key}: {source.status} · {source.count == null ? "not available" : source.count} rows{source.admitted_listings != null ? " · " + source.admitted_listings + " admitted" : ""}{source.finished_at || source.last_run_at ? " · receipt " + formatCompactStageTime(source.finished_at ?? source.last_run_at!) + " IST" : ""}{source.market_as_of ? " · data " + source.market_as_of : ""}{source.error ? " · " + source.error : ""}</li>)}</ul></details></>}
                 {!partial && recoverPartial && <button type="button" disabled={partialRecovering} className={control+" mt-2"} onClick={async () => {setPartialRecovering(true);setPartialError(null);try {await recoverPartial();} catch (error) {setPartialError(error instanceof Error ? error.message : "Partial recovery unavailable");} finally {setPartialRecovering(false);}}}>{partialRecovering ? "Checking saved sources…" : "Recover saved sources (analysis only)"}</button>}
+                {partial && resumePartialThreat && mergeInfo?.sourceRevision != null && <button type="button" disabled={partialRecovering} className={control+" mt-2"} onClick={async () => {
+                  const revision = mergeInfo.sourceRevision!;
+                  setPartialRecovering(true); setPartialError(null); setNativeReceipt(null);
+                  try { const text = await resumePartialThreat(revision); setNativeReceipt({sequence:workflowSequence,revision,text}); }
+                  catch (error) { setPartialError(error instanceof Error ? error.message : "Native saved receipt unavailable"); }
+                  finally { setPartialRecovering(false); }
+                }}>{partialRecovering ? "Checking native receipt…" : "Resume missing native Threat receipt (analysis only)"}</button>}
+                {nativeReceipt && nativeReceipt.sequence === workflowSequence && nativeReceipt.revision === mergeInfo?.sourceRevision && <p role="status" className="mt-2 text-xs">{nativeReceipt.text}</p>}
                 {partialError && <p role="alert" className="mt-2 text-xs text-red-700">{partialError}</p>}
                 {expandedTiles.merge && <p className="text-xs">Swing listings · {mergeInfo.recommendedStocks ?? "Not available"}</p>}
               </div>

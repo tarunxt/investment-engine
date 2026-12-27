@@ -13,6 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.core.config import settings
 from app.core.recovery import native_threat_recovery_allowed, recovery_mode
 from app.domains.auth.models import User
+from app.domains.runs.workflow_events import record
 from app.domains.mails.scorecard_wakeup import recipient
 from app.domains.scorecards import market_archive as archive, storage
 from app.domains.scorecards.universe import digest
@@ -134,7 +135,23 @@ async def enqueue(db, *, owner, market, trigger, key, now, rows, capture, workfl
         roster=rows, roster_digest=digest(rows), status="unverified" if problem else "queued", detail=problem,
         wake_after=now if not problem else None, result=result,
     ).on_conflict_do_nothing(index_elements=["user_id", "market", "request_key"]).returning(Request.id)
-    return await db.scalar(statement)
+    request_id = await db.scalar(statement)
+    # Only the exact linked stage request belongs to this run. Periodic and
+    # evidence replay keep their separate native request ledger and identities.
+    if request_id and workflow is not None and trigger == "stage2":
+        record(db, workflow.id, "threat.requested", "threat", threat_request_id=str(request_id),
+               revision_id=revision.id if revision else None, capture_id=capture.id if capture else None,
+               status="unverified" if problem else "queued", listings=len(rows),
+               holdings=holdings_expected, requested_at=now.isoformat(), trigger=trigger)
+    return request_id
+
+
+def record_stage_event(db, request, event_type, **details):
+    if request.trigger != "stage2" or request.workflow_id is None:
+        return
+    record(db, request.workflow_id, event_type, "threat", threat_request_id=str(request.id),
+           revision_id=request.revision_id, capture_id=request.capture_id, attempt=request.attempts,
+           trigger=request.trigger, **details)
 
 
 async def enqueue_stage(db, workflow, revision):
@@ -146,10 +163,19 @@ async def enqueue_stage(db, workflow, revision):
         manifest = revision.manifest
         market = MARKETS[workflow.portfolio]
         if (manifest.get("owner_id") != owner or manifest.get("market") != market
-                or manifest.get("sequence") != workflow.sequence or not manifest.get("snapshot_id")):
+                or manifest.get("sequence") != workflow.sequence):
+            return None
+        # Candidate-only replays may record an explicit UNVERIFIED receipt.
+        # They may never look up a more recent broker capture or queue research.
+        coverage = manifest.get("stage2_coverage") or {}
+        candidate_only = (manifest.get("analysis_only") is True and coverage.get("status") == "partial"
+                          and coverage.get("holdings_available") is False and manifest.get("snapshot_id") is None
+                          and manifest.get("snapshot_at") is None
+                          and workflow.status in {"failed", "interrupted"} and workflow.completed_at is not None)
+        if not manifest.get("snapshot_id") and not candidate_only:
             return None
         async with db.begin_nested():
-            capture = await load_capture(db, owner, market, manifest["snapshot_id"])
+            capture = None if candidate_only else await load_capture(db, owner, market, manifest["snapshot_id"])
             if capture and archive.utc_stamp(capture.captured_at) != archive.timestamp(manifest.get("snapshot_at")):
                 capture = None
             return await enqueue(db, owner=owner, market=market, trigger="stage2", now=datetime.now(UTC),
@@ -179,7 +205,7 @@ async def enqueue_from_scorecard(db, workflow, revision):
 async def periodic_rows(db, owner, market, capture, now):
     from .exit_read import saved_roster
 
-    rows, identity_proofs = [], {}
+    rows, identity_proofs, identity_diagnostics = [], {}, {}
     if capture and valid_capture(capture, market):
         holdings, gaps, records = await saved_roster(db, owner, market, capture)
         if market == "us" and gaps:
@@ -198,7 +224,8 @@ async def periodic_rows(db, owner, market, capture, now):
                 # Prefer the two independently matching SEC official records.
                 # Keep the existing wider directory fallback for any remaining
                 # unresolved rows. Neither modifies the broker identity registry.
-                secured = await sec_identity_rows([(venue, symbol) for venue, symbol in requested if symbol in pending])
+                secured = await sec_identity_rows([(venue, symbol) for venue, symbol in requested if symbol in pending],
+                                                  diagnostics=identity_diagnostics)
                 admitted = admit_verified_inputs(registry, requested, secured, "SEC directory and issuer submissions")
                 identity_proofs = {item["identity"]["instrument"]: item["identity_proof"] for item in secured
                                    if item["identity"]["instrument"] in admitted}
@@ -210,7 +237,12 @@ async def periodic_rows(db, owner, market, capture, now):
         rows = [{"listing": row.listing, "identity": row.identity, "held": True,
                  **({"identity_proof": identity_proofs[row.listing]} if row.listing in identity_proofs else {})}
                 for row in holdings]
-        rows += [{"listing": row["listing"], "identity": None, "held": True, "gap": row["reason"]} for row in gaps]
+        reasons = {f"{venue}:{symbol}": ("SEC issuer pair verified but exact roster admission remains unresolved"
+                   if reason == "Exact SEC directory and issuer identity verified" else reason)
+                   for (venue, symbol), reason in identity_diagnostics.items()}
+        rows += [{"listing": row["listing"], "identity": None, "held": True, "gap": row["reason"],
+                  **({"identity_resolution_gap": reasons[row["listing"]]} if row["listing"] in reasons else {})}
+                 for row in gaps]
     elif capture and isinstance(capture.holdings, list):
         rows = [{"listing": f"Unverified holding row {index}", "identity": None, "held": True}
                 for index in range(1, max(len(capture.holdings), capture.holdings_count) + 1)]

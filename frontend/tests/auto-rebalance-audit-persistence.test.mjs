@@ -24,8 +24,13 @@ const { AutoRebalanceAuditSession, assertAutoRebalanceRunMetadata, autoRebalance
 const planSource = readFileSync(new URL("../lib/rebalanceStageInputs.ts", import.meta.url), "utf8");
 const planAst = ts.createSourceFile("inputs.ts", planSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 const planExports = {};
-new Function("exports", compile(planAst.statements.find(node => node.name?.getText(planAst) === "technicalInputPlanIssue").getText(planAst)))(planExports);
-const { technicalInputPlanIssue } = planExports;
+const extractedPlanHelpers = ["validId", "technicalInputPlanIssue", "canRecoverSavedStage2", "canResumeSavedPartialNative"].map(name => {
+  const node = planAst.statements.find(node => node.name?.getText(planAst) === name);
+  assert.ok(node, `use the real ${name} helper in the extracted workflow`);
+  return node.getText(planAst);
+}).join("\n");
+new Function("exports", compile(extractedPlanHelpers))(planExports);
+const { technicalInputPlanIssue, canRecoverSavedStage2, canResumeSavedPartialNative } = planExports;
 const boardExports = {};
 new Function("exports","require",compile(readFileSync(new URL("../lib/scorecardBoard.ts", import.meta.url),"utf8")))(boardExports,()=>({}));
 const preflightExports = {};
@@ -444,7 +449,7 @@ test("workflow card retains pending status and omits the failed-history banner",
       indiaScreeners:{library:{assigned:{og:["swing"]}},remove:()=>{}},indiaScorecardRemoval:{remove:()=>{}},
       TileRunSelection:{Provider:({children})=>children},CustomBoardTiles:()=>null,
       cards:["rebalance","technical","threats","pairwise"],
-      isCard:stage=>["rebalance","technical","threats","pairwise"].includes(stage),exports: {}, technicalInputPlanIssue, selectedInputs: { zerodha: { technical: new Set(["technical:next"]) } },
+      isCard:stage=>["rebalance","technical","threats","pairwise"].includes(stage),exports: {}, technicalInputPlanIssue, canRecoverSavedStage2, canResumeSavedPartialNative, selectedInputs: { zerodha: { technical: new Set(["technical:next"]) } },
       require: (name) => { assert.equal(name, "react/jsx-runtime"); return jsxRuntime; },
       scoreRevision: null, zerodhaBasketOrders: [], latestIndiaWorkflow: null, indiaHistoryReady:true, preparedSwing: null, actionablesRecovery: null, RunSideEffectPolicyNotice: () => null,
       auditStates: { zerodha: { key: "india:42", label: "India 42", status, message: "History not acknowledged" } },
@@ -1052,7 +1057,7 @@ test("an installed custom scorecard and only enabled built-ins reach the final",
   assert.equal(h.finals.at(-1).policy.weights[id],40);
 });
 
-test("OG dispatches assigned screens while Swing is pending and merges after both finish", async () => {
+test("OG completes the selected screens before paid Swing and merges after both finish", async () => {
   const swing = deferred();
   const screens = deferred();
   const launches = [];
@@ -1062,12 +1067,14 @@ test("OG dispatches assigned screens while Swing is pending and merges after bot
     startScreens: url => { launches.push(url); return screens.promise; },
   });
   const workflow = h.runWorkflow("zerodha");
-  await until(() => h.modelCalls.length === 1 && launches.length === 1);
+  await until(() => launches.length === 1);
   assert.match(launches[0], /\/workflow\/42$/);
-  swing.resolve({ id: 29 });
-  await until(() => h.view.states.zerodha.swing.state === "completed");
+  assert.equal(h.modelCalls.length, 0);
   assert.equal(h.publications.length, 0);
   screens.resolve({ bottom: { status: "completed" } });
+  await until(() => h.modelCalls.length === 1);
+  assert.equal(h.publications.length, 0);
+  swing.resolve({ id: 29 });
   await workflow;
   assert.equal(h.publications.length, 1);
   assert.equal(h.publications[0].workflow_swing_id, 29);

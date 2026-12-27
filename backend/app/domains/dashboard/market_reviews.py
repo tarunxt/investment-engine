@@ -166,9 +166,10 @@ async def verify_archived_inputs(db, owner_id, edition):
                 value = value.model_dump()
             if value != actual[key]:
                 raise HTTPException(409, "Owner inputs differ from the retained edition; check its cutoff context")
-        # The editorial impact is a separate inference; preserve all original observed fields.
-        original_items = [item.model_dump(exclude={"impact"}) for item in submitted.items]
-        if any(PortfolioItem.model_validate(item).model_dump(exclude={"impact"}) not in original_items for item in actual["items"]):
+        # Editorial assessments do not replace or remove the original observed fields.
+        editorial = {"impact", "materiality", "materiality_reason"}
+        original_items = [item.model_dump(exclude=editorial) for item in submitted.items]
+        if any(PortfolioItem.model_validate(item).model_dump(exclude=editorial) not in original_items for item in actual["items"]):
             raise HTTPException(409, "Edition omits recorded portfolio observations")
 
 

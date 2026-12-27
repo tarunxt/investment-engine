@@ -522,8 +522,10 @@ async def test_periodic_mail_uses_one_authorized_relay_and_publication_accounts_
         publish = f"/portfolio-threat-relay/requests/{request_id}/publish"
         result = await client.post(publish, json=publication(packet, [row]))
         assert result.status_code == 200
-        assert result.json()["status"] == "completed"
-        assert result.json()["holdings_quality"] == {"complete": 1, "provisional": 0, "unassessed": 0}
+        # A verified individual event can retain its score without claiming
+        # full-window evidence coverage across the missing review channels.
+        assert result.json()["status"] == "partial"
+        assert result.json()["holdings_quality"] == {"complete": 0, "provisional": 1, "unassessed": 0}
         assert result.json()["scheduler_identity"] == relay.settings.native_threat_scheduler_identity
         assert result.json() == (await client.get(publish.removesuffix("publish") + "receipt")).json()
     assert markets == {"india", "us"}
@@ -927,3 +929,263 @@ def test_native_rejected_review_preserves_diagnostics_without_promoting_score(ma
         "official_documents_cited_and_matched": 0,
     }
     assert "alert" not in saved and "reviewed_channels" not in saved
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("market", ["india", "us"])
+async def test_engine_targeted_recovery_preserves_old_checkpoint_and_is_idempotent(native, monkeypatch, market):
+    from app.domains.portfolio_events import native_threat_collection, native_threat_engine as engine
+    sessions, _, client = native
+    packet = next(r for r in (await client.post("/portfolio-threat-relay/claim", json={"trigger":"periodic"})).json()["requests"] if r["market"] == market)
+    assert packet["evidence_engine_protocol"] == engine.VERSION
+    row = packet["rows"][0]
+    key = row["row_id"]
+    channels = sorted(engine.CHANNELS[market])
+    initial = {"indices": [{"listing":row["listing"],"identity":row["identity"],"channel":ch,"records":[],
+                            "complete":False,"reason":"Primary index unavailable: HTTP 503" if i==0 else "HTTP 403"}
+                           for i,ch in enumerate(channels)]}
+    initial["digest"] = engine.digest(initial)
+    improved = {"indices":[{**i,"complete":True,"documents_complete":True,"response_sha256":"a"*64} if idx==0 else i
+                           for idx,i in enumerate(initial["indices"])]}
+    improved["digest"] = engine.digest(improved)
+    collector = AsyncMock(side_effect=[{key:initial},{key:improved}])
+    monkeypatch.setattr(native_threat_collection,"collect",collector)
+    route = f"/portfolio-threat-relay/requests/{packet['request_id']}"
+    body = {k:packet[k] for k in ("market","revision_id","lease","roster_digest")}
+    assert (await client.post(route+"/ready",json={**body,"recover_rows":[key]})).status_code==409
+    first=(await client.post(route+"/ready",json={**body,"collect_rows":[key]})).json()["evidence"][key]
+    assert first==initial
+    recovered=(await client.post(route+"/ready",json={**body,"recover_rows":[key]})).json()["evidence"][key]
+    assert recovered["recovered_from_digest"]==initial["digest"] and engine.valid_packet(recovered)
+    assert collector.await_args.kwargs["recovery"]=={key:initial}
+    duplicate=(await client.post(route+"/ready",json={**body,"recover_rows":[key]})).json()["evidence"][key]
+    assert duplicate==recovered and collector.await_count==2
+    resumed=await client.post(route+"/ready",json={**body,"resume_rows":[key]})
+    assert resumed.status_code==200 and resumed.json()["evidence_packet"][key]==recovered
+    assert collector.await_count==2
+    assert (await client.post(route+"/ready",json={**body,"resume_rows":["not-in-roster"]})).status_code==422
+    result=await client.post(route+"/publish",json=publication(packet))
+    assert result.status_code==200
+    async with sessions() as db:
+        saved=await db.get(Request,packet["request_id"])
+        assert saved.result["evidence_history"][key]==initial
+        assert saved.result["evidence_packet"][key]==recovered
+    assert (await client.post(route+"/ready",json={**body,"recover_rows":[key]})).status_code==409
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("market",["india","us"])
+async def test_engine_research_repair_is_digest_fenced_and_keeps_original(native, market):
+    from app.domains.portfolio_events import native_threat_engine as engine
+    from app.domains.portfolio_events.native_threat_evidence import LOOKBACK
+    sessions, _, client=native
+    packet=next(r for r in (await client.post("/portfolio-threat-relay/claim",json={"trigger":"periodic"})).json()["requests"] if r["market"]==market)
+    row={k:packet["rows"][0][k] for k in ("row_id","listing","identity")}
+    key=row["row_id"]
+    cutoff=datetime.fromisoformat(packet["requested_at"])
+    body={k:packet[k] for k in ("market","revision_id","lease","roster_digest")}
+    route=f"/portfolio-threat-relay/requests/{packet['request_id']}"
+    first={**row,"sources":[],"reviews":[{"channel":"independent_news","outcome":"incomplete","window_start":(cutoff-LOOKBACK).isoformat(),
+                    "window_end":cutoff.isoformat(),"checked_at":NOW.isoformat(),"urls":[],"notes":"Synthetic initial source was unavailable for this offline fixture."}]}
+    response=await client.post(route+"/ready",json={**body,"research_rows":[first]})
+    assert response.status_code==200,response.text
+    original=response.json()["research_digests"][key]
+    assert response.json()["review_channels"][key]==[]
+    repair={**first,"base_digest":"f"*64,"reviews":[{**first["reviews"][0],"outcome":"complete","urls":["https://www.reuters.com/markets/"],
+             "notes":"Synthetic full-window review receipt for an offline fixture only."}]}
+    assert (await client.post(route+"/ready",json={**body,"research_rows":[repair]})).status_code==409
+    repair["base_digest"]=original
+    response=await client.post(route+"/ready",json={**body,"research_rows":[repair]})
+    assert response.status_code==200,response.text
+    assert response.json()["review_channels"][key]==["independent_news"]
+    updated=response.json()["research_digests"][key]
+    assert updated!=original
+    retry=await client.post(route+"/ready",json={**body,"research_rows":[repair]})
+    assert retry.status_code==200 and retry.json()["research_digests"][key]==updated
+    resumed=await client.post(route+"/ready",json={**body,"resume_rows":[key]})
+    assert resumed.status_code==200 and resumed.json()["research_packet"][key]["digest"]==updated
+    assert (await client.post(route+"/publish",json=publication(packet))).status_code==200
+    async with sessions() as db:
+        saved=await db.get(Request,packet["request_id"])
+        assert saved.result["research_history"][key]["digest"]==original
+        assert saved.result["research_packet"][key]["digest"]==updated
+        assert engine.valid_packet(saved.result["research_packet"][key])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
+@pytest.mark.parametrize("source_only", [False, True])
+async def test_terminal_partial_native_threat_preserves_capture_and_containment(native, monkeypatch, portfolio, source_only):
+    approve_contained_native(monkeypatch)
+    sessions, captures, _ = native
+    market = relay.MARKETS[portfolio]
+    capture = captures[market]
+    async with sessions() as db:
+        workflow = await db.scalar(select(storage.Workflow).where(storage.Workflow.portfolio == portfolio))
+        workflow.status = "interrupted"
+        workflow.completed_at = NOW
+        manifest = {"owner_id": 7, "portfolio": portfolio, "market": market, "sequence": workflow.sequence,
+                    "snapshot_id": None if source_only else capture.id,
+                    "snapshot_at": None if source_only else capture.captured_at.isoformat(),
+                    "analysis_only": True,
+                    "stage2_coverage": {"status": "partial", "holdings_available": not source_only},
+                    "stocks": [{"listing": "NSE:ABC" if market == "india" else "NASDAQ:ABC",
+                                "origin": "contender" if source_only else "holding",
+                                "isin": ISIN, "identity": US_IDENTITY}], "unresolved": []}
+        revision = await storage.append(db, workflow.id, "revision", "candidate-only" if source_only else "partial",
+                                        {"digest": "native-test", "manifest": manifest})
+        if source_only:
+            no_capture = AsyncMock(side_effect=AssertionError("candidate-only native receipt must not read latest holdings"))
+            monkeypatch.setattr(relay, "load_capture", no_capture)
+        request_id = await relay.enqueue_stage(db, workflow, revision)
+        assert request_id
+        assert await relay.enqueue_stage(db, workflow, revision) is None
+        await db.commit()
+        saved = await db.get(Request, request_id)
+        assert await db.scalar(select(func.count()).select_from(Request)) == 1
+        assert saved.revision_id == revision.id and saved.workflow_id == workflow.id
+        assert workflow.status == "interrupted"
+        result = await stage3_status(db, 7, market, workflow.sequence)
+        assert result["status"] == ("unverified" if source_only else "queued")
+        if source_only:
+            no_capture.assert_not_awaited()
+            assert saved.capture_id is None and saved.capture_digest is None and saved.wake_after is None
+            assert saved.holdings_expected is None
+            assert not await relay.request_is_current(db, saved)
+        else:
+            assert saved.capture_id == capture.id and saved.capture_digest
+            assert await relay.request_is_current(db, saved)
+        assert (await stage3_status(db, 8, market, workflow.sequence))["status"] == "blocked"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
+@pytest.mark.parametrize("source_only", [False, True])
+async def test_resume_exact_existing_partial_native_receipt_only(native, monkeypatch, portfolio, source_only):
+    from app.domains.scorecards import degraded_stage2
+    from app.domains.scorecards.universe import digest
+    from app.core.deployment_bridge import DeploymentBridgeMiddleware
+    from app.domains.auth import dependencies as auth
+    from app.domains.auth.models import ActivityLog
+    from app.domains.scorecards.screener_runs import PENDING
+
+    approve_contained_native(monkeypatch)
+    sessions, captures, _ = native
+    market = relay.MARKETS[portfolio]
+    capture = captures[market]
+    async with sessions() as db:
+        workflow = await db.scalar(select(storage.Workflow).where(storage.Workflow.portfolio == portfolio))
+        workflow.status = "interrupted"
+        workflow.completed_at = NOW
+        coverage = {"status": "partial", "analysis_only": True, "holdings_available": not source_only}
+        manifest = {"owner_id": 7, "portfolio": portfolio, "market": market, "sequence": workflow.sequence,
+                    "snapshot_id": None if source_only else capture.id,
+                    "snapshot_at": None if source_only else capture.captured_at.isoformat(),
+                    "analysis_only": True, "stage2_coverage": coverage,
+                    "stocks": [{"listing": "NSE:ABC" if market == "india" else "NASDAQ:ABC",
+                                "origin": "contender" if source_only else "holding",
+                                "isin": ISIN, "identity": US_IDENTITY}], "unresolved": []}
+        revision = await storage.append(db, workflow.id, "revision", "historical-partial",
+                                        {"digest": digest(manifest), "manifest": manifest})
+        rows = [{"listing": manifest["stocks"][0]["listing"], "analysis_only": True,
+                 "trade_eligible": False, "action": None, "suggested_units": None}]
+        result = {"revision_id": revision.id, "manifest_hash": revision.digest, "analysis_only": True,
+                  "stage2_coverage": coverage, "rows": rows}
+        final = await storage.append(db, workflow.id, "final", "historical-partial",
+                                     {"digest": digest(result), "result": result}, revision_id=revision.id)
+        final.row.status = "partial"
+        await db.commit()
+        revision_id, final_id, workflow_id, sequence = revision.id, final.id, workflow.id, workflow.sequence
+        original_manifest = json.dumps(revision.manifest, sort_keys=True)
+        original_final = json.dumps(final.result_json, sort_keys=True)
+        original_stages = await db.scalar(select(func.count()).select_from(storage.Stage).where(
+            storage.Stage.workflow_id == workflow_id))
+    # Exact native-only route must not reach any new merger, scorer or model.
+    monkeypatch.setattr(degraded_stage2, "recover", AsyncMock(side_effect=AssertionError("must not re-merge")))
+    if source_only:
+        no_capture = AsyncMock(side_effect=AssertionError("must not read latest capture"))
+        monkeypatch.setattr(relay, "load_capture", no_capture)
+    app = FastAPI()
+    app.include_router(scorecards.router)
+    app.add_middleware(RecoveryMiddleware)
+    app.add_middleware(DeploymentBridgeMiddleware)
+    monkeypatch.setenv("CREDX_DEPLOYMENT_BRIDGE", "0")
+    monkeypatch.setattr(auth, "is_auth_disabled", lambda: False)
+
+    async def db_dependency():
+        async with sessions() as db:
+            yield db
+
+    app.dependency_overrides[scorecards.get_async_db] = db_dependency
+    current = SimpleNamespace(id=7)
+    app.dependency_overrides[auth.get_current_user] = lambda: current
+    path = f"/runs/scorecards/{portfolio}/workflows/{sequence}/degraded-merge"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://credx.test") as client:
+        current.id = 8
+        assert (await client.post(path, params={"resume_native_revision_id": revision_id})).status_code == 404
+        current.id = 7
+        assert (await client.post(path, params={"resume_native_revision_id": 0})).status_code == 422
+        assert (await client.post(path, params={"resume_native_revision_id": 999999})).status_code == 404
+        other_portfolio = "indmoney_us" if portfolio == "india" else "india"
+        assert (await client.post(f"/runs/scorecards/{other_portfolio}/workflows/{sequence}/degraded-merge",
+                                  params={"resume_native_revision_id": revision_id})).status_code in (404, 409)
+        async with sessions() as db:
+            active = ActivityLog(user_id=7, resource_id=workflow_id, resource_type="test", action=PENDING,
+                                 details=json.dumps({"status": "queued"}))
+            db.add(active)
+            await db.commit()
+            active_id = active.id
+        refused = await client.post(path, params={"resume_native_revision_id": revision_id})
+        assert refused.status_code == 409 and "active worker receipts" in refused.text
+        async with sessions() as db:
+            await db.delete(await db.get(ActivityLog, active_id))
+            final = await storage.lookup(db, 7, portfolio, "final", final_id)
+            original_data = json.loads(json.dumps(final.data))
+            final.row.summary_json = {**original_data, "result": {**original_data["result"],
+                "rows": [{**original_data["result"]["rows"][0], "suggested_units": 1}]}}
+            await db.commit()
+        refused = await client.post(path, params={"resume_native_revision_id": revision_id})
+        assert refused.status_code == 409 and "order fence" in refused.text
+        async with sessions() as db:
+            final = await storage.lookup(db, 7, portfolio, "final", final_id)
+            final.row.summary_json = original_data
+            await db.commit()
+            assert await db.scalar(select(func.count()).select_from(Request)) == 0
+        monkeypatch.setenv("CREDX_DEPLOYMENT_BRIDGE", "1")
+        assert (await client.post(path, params={"resume_native_revision_id": revision_id})).status_code == 503
+        monkeypatch.setenv("CREDX_DEPLOYMENT_BRIDGE", "0")
+        monkeypatch.setattr(relay.settings, "native_threat_recovery_enabled", False)
+        refused = await client.post(path, params={"resume_native_revision_id": revision_id})
+        assert refused.status_code == 409 and "containment" in refused.text
+        monkeypatch.setattr(relay.settings, "native_threat_recovery_enabled", True)
+        async with sessions() as db:
+            workflow = await db.get(storage.Workflow, workflow_id)
+            workflow.status = "cancelled"
+            await db.commit()
+        assert (await client.post(path, params={"resume_native_revision_id": revision_id})).status_code == 409
+        async with sessions() as db:
+            workflow = await db.get(storage.Workflow, workflow_id)
+            workflow.status = "interrupted"
+            await db.commit()
+        first = await client.post(path, params={"resume_native_revision_id": revision_id})
+        assert first.status_code == 200, first.text
+        second = await client.post(path, params={"resume_native_revision_id": revision_id})
+        assert second.status_code == 200 and second.json() == first.json()
+        assert first.json()["revision_id"] == revision_id and first.json()["final_id"] == final_id
+        assert first.json()["native_status"] == ("unverified" if source_only else "queued")
+    async with sessions() as db:
+        saved = await db.get(Request, first.json()["native_request_id"])
+        assert saved.workflow_id == workflow_id and saved.revision_id == revision_id
+        assert saved.capture_id == (None if source_only else capture.id)
+        assert await db.scalar(select(func.count()).select_from(Request)) == 1
+        assert await db.scalar(select(func.count()).select_from(storage.Stage).where(
+            storage.Stage.workflow_id == workflow_id)) == original_stages
+        revision = await storage.lookup(db, 7, portfolio, "revision", revision_id)
+        final = await storage.lookup(db, 7, portfolio, "final", final_id)
+        assert json.dumps(revision.manifest, sort_keys=True) == original_manifest
+        assert json.dumps(final.result_json, sort_keys=True) == original_final
+        assert (await db.get(storage.Workflow, workflow_id)).status == "interrupted"
+    degraded_stage2.recover.assert_not_awaited()
+    native_threat_tasks.dispatch.apply_async.assert_not_called()
+    if source_only:
+        no_capture.assert_not_awaited()

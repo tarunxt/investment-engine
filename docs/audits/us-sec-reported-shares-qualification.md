@@ -200,3 +200,19 @@ The exact arithmetic does not depend on process Decimal rounding settings.
 Local tests: 26/26 total, including 11 new synthetic guard tests; these are
 not authentic source or coverage evidence. S4–S6 remain open, and production
 activation/deployment is not authorized by these tests.
+
+
+## Additional source and live publication checkpoint — 27 Dec 2026 IST
+
+The existing CAP1 provider correspondence was rechecked; no new qualifying human reply appeared. Equibles' owner-only free usage confirmation does not supply exact dated class coverage; Alpaca ticket 426453 still awaits human entitlement confirmation.
+
+A new public documentation candidate, Massive Stocks Basic (formerly Polygon), offers USD 0/month, five REST calls/minute, two years of history, reference and corporate-action data. Its grouped daily bars return one bulk date of unadjusted prices with `adjusted=false`, available after 20:15 ET on the free plan (a completed-session candidate, not an observed entitled source):
+
+* https://massive.com/pricing
+* https://massive.com/knowledge-base/article/how-can-i-get-the-daily-prices-for-all-stocks-using-massives-market-data
+* https://massive.com/knowledge-base/article/on-the-free-basic-plan-when-can-i-pull-the-previous-trading-days-data
+* https://massive.com/docs/rest/stocks/tickers/ticker-overview
+
+The documented `market_cap` uses weighted outstanding shares, including converted other classes; `share_class_shares_outstanding` is separate, optional, and the ticker overview request date is not proof that the recorded share count was measured at session close. Do not admit either weighted/shares-derived cap or silent prior facts. Splits and dividends alone cannot prove all issuance, buyback and conversion activity. The provider's market-data terms restrict non-display and derived use absent specific licensing: https://massive.com/terms/market_data_terms.pdf (sections 2, 5). No runtime use, account, test, API activation, or permission inferred. Written free entitlement and authentic exact class/session/coverage samples remain required. S4–S6 OPEN; no change to CAP1 floors or admission.
+
+Independent production observation on deployed main 79703ba97f6aaf9fc516cd9057befa6b4a8555ea: US #194 native historical receipt published 27 Dec 23:03 IST, 50/50 checkpoints, 20/50 frozen universe provisionally assessed, 13/25 holdings provisional, 12/25 unassessed, 0 complete; same exact saved receipt, no paid replay. Stage 2 remains 34 verified listings, 1/4 usable sources, 3 failures; all four scorecards 0/34 complete, Stage 4 partial/analysis-only and zero executable orders. India 21:00 periodic native receipt published 21:15 IST, 31/31 evidence checkpoints, 0 complete/provisional and 31 unassessed; cancelled #363 still not eligible for automatic recovery. Checkpoint collection and publication are not full evidence quality or complete rebalance. No new paid calls/runs, orders, security or containment changes.

@@ -198,6 +198,8 @@ import {
 } from "@/lib/autoRebalanceAudit";
 import {
   technicalInputPlanIssue,
+  canRecoverSavedStage2,
+  canResumeSavedPartialNative,
   deduplicateStageRunInputs,
   getSelectedStageRunIds,
   selectStageRunInputs,
@@ -7658,11 +7660,11 @@ ${zerodhaExecutionMode === "direct_market"
   const restoredUsSequence = activeAutoRebalanceMetadata.indmoneyUs?.auto_rebalance_sequence;
   const restoredUsCanPoll = restoredUsSequence != null && latestUsWorkflow?.sequence === restoredUsSequence
     && activeExecution(latestUsWorkflow.status);
-  const restoredPollingIdentity = JSON.stringify([restoredUsCoordinatorReady, usHistoryReady, restoredUsCanPoll, runningPortfolio, runningPortfolio ? STAGE_ORDER.map(stage => [stage, states[runningPortfolio][stage].state, states[runningPortfolio][stage].activeRunId ?? null]) : null]);
-  const restoredPollingContext = useRef({ states, specificMode, selectedStages, markCompleted, recordAutoRebalanceStage, updateStage, usdInrRate: verifiedRate });
-  restoredPollingContext.current = { states, specificMode, selectedStages, markCompleted, recordAutoRebalanceStage, updateStage, usdInrRate: verifiedRate };
+  const restoredPollingIdentity = JSON.stringify([restoredUsCoordinatorReady, usHistoryReady, restoredUsCanPoll, restoredUsSequence, runningPortfolio, runningPortfolio ? STAGE_ORDER.map(stage => [stage, states[runningPortfolio][stage].state, states[runningPortfolio][stage].activeRunId ?? null]) : null]);
+  const restoredPollingContext = useRef({ states, updateStage, usdInrRate: verifiedRate });
+  restoredPollingContext.current = { states, updateStage, usdInrRate: verifiedRate };
   useEffect(() => {
-    const { states, specificMode, selectedStages, recordAutoRebalanceStage } = restoredPollingContext.current;
+    const { states, updateStage } = restoredPollingContext.current;
     if (!runningPortfolio) return;
     // The visible workflow is driven by runWorkflow while this tab is open.
     // Its stages briefly hand off from a completed job to the next queued job;
@@ -7682,68 +7684,18 @@ ${zerodhaExecutionMode === "direct_market"
         : [];
     });
     if (runningEntries.length === 0) {
-      const hasQueuedStages = STAGE_ORDER.some(
-        (stage) => states[runningPortfolio][stage].state === "queued",
-      );
-      const hasVisibleFinishedStages = STAGE_ORDER.some((stage) =>
-        ["completed", "failed"].includes(states[runningPortfolio][stage].state),
-      );
-      if (hasQueuedStages || hasVisibleFinishedStages) {
-        const timestamp = new Date().toISOString();
-        const lastTerminalStageIndex = STAGE_ORDER.reduce(
-          (latestIndex, stage, index) =>
-            ["completed", "failed"].includes(states[runningPortfolio][stage].state)
-              ? index
-              : latestIndex,
-          -1,
-        );
-        const interruptedStage =
-          STAGE_ORDER.find((stage) =>
-            ["queued", "running"].includes(states[runningPortfolio][stage].state),
-          ) ??
-          STAGE_ORDER.find(
-            (stage, index) =>
-              index > lastTerminalStageIndex &&
-              (!specificMode[runningPortfolio] || selectedStages[runningPortfolio].has(stage)),
-          );
-        if (interruptedStage) {
-          void recordAutoRebalanceStage(runningPortfolio, interruptedStage, "interrupted", {
-            endedAt: timestamp,
-            runStatus: "interrupted",
-            error:
-              "This browser session ended before the next auto-rebalance stage could be launched. Completed worker output was preserved; start a new run to continue safely.",
-          });
-        }
-        setStates((current) => ({
-          ...current,
-          [runningPortfolio]: STAGE_ORDER.reduce((acc, stage) => {
-            const info = current[runningPortfolio][stage];
-            acc[stage] =
-              info.state === "queued"
-                ? {
-                    ...info,
-                    state: "idle",
-                    endedAt: timestamp,
-                    runStatus:
-                      "Not started before this browser session ended",
-                  }
-                : info;
-            return acc;
-          }, {} as WorkflowState),
-        }));
-        setRunningPortfolio(runningPortfolio, false);
-        setWorkflowPaused(runningPortfolio, false);
-        execution.paused = false;
-        delete activeAutoRebalanceMetadataRef.current[runningPortfolio];
-        setActiveAutoRebalanceMetadata((current) => {
-          const next = { ...current };
-          delete next[runningPortfolio];
-          return next;
-        });
-      }
-      return;
+      // A second tab, route navigation, or a restored document owns no
+      // execution authority. The parent remains active until an authoritative
+      // worker/coordinator result or an explicit user cancellation. In
+      // particular, queued rule-screen workers may have no AI run ID at all.
+      const waiting = STAGE_ORDER.find(stage =>
+        ["queued", "running"].includes(states[runningPortfolio][stage].state));
+      if (waiting) updateStage(runningPortfolio, waiting, {
+        partialNotice: "Observing a saved workflow. The execution coordinator is not attached to this tab; no new stage has been launched here. Existing worker results remain available. Use the original coordinator or explicitly cancel the workflow.",
+      });
     }
 
+    if (!runningEntries.length) return;
     execution.jobs = runningEntries.map(({ stage, runId }) => ({
       kind: stage === "threats" ? "job" : "run",
       id: runId,
@@ -7754,7 +7706,7 @@ ${zerodhaExecutionMode === "direct_market"
     const poll = async () => {
       if (cancelled || inFlight || !isCurrentWorkflowOwner(runtimeOwner)) return;
       inFlight = true;
-      const { markCompleted, updateStage, usdInrRate } = restoredPollingContext.current;
+      const { updateStage, usdInrRate } = restoredPollingContext.current;
       try {
       await Promise.allSettled(
         runningEntries.map(async ({ stage, runId }) => {
@@ -7771,7 +7723,8 @@ ${zerodhaExecutionMode === "direct_market"
               totalLlms: 1,
             });
             if (status === "completed") {
-              markCompleted(runningPortfolio, stage, {
+              updateStage(runningPortfolio, stage, {
+                state: "completed", activeRunId: null,
                 ...summarizeThreat(analysis),
                 completedLlms: 1,
                 passedLlms: 1,
@@ -7813,7 +7766,8 @@ ${zerodhaExecutionMode === "direct_market"
           );
           updateStage(runningPortfolio, stage, runSummary);
           if (status === "completed" || status === "partial") {
-            markCompleted(runningPortfolio, stage, {
+            updateStage(runningPortfolio, stage, {
+              state: "completed", activeRunId: null,
               ...runSummary,
             });
           } else if (status === "failed") {
@@ -8927,6 +8881,7 @@ ${zerodhaExecutionMode === "direct_market"
             if (shouldRunCurrentStage("swing")) markRunning(portfolio, "swing", {
               totalLlms: swingTargets.length,
               completedLlms: 0,
+              runStatus: assignedScreens.length && !checkpoint?.swingRunId ? "Waiting for selected rule screeners before paid Swing" : "processing",
             });
             const stopped = () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner);
             const runAssignedScreens = async () => {
@@ -8957,9 +8912,13 @@ ${zerodhaExecutionMode === "direct_market"
                     undefined, traceRetry("screeners", "screener_results"));
                 showScreens(outputs);
               }
-              const failed = Object.entries(outputs).filter(([, screen]) => !["completed", "partial"].includes(screen.status));
-              const blocking = market === "india" ? failed : failed.filter(([key]) => key !== "bottom" && key !== "bottom-bulk");
-              if (blocking.length) throw new Error(blocking.map(([key, row]) => key + ": " + (row.error || row.status)).join("\n"));
+              // Missing selected outputs are failures, not an empty success.
+              // Require complete receipts before a new paid Swing; the
+              // analysis-only recovery path can still publish partial data.
+              const mandatory = assignedScreens.filter(key => market === "india" || (key !== "bottom" && key !== "bottom-bulk"));
+              const requireComplete = shouldRunCurrentStage("swing") && !checkpoint?.swingRunId;
+              const blocking = mandatory.filter(key => !["completed", ...(requireComplete ? [] : ["partial"])].includes(outputs[key]?.status));
+              if (blocking.length) throw new Error(blocking.map(key => key + ": " + (outputs[key]?.error || outputs[key]?.status || "missing receipt")).join("\n"));
             };
             const runSwing = async () => {
               const launch = () => apiService.createRun({
@@ -8967,7 +8926,7 @@ ${zerodhaExecutionMode === "direct_market"
                   prompt: checkpoint?.swingPrompt ?? swingPrompts[portfolio], targets: swingTargets,
                   sheetName: getSwingTradeDefaultExportSheetName(market), runMetadata, scanLabel: "Swing Scan",
                 }),
-                ...(checkpoint ? {workflow_swing:true} : {}),
+                workflow_swing: true, workflow_screen_ids: assignedScreens,
               });
               const swingRun = checkpoint?.swingRunId ? {id:checkpoint.swingRunId}
                 : checkpoint ? await retryWorkflowRead(launch, "Swing start confirmation", stopped, undefined,
@@ -8981,7 +8940,13 @@ ${zerodhaExecutionMode === "direct_market"
               });
               return run;
             };
-            const [swing, screens] = await Promise.allSettled([shouldRunCurrentStage("swing") ? runSwing() : Promise.resolve(null), runAssignedScreens()]);
+            const [screens] = await Promise.allSettled([runAssignedScreens()]);
+            if (stopped() || await stopIfRequested()) return;
+            // Reattach an already-saved run even after a failed source check;
+            // never launch a new paid run while selected mandatory sources fail.
+            const mayLaunchSwing = shouldRunCurrentStage("swing") && (screens.status === "fulfilled" || Boolean(checkpoint?.swingRunId));
+            if (mayLaunchSwing) updateStage(portfolio, "swing", {runStatus: "processing"});
+            const [swing] = await Promise.allSettled([mayLaunchSwing ? runSwing() : Promise.resolve(null)]);
             if (swing.status === "fulfilled") generatedSwingRun = swing.value;
             if (!shouldRunCurrentStage("swing")) completeSkippedStage(portfolio,"swing","Swing not selected");
             if (screens.status === "rejected") {
@@ -9002,6 +8967,9 @@ ${zerodhaExecutionMode === "direct_market"
               }
               // Preserve the original terminal failure even when a separate
               // immutable research-only publication was possible.
+              if (shouldRunCurrentStage("swing") && !mayLaunchSwing) {
+                continueAfterStageFailure("swing", new Error("Paid Swing not launched: " + explanation));
+              }
               continueAfterStageFailure("actionables", new Error(explanation));
             }
             if (swing.status === "rejected") throw swing.reason;
@@ -10175,13 +10143,21 @@ ${zerodhaExecutionMode === "direct_market"
         {preferences.saving && <p role="status" className="my-2 text-xs text-slate-600">Saving run selections…</p>}
         {(screenerSettings.removeError || scorecards.removeError) && <p role="alert" className="my-2 text-sm text-rose-800">{screenerSettings.removeError || scorecards.removeError}</p>}
         <TileRunSelection.Provider value={{checked,toggle,select:preferences.select,disabled:selectionDisabled}}><WorkflowStageLedger workflowSequence={displayedWorkflowSequence} onOpenStage={openStage} scorecardBoard={board}
-          recoverPartial={displayedWorkflowSequence != null && latestWorkflow?.sequence === displayedWorkflowSequence && latestWorkflow?.status === "failed" && !states[section.portfolio].swing.sourceRevision && !isBusy ? async () => {
+          recoverPartial={displayedWorkflowSequence != null && canRecoverSavedStage2(latestWorkflow, broker, displayedWorkflowSequence,
+            Boolean(states[section.portfolio].swing.sourceRevision), Boolean(isBusy || hasActiveStage || savedActive)) ? async () => {
             const partial = await scorecardApi(apiService, broker).degradedMerge(displayedWorkflowSequence);
             updateStage(section.portfolio, "swing", {workflowSequence:displayedWorkflowSequence, sourceRevision:partial.revision_id, sourceMergeRevision:partial.revision_id,
               sourceListingCount:partial.coverage.admitted, stage2Partial:partial.coverage});
             updateStage(section.portfolio, "actionables", {workflowSequence:displayedWorkflowSequence, stage2Partial:partial.coverage,
               partialNotice:partial.coverage.reason, recommendedStocks:0});
             await loadLatestIdleStageInfo();
+          } : undefined}
+          resumePartialThreat={displayedWorkflowSequence != null && canResumeSavedPartialNative(latestWorkflow, broker, displayedWorkflowSequence,
+            states[section.portfolio].swing.sourceRevision, states[section.portfolio].swing.workflowSequence,
+            states[section.portfolio].swing.stage2Partial?.status, Boolean(isBusy || hasActiveStage || savedActive)) ? async revisionId => {
+            const receipt = await scorecardApi(apiService, broker).resumePartialNative(displayedWorkflowSequence, revisionId);
+            await loadLatestIdleStageInfo();
+            return "Native Threat receipt " + receipt.native_request_id + " · " + receipt.native_status + " · saved analysis only";
           } : undefined}
           swingAssigned={swingAssigned} swingRemoval={swingAssigned ? {onSelect: () => void screenerSettings.remove("swing", "og"), disabled: isBusy || Boolean(savedActive) || screenerSettings.removing} : undefined}
           scorecardRemoval={id => ({onSelect: () => void scorecards.remove(id), disabled: !board || isBusy || Boolean(savedActive) || scorecards.removing})}

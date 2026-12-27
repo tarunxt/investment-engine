@@ -1,7 +1,7 @@
 """Private server-to-server relay. Gmail is a wake-up, never a credential."""
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from secrets import compare_digest
 from typing import Literal
 from uuid import UUID, uuid4
@@ -22,6 +22,7 @@ from . import native_threat as relay
 from .native_threat_evidence import (Publication, PublicationScope, RelayModel, NativeResearchRow, LOOKBACK, PRIMARY,
                                      host_group, evaluate)
 from .native_threat_model import NativeThreatRequest as Request
+from . import native_threat_engine as engine
 from .native_threat_proof import ATTEMPT_HEADER, BRANCH, DIGEST_PATTERN, HEADER, TOKEN_PATTERN, receipt_path, worker_digest
 
 router = APIRouter(prefix="/portfolio-threat-relay", tags=["native-threat-relay"])
@@ -41,10 +42,12 @@ class Ready(PublicationScope):
     # admitted route. No arbitrary URLs or additional recovery routes.
     collect_rows: list[str] | None = Field(default=None, min_length=1, max_length=8)
     research_rows: list[NativeResearchRow] | None = Field(default=None, min_length=1, max_length=12)
+    recover_rows: list[str] | None = Field(default=None, min_length=1, max_length=8)
+    resume_rows: list[str] | None = Field(default=None, min_length=1, max_length=8)
 
     @model_validator(mode="after")
     def checkpoint_kind(self):
-        if self.collect_rows is not None and self.research_rows is not None:
+        if sum(value is not None for value in (self.collect_rows, self.research_rows, self.recover_rows, self.resume_rows)) > 1:
             raise ValueError("Use one evidence checkpoint type at a time")
         return self
 
@@ -170,16 +173,21 @@ async def claim(body: Claim, response: Response, access: WorkerAccess = Depends(
             continue
         if not await relay.request_is_current(db, request):
             request.status, request.detail = "superseded", "The saved roster or accepted Stage 2 revision changed."
+            relay.record_stage_event(db, request, "threat.superseded", status="superseded")
             packets.append(relay.receipt(request, now))
             continue
         request.attempts += 1
         request.status, request.claimed_at = "running", now
         request.lease, request.lease_until = str(uuid4()), min(now + relay.LEASE_TIME, utc_stamp(request.expires_at))
+        relay.record_stage_event(db, request, "threat.claimed", status="running", started_at=now.isoformat(),
+                                 listings=len(request.roster), retry=request.attempts > 1)
         evidence = await relay.archived_evidence(db, request)
         rows = [{**row, "saved_primary_evidence": list(evidence.get((row["listing"], row["identity"]), {}).values())[:10]}
                 for row in request.roster]
         packets.append({**relay.receipt(request, now), "lease": request.lease, "lease_until": request.lease_until,
-                        "roster_digest": request.roster_digest, "rows": rows})
+                        "roster_digest": request.roster_digest, "rows": rows, "evidence_engine_protocol": engine.VERSION,
+                        "checkpointed_rows": sorted(set((request.result or {}).get("evidence_packet", {})) |
+                                                     set((request.result or {}).get("research_packet", {})))})
     await db.commit()
     return {"requests": packets}
 
@@ -196,6 +204,16 @@ async def require_publication_scope(db, request, body, now):
         raise HTTPException(409, request.detail)
 
 
+async def prior_documents(db, request, pending):
+    """Bounded owner/market history; no other account or old window qualification."""
+    cutoff = utc_stamp(request.requested_at)
+    previous = (await db.scalars(select(Request).where(Request.user_id == request.user_id, Request.market == request.market,
+        Request.id != request.id, Request.published_at.is_not(None), Request.published_at.between(cutoff - timedelta(days=1), cutoff))
+        .order_by(Request.published_at.desc()).limit(4))).all()
+    return engine.archive_documents([(r.id, utc_stamp(r.published_at), r.result) for r in previous],
+        market=request.market, cutoff=cutoff, identities={(r["listing"], r["identity"]) for r in pending if r["identity"]})
+
+
 @router.post("/requests/{request_id}/ready")
 async def ready(request_id: UUID, body: Ready, response: Response,
                 access: WorkerAccess = Depends(admitted_owner), db=Depends(get_async_db)):
@@ -203,9 +221,19 @@ async def ready(request_id: UUID, body: Ready, response: Response,
     now = datetime.now(UTC)
     request = await owned_request(db, access, request_id, lock=True)
     await require_publication_scope(db, request, body, now)
+    if body.resume_rows is not None:
+        keys = body.resume_rows
+        if len(set(keys)) != len(keys) or not set(keys) <= {r["row_id"] for r in request.roster}:
+            raise HTTPException(422, "Resume rows must match unique frozen rows.")
+        # Read-only recovery on the exact existing private claim. No network,
+        # new credential, other-request history, route or source qualification.
+        saved = request.result or {}
+        return {"request_id": str(request_id), **{kind: {k: saved.get(kind, {})[k] for k in keys if k in saved.get(kind, {})}
+                for kind in ("evidence_packet", "research_packet")}}
     if body.research_rows is not None:
         indexed = {row["row_id"]: row for row in request.roster}
         saved = dict((request.result or {}).get("research_packet", {}))
+        history = dict((request.result or {}).get("research_history", {}))
         seen = set()
         cutoff = utc_stamp(request.requested_at)
         for row in body.research_rows:
@@ -217,43 +245,106 @@ async def ready(request_id: UUID, body: Ready, response: Response,
             records = []
             for source in row.sources:
                 group = host_group(source.url, request.market)
+                native_context = bool(source.review_channel and engine.review_url_allowed(source.url, source.review_channel, request.market))
                 index_group = host_group(source.index_url, request.market) if source.index_url else None
                 in_window = source.published_at is not None and cutoff - LOOKBACK <= source.published_at <= cutoff
                 checked = utc_stamp(request.claimed_at) <= source.checked_at <= now and (source.published_at is None or source.published_at <= source.checked_at)
                 # Native observations are retained with explicit provenance.
                 # Never fetch submitted URLs, treat them as an official archive
                 # match, or permit one to create a critical alert.
-                records.append({**source.model_dump(mode="json"), "url": source.url if group else None,
+                records.append({**source.model_dump(mode="json"), "url": source.url if group or native_context else None,
                                 "index_url": source.index_url if index_group in PRIMARY[request.market] else None,
                                 "primary": group in PRIMARY[request.market],
-                                "eligible_context": bool(row.identity and group and in_window and checked),
+                                "eligible_context": bool(row.identity and (group or native_context) and in_window and checked),
                                 "window_match": in_window, "retrieval_match": checked,
                                 "verification": "native_research_only"})
+            reviews = [engine.review_record(review.model_dump(mode="json"), market=request.market,
+                       cutoff=cutoff, claimed_at=utc_stamp(request.claimed_at), now=now) for review in row.reviews]
+            if len({review["channel"] for review in reviews}) != len(reviews):
+                raise HTTPException(422, "Research review channels must be unique.")
             value = {"listing": row.listing, "identity": row.identity, "sources": records}
+            if reviews:
+                value["reviews"] = reviews
             value["digest"] = digest(value)
             if row.row_id in saved and saved[row.row_id]["digest"] != value["digest"]:
-                raise HTTPException(409, "Research checkpoint already exists for this row.")
+                previous = saved[row.row_id]
+                # One explicit append-only repair, scoped by the exact old digest.
+                # Preserve all original evidence and prevent replacing completed channels.
+                if row.row_id in history:
+                    if (row.base_digest == history[row.row_id]["digest"] and
+                            saved[row.row_id].get("repair_submission_digest") == value["digest"]):
+                        continue
+                    raise HTTPException(409, "Research repair already exists for this row.")
+                if row.base_digest != previous["digest"] or not engine.valid_packet(previous):
+                    raise HTTPException(409, "Research checkpoint already exists for this row.")
+                by_url = {(s.get("url"), s.get("published_at")): s for s in previous.get("sources", [])}
+                for source in records:
+                    key = (source.get("url"), source.get("published_at"))
+                    if key in by_url and by_url[key] != source:
+                        raise HTTPException(409, "Research repair would change an original observation.")
+                    by_url[key] = source
+                by_channel = {r["channel"]: r for r in previous.get("reviews", [])}
+                for review in reviews:
+                    old = by_channel.get(review["channel"])
+                    if old and old.get("coverage_recorded") and old != review:
+                        raise HTTPException(409, "Research repair would change an already recorded review.")
+                    by_channel[review["channel"]] = review
+                if len(by_url) > 12:
+                    raise HTTPException(422, "Research repair exceeds the row source limit.")
+                history[row.row_id] = previous
+                repair = {"listing": row.listing, "identity": row.identity, "sources": list(by_url.values()),
+                          "reviews": list(by_channel.values()), "base_digest": previous["digest"],
+                          "repair_submission_digest": value["digest"]}
+                value = {**repair, "digest": digest(repair)}
+            elif row.base_digest and row.row_id not in saved:
+                raise HTTPException(409, "Research repair requires an original checkpoint.")
             saved[row.row_id] = value
-        request.result = {**(request.result or {}), "research_packet": saved}
+        request.result = {**(request.result or {}), "research_packet": saved, "research_history": history}
+        relay.record_stage_event(db, request, "threat.research_checkpoint", status="running",
+                                 rows=len(seen), total_rows=len(saved), evidence_hash=digest([saved[key]["digest"] for key in sorted(seen)]))
         await db.commit()
-        return {"request_id": str(request_id), "research_digests": {key: saved[key]["digest"] for key in seen}}
-    if body.collect_rows is not None:
+        return {"request_id": str(request_id), "research_digests": {key: saved[key]["digest"] for key in seen},
+                "review_channels": {key: sorted(r["channel"] for r in saved[key].get("reviews", []) if r.get("coverage_recorded")) for key in seen}}
+    if body.collect_rows is not None or body.recover_rows is not None:
+        keys = body.collect_rows if body.collect_rows is not None else body.recover_rows
+        recovery = body.recover_rows is not None
         indexed = {row["row_id"]: row for row in request.roster}
-        if len(set(body.collect_rows)) != len(body.collect_rows) or any(key not in indexed for key in body.collect_rows):
+        if len(set(keys)) != len(keys) or any(key not in indexed for key in keys):
             raise HTTPException(422, "Evidence collection must match unique frozen rows.")
         # Save before native scoring; retry an identical batch without another
         # network read. The same claim and containment gate apply.
         saved = dict((request.result or {}).get("evidence_packet", {}))
-        pending = [indexed[key] for key in body.collect_rows if key not in saved]
+        history = dict((request.result or {}).get("evidence_history", {}))
+        if recovery and any(key not in saved for key in keys):
+            raise HTTPException(409, "Recovery requires an original checkpoint.")
+        pending = ([indexed[key] for key in keys if key not in history and engine.recoverable(saved[key])]
+                   if recovery else [indexed[key] for key in keys if key not in saved])
         if pending:
             from .native_threat_collection import collect
-            collected = await collect(request.market, pending, utc_stamp(request.requested_at))
+            cache = await prior_documents(db, request, pending)
+            options = {"reusable": cache} if cache else {}
+            if recovery:
+                options["recovery"] = {row["row_id"]: saved[row["row_id"]] for row in pending}
+            collected = await collect(request.market, pending, utc_stamp(request.requested_at), **options)
             await require_publication_scope(db, request, body, datetime.now(UTC))
+            if recovery:
+                for key, packet in collected.items():
+                    if key not in options["recovery"] or not engine.valid_packet(packet):
+                        raise HTTPException(409, "Recovery returned an invalid evidence packet.")
+                    before = saved[key]
+                    history[key] = before
+                    changed = {k: v for k, v in packet.items() if k != "digest"}
+                    changed["recovered_from_digest"] = before["digest"]
+                    collected[key] = {**changed, "digest": digest(changed)}
             saved.update(collected)
-            request.result = {**(request.result or {}), "evidence_packet": saved}
+            request.result = {**(request.result or {}), "evidence_packet": saved, "evidence_history": history}
+            relay.record_stage_event(db, request, "threat.evidence_checkpoint", status="running",
+                                     rows=len(pending), total_rows=len(saved))
         await db.commit()
-        return {"request_id": str(request_id), "evidence": {key: saved[key] for key in body.collect_rows if key in saved}}
-    request.status = "publishing"
+        return {"request_id": str(request_id), "evidence": {key: saved[key] for key in keys if key in saved}}
+    if request.status != "publishing":
+        request.status = "publishing"
+        relay.record_stage_event(db, request, "threat.publication_ready", status="publishing")
     await db.commit()
     return relay.receipt(request, now)
 
@@ -274,14 +365,21 @@ async def publish(request_id: UUID, body: Publication, response: Response,
         status, result = evaluate(request.roster, body, cutoff=utc_stamp(request.requested_at), now=now,
                                   archived=await relay.archived_evidence(db, request),
                                   evidence=(request.result or {}).get("evidence_packet"),
-                                  research=(request.result or {}).get("research_packet"))
+                                  research=(request.result or {}).get("research_packet"), genuine=True)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     if settings.native_threat_scheduler_identity:
         result["scheduler_identity"] = settings.native_threat_scheduler_identity
+    for key in ("evidence_history", "research_history"):
+        if (request.result or {}).get(key):
+            result[key] = request.result[key]
+    result["evidence_engine_version"] = engine.VERSION
     request.status, request.result, request.result_digest = status, result, result_digest
     request.detail = relay.FAILURES.get(body.failure)
     request.published_at = now
+    relay.record_stage_event(db, request, "threat.published", status=status, finished_at=now.isoformat(),
+                             assessed=result.get("assessed", 0), listings=len(request.roster),
+                             result_digest=result_digest, reason=body.failure)
     await db.commit()
     return relay.receipt(request, now)
 
@@ -291,4 +389,5 @@ async def read_receipt(request_id: UUID, response: Response, access: WorkerAcces
                        db=Depends(get_async_db)):
     response.headers["Cache-Control"] = "private, no-store"
     return relay.receipt(await owned_request(db, access, request_id), datetime.now(UTC))
+
 

@@ -25,6 +25,18 @@ class Observation(StrictModel):
 
 class PortfolioItem(Observation):
     severity: Literal["Urgent", "High", "Watch", "Information"]
+    # Optional editorial assessment. Existing context observations and old editions
+    # do not carry it; never infer immateriality from a missing impact or severity.
+    materiality: Literal["material", "immaterial", "unresolved"] | None = None
+    materiality_reason: Text | None = None
+
+    @model_validator(mode="after")
+    def validate_materiality(self):
+        if (self.materiality is None) != (self.materiality_reason is None):
+            raise ValueError("Materiality requires an explicit reason and classification")
+        if self.materiality == "immaterial" and self.severity in ("Urgent", "High"):
+            raise ValueError("High or urgent stored observations must remain visible")
+        return self
 
 
 class Feed(StrictModel):

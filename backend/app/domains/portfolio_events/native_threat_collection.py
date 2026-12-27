@@ -14,6 +14,8 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from .native_threat_evidence import LOOKBACK, PRIMARY, host_group
+from . import native_threat_engine as engine
+from copy import deepcopy
 
 INDIA = ZoneInfo("Asia/Kolkata")
 NSE = "https://www.nseindia.com/api/corporate-announcements"
@@ -379,22 +381,36 @@ def sec_identity_row(symbol, match, payload, proof):
             "identity_proof": proof}
 
 
-async def sec_identity_rows(requested):
+async def sec_identity_rows(requested, *, diagnostics=None):
     """Native periodic research only. Do not change saved broker/order registry.
 
     Within the isolated worker's deadline, independently confirm the exact
     ticker and exchange in the issuer submissions record; never infer a CIK
-    from a symbol, a company name, or a similarly named share class.
+    from a symbol, a company name, or a similarly named share class. Optional
+    reason codes remain in the owner-scoped frozen research roster.
     """
     results = {}
+    requested = sorted(set(requested))
+    diagnostics = diagnostics if diagnostics is not None else {}
+    diagnostics.update({key: "SEC exchange directory not verified" for key in requested})
     try:
         async with asyncio.timeout(17), httpx.AsyncClient(timeout=4,
                 headers={"User-Agent": "Cred-X Market Research (https://cred-x.in)"}, follow_redirects=False) as client:
             payload, directory_hash = await get_index(client, SEC_DIRECTORY)
             directory_checked = datetime.now(UTC).isoformat()
-            candidates = sec_identity_candidates(payload, sorted(set(requested)))
+            candidates = sec_identity_candidates(payload, requested)
+            queued = sorted({(symbol, match) for (_, symbol), match in candidates.items()})[:32]
+            waiting = set(queued)
+            for key in requested:
+                if key not in candidates:
+                    diagnostics[key] = "SEC directory has no unique exact ticker/venue candidate"
+                elif (key[1], candidates[key]) not in waiting:
+                    diagnostics[key] = "SEC issuer verification omitted by bounded candidate limit"
+                else:
+                    diagnostics[key] = "SEC issuer verification did not complete within bounded deadline"
             gate = asyncio.Semaphore(3)
             async def verify(symbol, match):
+                keys = [key for key, candidate in candidates.items() if key[1] == symbol and candidate == match]
                 async with gate:
                     await asyncio.sleep(.35)  # bounded request rate, no retries
                     try:
@@ -405,12 +421,18 @@ async def sec_identity_rows(requested):
                                  "issuer_sha256": issuer_hash, "issuer_checked_at": datetime.now(UTC).isoformat()}
                         if row := sec_identity_row(symbol, match, issuer, proof):
                             results[row["identity"]["instrument"]] = row
-                    except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, IndexError):
-                        pass
-            await asyncio.gather(*(verify(symbol, match) for symbol, match in
-                                  sorted({(symbol, match) for (_, symbol), match in candidates.items()})[:32]))
-    except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, IndexError, TimeoutError):
-        pass
+                            reason = "Exact SEC directory and issuer identity verified"
+                        else:
+                            reason = "SEC issuer CIK, ticker or venue did not match directory"
+                    except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, IndexError) as error:
+                        reason = "SEC issuer verification failed: " + failure_reason(error)
+                    for key in keys:
+                        diagnostics[key] = reason
+            await asyncio.gather(*(verify(symbol, match) for symbol, match in queued))
+    except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, IndexError, TimeoutError) as error:
+        for key in requested:
+            if diagnostics[key] == "SEC exchange directory not verified":
+                diagnostics[key] = "SEC exchange directory verification failed: " + failure_reason(error)
     return list(results.values())
 
 
@@ -468,7 +490,7 @@ async def collect_row(row, one, *, timeout=60):
         return {**progress, "gap": "Bounded primary index request timed out; retained available evidence."}
 
 
-async def collect(market, rows, cutoff):
+async def collect(market, rows, cutoff, *, reusable=None, recovery=None):
     """Collect fixed official indices, preserve gaps and verified publication metadata.
 
     The caller provides rows from the server-owned immutable roster. New index
@@ -480,6 +502,7 @@ async def collect(market, rows, cutoff):
     if market == "india":
         headers["Referer"] = "https://www.nseindia.com/"
     result = {}
+    reusable, recovery = reusable or {}, recovery or {}
     # A small bounded batch allows the native task to checkpoint before scoring.
     async with httpx.AsyncClient(timeout=5, headers=headers, follow_redirects=False) as client:
         master, sec_directory = {}, {}
@@ -503,9 +526,14 @@ async def collect(market, rows, cutoff):
         gate = asyncio.Semaphore(4)
 
         async def one(row, progress):
+            prior = recovery.get(row["row_id"])
+            if prior:
+                # Same exact request and frozen window. Seed previous successes
+                # before any directory or transport work can fail.
+                progress.update({k: deepcopy(prior.get(k, [])) for k in ("indices", "context_records", "context_checks")})
             listings = []
             if not identity_matches(market, row["listing"], row["identity"]):
-                return {"indices": [], "gap": "Exact listing identity unavailable."}
+                return {**progress, "gap": "Exact listing identity unavailable."}
             if market == "us":
                 security, _, _ = json.loads(row["identity"][3:]) if row["identity"].startswith("us:") else ("", "", "")
                 symbol = row["listing"].split(":", 1)[1]
@@ -523,7 +551,7 @@ async def collect(market, rows, cutoff):
                     listings.append(("SEC EDGAR", f"{SEC}CIK{cik:010}.json", cik))
             else:
                 if master.get(row["listing"], {}).get("isin") != row["identity"]:
-                    return {"indices": [], "gap": "Current exchange directory did not verify the frozen listing/ISIN."}
+                    return {**progress, "gap": "Current exchange directory did not verify the frozen listing/ISIN."}
                 start = (cutoff - LOOKBACK - timedelta(days=1)).astimezone(INDIA)
                 end = cutoff.astimezone(INDIA)
                 for channel in ("NSE", "BSE"):
@@ -551,7 +579,11 @@ async def collect(market, rows, cutoff):
                     # cancellation during extraction must not erase a download.
                     item["document_checked_at"] = datetime.now(UTC).isoformat()
                     item["retrieved_sha256"] = sha256(raw).hexdigest()
-                    if market == "us":
+                    reused = engine.reuse_excerpt(item, item["retrieved_sha256"], reusable)
+                    if reused:
+                        excerpt, request_id = reused
+                        item["excerpt_reused_from_request"] = request_id
+                    elif market == "us":
                         from app.domains.scorecards.us_market import filing_excerpt
                         excerpt = await asyncio.to_thread(filing_excerpt, raw)
                     else:
@@ -567,6 +599,7 @@ async def collect(market, rows, cutoff):
                     if isinstance(excerpt, str) and excerpt.strip():
                         item["excerpt"] = excerpt[:1500]
                         item["document_sha256"] = item["retrieved_sha256"]
+                        item.pop("document_error", None)
                     else:
                         item["document_error"] = "No readable factual excerpt"
                         # Do not imply verified document coverage from bytes alone.
@@ -575,7 +608,8 @@ async def collect(market, rows, cutoff):
 
             # Install an explicit incomplete placeholder for every expected
             # index before starting requests. A deadline cannot erase a channel.
-            progress["indices"] = [index_result(row, channel, url, datetime.now(UTC), cutoff, [], complete=False,
+            if not prior:
+                progress["indices"] = [index_result(row, channel, url, datetime.now(UTC), cutoff, [], complete=False,
                                                 reason="Index not verified before bounded row deadline")
                                    for channel, url, _ in listings]
 
@@ -585,7 +619,7 @@ async def collect(market, rows, cutoff):
                     # Release the shared gate between documents so a busy
                     # issuer cannot block other issuers' initial index reads.
                     async with gate:
-                        payload, fingerprint = await read_index_with_retry(client, url, errors)
+                        payload, fingerprint = (await get_index(client, url) if prior else await read_index_with_retry(client, url, errors))
                         checked = datetime.now(UTC)
                     receipt = sec_index(row, payload, identifier, checked, cutoff) if market == "us" else india_index(
                         row, payload, channel, identifier, url, checked, cutoff)
@@ -616,9 +650,34 @@ async def collect(market, rows, cutoff):
                         receipt["index_attempt_errors"] = errors
                     progress["indices"][position] = receipt
                     return receipt
-            indices = await asyncio.gather(*(read(i, *item) for i, item in enumerate(listings)))
+            if prior:
+                # One bounded targeted repair: do not refetch complete channels,
+                # unavailable/refused sources, or successful attachments. Only
+                # use URLs freshly resolved to the exact same listing mapping.
+                async def recover_index(position, previous):
+                    matches = [item for item in listings if item[:2] == (previous.get("channel"), previous.get("source_url"))]
+                    if len(matches) != 1 or not engine.recoverable_index(previous):
+                        return
+                    if previous.get("complete") and previous.get("response_sha256"):
+                        async def retry_docs():
+                            for item in previous.get("records", [])[:MAX_DOCUMENTS]:
+                                if not item.get("document_sha256") and engine.temporary_failure(item.get("document_error")):
+                                    async with gate:
+                                        await document(item)
+                        try:
+                            async with asyncio.timeout(30):
+                                await retry_docs()
+                        except TimeoutError:
+                            pass
+                        previous["documents_complete"] = all(item.get("document_sha256") for item in previous.get("records", []))
+                    else:
+                        await read(position, *matches[0])
+                await asyncio.gather(*(recover_index(i, item) for i, item in enumerate(progress["indices"])))
+                indices = progress["indices"]
+            else:
+                indices = await asyncio.gather(*(read(i, *item) for i, item in enumerate(listings)))
             context, context_checks = progress["context_records"], progress["context_checks"]
-            if market == "india" and (not indices or not all(i.get("complete") and i.get("documents_complete") for i in indices)):
+            if not prior and market == "india" and (not indices or not all(i.get("complete") and i.get("documents_complete") for i in indices)):
                 # Discover candidates only, scoped to the already verified BSE
                 # identity. The third-party mirror may be incomplete and cannot
                 # qualify a primary record or raise an alert.

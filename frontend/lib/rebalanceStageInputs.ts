@@ -1,4 +1,4 @@
-import type { IndMoneyUsThreatAnalysis, RunResponse, ZerodhaThreatAnalysis } from "@/types/api";
+import type { AutoRebalanceHistoryItemResponse, IndMoneyUsThreatAnalysis, RunResponse, ZerodhaThreatAnalysis } from "@/types/api";
 import type { SwingTradeMarket } from "@/lib/swingTrade";
 import { isAnalysisRunForStage } from "@/lib/rebalanceRunIdentity";
 
@@ -18,6 +18,39 @@ function invalidSource(detail: string): never {
 
 function validId(id: number) {
   return Number.isSafeInteger(id) && id > 0;
+}
+
+/**
+ * Offer the saved-source recovery control only for the exact terminal parent.
+ * The server independently verifies same-run receipts and writes a separate,
+ * analysis-only revision. A cancelled or active parent must never be resumed.
+ */
+export function canRecoverSavedStage2(
+  parent: Pick<AutoRebalanceHistoryItemResponse, "portfolio" | "sequence" | "status" | "completed_at"> | null | undefined,
+  portfolio: AutoRebalanceHistoryItemResponse["portfolio"],
+  sequence: number | null | undefined,
+  hasSourceRevision: boolean,
+  busy: boolean,
+): boolean {
+  return Boolean(parent && sequence != null && validId(sequence) &&
+    parent.portfolio === portfolio && parent.sequence === sequence &&
+    (parent.status === "failed" || parent.status === "interrupted") &&
+    parent.completed_at && Number.isFinite(Date.parse(parent.completed_at)) &&
+    !hasSourceRevision && !busy);
+}
+
+/** Existing partial revision: only the native receipt may be resumed, not the merge. */
+export function canResumeSavedPartialNative(
+  parent: Parameters<typeof canRecoverSavedStage2>[0],
+  portfolio: AutoRebalanceHistoryItemResponse["portfolio"],
+  sequence: number | null | undefined,
+  revision: number | null | undefined,
+  sourceSequence: number | null | undefined,
+  partialStatus: string | null | undefined,
+  busy: boolean,
+): boolean {
+  return revision != null && validId(revision) && sequence === sourceSequence && partialStatus === "partial" &&
+    canRecoverSavedStage2(parent, portfolio, sequence, false, busy);
 }
 
 function sourceKey(identity: RunJobIdentity | ThreatJobIdentity) {

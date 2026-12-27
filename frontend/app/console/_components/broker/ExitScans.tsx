@@ -9,6 +9,8 @@ import { NativeThreatRun, NativeThreatRows, ThreatEvidenceContext, type NativeTh
 import { formatDuration } from "@/components/shared/WorkflowStageTile";
 import { NativeThreatReceiptMetrics, nativeHoldingCoverage } from "@/components/shared/NativeThreatReceiptMetrics";
 import type { ProtectiveShadowProposal } from "@/lib/independentScorecards";
+import type { CoverageIndex, QualificationDiagnostics } from "@/lib/nativeThreatCoverageChecklist";
+import { ThreatCoverageChecklist } from "@/components/shared/ThreatCoverageChecklist";
 
 export type ExitMarket = "india" | "us";
 type Evidence = {
@@ -33,9 +35,12 @@ type NativeAssessment = {
   analysis: string; recorded_at: string; request_id: string;
   quality?: "complete" | "provisional" | "unassessed";
   coverage_gap?: string;
+  gap?: string;
+  identity_resolution_gap?: string;
   coverage_context?: ThreatContextRecord[];
   coverage_context_checks?: ThreatContextCheck[];
-  coverage_indices?: {channel: string; source_url: string; checked_at: string; complete: boolean; documents_complete?: boolean; reason: string}[];
+  coverage_indices?: CoverageIndex[];
+  qualification_diagnostics?: QualificationDiagnostics;
   sources: {url: string | null; published_at: string; checked_at: string; fact: string; archive_match: boolean; rejection?: string; excerpt?: string | null}[];
 };
 export type ExitCoverageRow = {
@@ -266,7 +271,7 @@ export function ExitScans({market}: {market: ExitMarket}) {
         {!!data.threat.frozen_rows?.length && <details className="space-y-2">
           <summary className="cursor-pointer font-medium">Saved native assessment report ({data.threat.frozen_rows.length} frozen rows)</summary>
           <p className="text-xs">Published {time(data.threat.frozen_receipt?.published_at ?? null)} · Receipt {data.threat.frozen_receipt?.request_id}. Native research identity does not change broker reconciliation or order eligibility.</p>
-          <NativeThreatRows rows={data.threat.frozen_rows}/>
+          <NativeThreatRows rows={data.threat.frozen_rows} market={market}/>
         </details>}
         <div className="overflow-x-auto"><table className="w-full min-w-[42rem] text-left text-sm">
           <thead className="bg-slate-50"><tr>{["Holding / listing identity","Threat Score","Recommendation","Assessment and evidence"].map(label=><th key={label} className="p-2">{label}</th>)}</tr></thead>
@@ -281,7 +286,7 @@ export function ExitScans({market}: {market: ExitMarket}) {
                 {row.threat_assessment.sources.map((source, index) => <p key={`${source.url}:${index}`}>
                   {source.fact}{source.excerpt && <span className="block">{source.excerpt}</span>} · {time(source.published_at)} · Checked {time(source.checked_at)} · {source.url?.startsWith("https://") && <a href={source.url} target="_blank" rel="noreferrer" className="underline">{source.archive_match ? "Archived primary evidence" : "Unqualified research source"}</a>}{source.rejection && <span> · {source.rejection}</span>}
                 </p>)}
-              </details><ThreatEvidenceContext records={row.threat_assessment.coverage_context} checks={row.threat_assessment.coverage_context_checks}/></div>}
+              </details><ThreatEvidenceContext records={row.threat_assessment.coverage_context} checks={row.threat_assessment.coverage_context_checks}/><ThreatCoverageChecklist market={market} row={{...row.threat_assessment, identity: row.identity}}/></div>}
               {row.filings.length > 0 && <details><summary>{row.filings.length} historical notices</summary>{row.filings.map((evidence, j) => <EvidenceDetails key={j} evidence={evidence}/>)}</details>}
               {!row.threat_assessment && !row.filings.length && "No matching saved evidence"}
             </td>

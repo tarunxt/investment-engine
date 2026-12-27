@@ -7,6 +7,7 @@ import re
 
 from sqlalchemy import extract, func, select, text, tuple_
 
+from app.domains.scorecards.india_tight_base_identity import archive_identities_on
 from app.domains.scorecards.market_archive import identity_matches, india_bar_sources, utc_stamp, version
 from app.domains.scorecards.market_archive_models import MarketDailyBar
 from app.domains.scorecards.technical_sources import session_calendar, verified_calendar_events
@@ -182,7 +183,9 @@ async def catch_up(sessions, client, cache, report, identities, max_attempts):
         status = "archive_unavailable"
         try:
             async with asyncio.timeout(30):
-                archive = await inputs.venue(client, venue, venue_identities[venue], day=close.date(),
+                schedule = {entry["session"]: entry["close_at"] for entry in report["venues"][venue]["sessions"]}
+                exact = archive_identities_on(venue_identities[venue], schedule, day)
+                archive = await inputs.venue(client, venue, exact, day=close.date(),
                                              force=item["status"] == "bars_missing")
                 if archive:
                     status = "archive_received"

@@ -106,14 +106,19 @@ async def add_us_holding_directory(owner, holdings, registry, now):
     return await add_us_input_directory(owner, {us_holding_key(holding) for holding in holdings}, registry, now)
 
 
-async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify_us_holdings=False, us_identity_roster=(), frozen_only=False, allow_retrospective_identity=False):
+async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify_us_holdings=False, us_identity_roster=(), frozen_only=False, allow_retrospective_identity=False, source_only=False):
     india = workflow.portfolio == "india"
     market = "india" if india else "us"
-    latest = uses_latest_snapshot(body, workflow.portfolio)
-    snap = await publication_snapshot(db, owner, workflow, body, latest=latest)
-    research_only = not india and valuation_only_partial(snap)
-    if not isinstance(snap.holdings, list) or len(snap.holdings) != snap.holdings_count or (not india and not research_only and (snap.parse_status != "parsed" or snap.reported_holdings_count not in (None, len(snap.holdings)))):
+    if source_only and (not frozen_only or body.snapshot_id is not None
+                        or body.captured_at is not None or body.verified_listings
+                        or workflow.status not in {"failed", "interrupted"} or workflow.completed_at is None):
+        raise HTTPException(409, "Candidate-only publication requires a terminal saved-source replay")
+    latest = not source_only and uses_latest_snapshot(body, workflow.portfolio)
+    snap = None if source_only else await publication_snapshot(db, owner, workflow, body, latest=latest)
+    research_only = snap is not None and not india and valuation_only_partial(snap)
+    if snap is not None and (not isinstance(snap.holdings, list) or len(snap.holdings) != snap.holdings_count or (not india and not research_only and (snap.parse_status != "parsed" or snap.reported_holdings_count not in (None, len(snap.holdings))))):
         raise HTTPException(422, "Incomplete holdings snapshot")
+    holdings = [] if source_only else snap.holdings
     selected = sorted(set(body.swing_job_ids))
     jobs = (await db.execute(select(Run, Job).join(RunJob, RunJob.run_id == Run.id).join(Job, Job.id == RunJob.job_id)
         .where(Run.user_id == owner, Job.user_id == owner, Job.id.in_(selected)).order_by(Job.id))).all()
@@ -167,7 +172,7 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
     if not india:
         from .us_merge_identity import normalized_key
 
-        held = {us_holding_key(holding) for holding in snap.holdings}
+        held = {us_holding_key(holding) for holding in holdings}
         requested = set(held)
         requested.update(normalized_key(dict(obs.source_values).get("exchange_symbol"),
                                         dict(obs.source_values).get("stock_symbol"))
@@ -215,7 +220,7 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
         if key in identity_sources:
             row["listing_identity_source"] = identity_sources[key]
         return row
-    for holding in snap.holdings:
+    for holding in holdings:
         if india:
             venue, symbol = holding.get("exchange"), (holding.get("tradingsymbol") or "").split(":")[-1]
         else:
@@ -281,11 +286,19 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
             row.update(units=None, settled=None, weight=None, value=None)
     for row in listings.values():
         row.update(currency="INR" if india else "USD", position_status="unknown" if row["units"] is None else "held" if row["units"] else "absent")
+    if source_only:
+        # Unknown is not a zero position or a portfolio of zero holdings.
+        for row in listings.values():
+            row.update(units=None, settled=None, average_cost=None, price=None,
+                       value=None, weight=None, position_status="unknown")
     if not india:
         from .us_merge_identity import reconciliation
 
-        identity_coverage = reconciliation(snap.holdings_count, listings.values(), unresolved)
-    captured = utc(snap.captured_at)
+        identity_coverage = reconciliation(snap.holdings_count, listings.values(), unresolved) if snap is not None else {
+            "status": "blocked", "holdings_expected": None, "holdings_resolved": 0,
+            "holdings_unresolved": None, "unresolved_candidate_listings": len(unresolved),
+            "blocker": "Stage 1 holdings unavailable; candidate research only"}
+    captured = utc(snap.captured_at) if snap is not None else None
     cash = None
     if not frozen_only and not research_only and not any(row["origin"] == "holding" for row in unresolved):
         if india:
@@ -298,14 +311,16 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
             cash = await read_verified_cash(owner, snap, captured)
     return {"version": 1, **({"listing_aliases": aliases} if aliases else {}), "owner_id":owner,"research_horizon_weeks": [2,12], "portfolio": workflow.portfolio, "sequence": workflow.sequence, "market": market,
             "currency": "INR" if india else "USD", "as_of": datetime.now(timezone.utc).isoformat(),
-            "verified_listings":corrections, "snapshot_id": snap.id, "snapshot_at": captured.isoformat(), "swing_job_ids": selected,
+            "verified_listings":corrections, "snapshot_id": snap.id if snap is not None else None, "snapshot_at": captured.isoformat() if captured else None, "swing_job_ids": selected,
+            **({"holdings_reconciliation": "unavailable", "analysis_only": True} if source_only else {}),
             **({"snapshot_selection": "latest"} if latest else {}),
             **({"identity_coverage": identity_coverage} if not india else {}),
             **({"retrospective_identity": {"original_completed_at": utc(workflow.completed_at).isoformat(),
                 "mode": "analysis-only; current identity corroboration, not historical proof",
                 "receipts": replay_receipts}} if replay_receipts else {}),
             **({"holdings_reconciliation": "valuation_only_partial", "holdings_warnings": list(snap.parse_warnings)} if research_only else {}),
-            "funds": {"type": "available_margin" if india else "wallet_balance", "value": snap.available_margin if india else None if research_only else snap.wallet_balance,"captured_at":captured.isoformat()},
+            "funds": {"type": "available_margin" if india else "wallet_balance", "value": None if snap is None else snap.available_margin if india else None if research_only else snap.wallet_balance,
+                      "captured_at": captured.isoformat() if captured else None},
             **({"spendable_cash": cash} if cash else {}),
             "stocks": sorted(listings.values(), key=lambda row: row["listing"]), "evidence": evidence, "unresolved": unresolved}
 

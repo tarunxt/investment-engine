@@ -762,7 +762,8 @@ test("failed enabled OG rule requests a separate partial analysis and stops norm
   assert.deepEqual(result.degradedRequests,[100]);
   assert.equal(result.publications.length,0);
   assert.equal(result.results.length,0);
-  assert.deepEqual(result.created.map(item=>item.stage),["swing"]);
+  assert.deepEqual(result.created.map(item=>item.stage),[]);
+  assert.match(result.errors[0].error,/Paid Swing not launched/);
   assert.match(result.errors[0].error,/PARTIAL \/ ANALYSIS-ONLY/);
   assert.match(result.errors[0].error,/directory timeout/);
 });
@@ -772,4 +773,60 @@ test("all-failed or unverified holdings block analysis-only publication and down
   assert.equal(result.publications.length,0);
   assert.equal(result.results.length,0);
   assert.match(result.errors[0].error,/All screeners failed or exact holdings unavailable/);
+});
+
+test("partial mandatory US rule receipt stops a new paid Swing", async () => {
+  const result = await executeWorkflow({ruleScreenStatus:"partial",partialRecovery:true});
+  assert.deepEqual(result.created.map(item=>item.stage),[]);
+  assert.deepEqual(result.degradedRequests,[100]);
+  assert.match(result.errors[0].error,/Paid Swing not launched/);
+});
+
+test("terminal saved Stage 2 recovery is available for interrupted and failed exact-market parents only", () => {
+  for (const portfolio of ["india", "indmoney_us"]) {
+    const parent = { portfolio, sequence: 194, status: "interrupted", completed_at: timestamp };
+    const allowed = (p = parent, seq = 194, existing = false, busy = false) =>
+      inputs.canRecoverSavedStage2(p, portfolio, seq, existing, busy);
+    assert.equal(allowed(), true);
+    assert.equal(allowed({ ...parent, status: "failed" }), true);
+    for (const status of ["cancelled", "completed", "queued", "processing", "partial", "running", "pending", "unknown"]) {
+      assert.equal(allowed({ ...parent, status }), false, status);
+    }
+    for (const completed_at of [null, undefined, "", "invalid"]) {
+      assert.equal(allowed({ ...parent, completed_at }), false);
+    }
+    assert.equal(allowed({ ...parent, portfolio: portfolio === "india" ? "indmoney_us" : "india" }), false);
+    assert.equal(allowed(parent, 193), false);
+    assert.equal(allowed(parent, null), false);
+    assert.equal(allowed(parent, 0), false);
+    assert.equal(allowed(parent, 194, true), false);
+    assert.equal(allowed(parent, 194, false, true), false);
+    assert.equal(allowed(null), false);
+  }
+  const dashboard = read("../app/console/dashboard/_components/RebalanceWorkflowSections.tsx");
+  assert.match(dashboard, /recoverPartial=\{displayedWorkflowSequence != null && canRecoverSavedStage2\(latestWorkflow, broker, displayedWorkflowSequence,[\s\S]*?Boolean\(isBusy \|\| hasActiveStage \|\| savedActive\)\) \? async \(\) => \{\s*const partial = await scorecardApi\(apiService, broker\)\.degradedMerge\(displayedWorkflowSequence\)/);
+});
+
+
+test("existing partial native resume requires exact saved revision and terminal same-run boundary", () => {
+  for (const portfolio of ["india", "indmoney_us"]) {
+    const parent = { portfolio, sequence: 194, status: "interrupted", completed_at: timestamp };
+    const resume = (p = parent, sequence = 194, revision = 100, sourceSequence = 194, status = "partial", busy = false) =>
+      inputs.canResumeSavedPartialNative(p, portfolio, sequence, revision, sourceSequence, status, busy);
+    assert.equal(resume(), true);
+    assert.equal(resume({...parent,status:"failed"}), true);
+    for (const state of ["cancelled", "completed", "running", "queued", "partial"]) assert.equal(resume({...parent,status:state}),false);
+    assert.equal(resume(parent,194,0),false);
+    assert.equal(resume(parent,194,100,193),false);
+    assert.equal(resume(parent,194,100,194,"completed"),false);
+    assert.equal(resume(parent,194,100,194,"partial",true),false);
+    assert.equal(resume({...parent,portfolio:portfolio === "india" ? "indmoney_us" : "india"}),false);
+    assert.equal(resume({...parent,completed_at:null}),false);
+  }
+  const api = read("../lib/independentScorecards.ts");
+  assert.match(api, /resumePartialNative:[\s\S]*?degraded-merge\?resume_native_revision_id=/);
+  const dashboard = read("../app/console/dashboard/_components/RebalanceWorkflowSections.tsx");
+  assert.match(dashboard, /resumePartialThreat=\{[\s\S]*?\.resumePartialNative\(displayedWorkflowSequence, revisionId\)/);
+  const ledger = read("../components/shared/WorkflowStageLedger.tsx");
+  assert.match(ledger, /partial && resumePartialThreat && mergeInfo\?\.sourceRevision != null/);
 });

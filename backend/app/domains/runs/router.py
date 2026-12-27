@@ -852,10 +852,28 @@ async def get_auto_rebalance_events(
     portfolio: Literal["india", "indmoney_us"], sequence: int, response: Response,
     before: str | None = Query(default=None, max_length=120),
     limit: int = Query(default=50, ge=1, le=100),
+    search: str | None = Query(default=None, max_length=100),
+    stage: str | None = Query(default=None, max_length=48),
+    source_filter: Literal["workflow", "provider"] | None = Query(default=None),
+    severity_filter: Literal["info", "warning", "error"] | None = Query(default=None),
+    provider_filter: str | None = Query(default=None, max_length=64),
+    error_code: str | None = Query(default=None, max_length=64),
+    retry_only: bool = Query(default=False),
+    since: datetime | None = Query(default=None),
+    until: datetime | None = Query(default=None),
+    sanitized: bool = Query(default=False),
     db: AsyncSession = Depends(get_async_db), current_user: User = Depends(get_current_user),
 ):
     response.headers["Cache-Control"] = "private, no-store"
-    return await workflow_events.list_events(db, current_user.id, portfolio, sequence, before, limit)
+    page = await workflow_events.list_events(db, current_user.id, portfolio, sequence, before, limit,
+                                              search=search, stage=stage, source_filter=source_filter,
+                                              severity_filter=severity_filter, provider_filter=provider_filter,
+                                              error_code=error_code, retry_only=retry_only, since=since, until=until)
+    if sanitized:
+        from app.domains.runs.log_export import safe_export_details
+        page["items"] = [{**event, "details": safe_export_details(event["details"])} for event in page["items"]]
+        page["sanitized"] = True
+    return page
 
 
 @router.post("/auto-rebalance-history/{portfolio}/{sequence}/events", status_code=204,
@@ -991,6 +1009,30 @@ async def update_auto_rebalance_stage(
     if not workflow:
         raise HTTPException(404, detail="Auto-rebalance run not found")
     stage_record = next((item for item in workflow.stages if item.stage == stage), None)
+    # A browser's disappearance is not evidence that a detached worker has
+    # stopped. Reject premature interruption before modifying any audit row.
+    # Manual cancellation remains available via the dedicated cancel route.
+    if body.status == "interrupted" and workflow.status in AUTO_REBALANCE_ACTIVE_STATUSES:
+        from app.domains.scorecards.screener_runs import ACTIVE_ACTIONS
+
+        live_screen = await db.scalar(select(ActivityLog.id).where(
+            ActivityLog.user_id == current_user.id, ActivityLog.resource_id == workflow.id,
+            ActivityLog.action.in_(ACTIVE_ACTIONS),
+        ).limit(1))
+        live_run = await db.scalar(select(Run.id).where(
+            Run.user_id == current_user.id, Run.auto_rebalance_portfolio == portfolio,
+            Run.auto_rebalance_sequence == sequence, Run.status.in_(JobStatus.active()),
+        ).limit(1))
+        live_job = await db.scalar(select(Job.id).where(
+            Job.user_id == current_user.id, Job.status.in_(JobStatus.active()),
+            ((Job.auto_rebalance_portfolio == portfolio) & (Job.auto_rebalance_sequence == sequence))
+            | Job.id.in_(select(RunJob.job_id).join(Run, Run.id == RunJob.run_id).where(
+                Run.user_id == current_user.id, Run.auto_rebalance_portfolio == portfolio,
+                Run.auto_rebalance_sequence == sequence,
+            )),
+        ).limit(1))
+        if any(child is not None for child in (live_screen, live_run, live_job)):
+            raise HTTPException(409, detail="Workflow has active worker receipts; browser interruption is not a terminal result.")
     previous_stage = workflow_events.stage_facts(stage_record) if stage_record is not None else {}
     previous_workflow = (workflow.status, workflow.current_stage)
     existing_status = stage_record.status.lower() if stage_record else "queued"
@@ -1113,13 +1155,19 @@ async def update_auto_rebalance_stage(
             and status in {"completed", "partial"} and existing_status not in AUTO_REBALANCE_TERMINAL_STATUSES):
         from app.domains.mails.completion_events import add_completion_event
         from app.domains.mails.completion_preferences import STOCK_STAGES, stock_segment
-        add_completion_event(db, user_id=current_user.id, payload={
+        # Preserve the existing NULL resource_id for stage notices: the
+        # overall notice has its own resource_id-based deduplication contract.
+        outbox = add_completion_event(db, user_id=current_user.id, payload={
             "schema_version": 1, "segment": stock_segment(portfolio), "stage": stage,
+            "workflow_id": workflow.id, "workflow_sequence": workflow.sequence,
             "label": dict(STOCK_STAGES)[stage],
             "run_id": str(stage_record.run_id or f"{portfolio}:{sequence}"),
             "completed_at": stage_record.completed_at.isoformat(),
             "summary": f"{workflow.label}: {status}",
         })
+        await db.flush()
+        workflow_events.record(db, workflow.id, "notification.queued", stage,
+                               record_id=outbox.id, status="queued", run_id=stage_record.run_id)
     current_stage = workflow_events.stage_facts(stage_record)
     if current_stage != previous_stage:
         workflow_events.record(db, workflow.id, "stage.updated", stage,
@@ -1321,8 +1369,9 @@ async def queue_auto_rebalance_completion_email(
         await redis.aclose()
     if legacy_queued:
         return {"status": "already_queued"}
-    add_completion_event(db, user_id=current_user.id, resource_id=workflow.id, payload={
+    outbox = add_completion_event(db, user_id=current_user.id, resource_id=workflow.id, payload={
         "schema_version": 1, "kind": "auto_rebalance_success",
+        "workflow_id": workflow.id, "workflow_sequence": workflow.sequence,
         "segment": "zerodha" if body.portfolio == "india" else "indmoney",
         "stage": "overall", "label": "Overall completion",
         "run_id": f"{body.portfolio}:{body.sequence}", "portfolio": body.portfolio,
@@ -1330,6 +1379,9 @@ async def queue_auto_rebalance_completion_email(
         "total_cost_inr": body.total_cost_inr, "total_llm_time": body.total_llm_time,
         "stages_completed": completed_stages,
     })
+    await db.flush()
+    workflow_events.record(db, workflow.id, "notification.queued", "overall",
+                           record_id=outbox.id, status="queued")
     await db.commit()
     return {"status": "queued"}
 
@@ -1340,12 +1392,15 @@ async def create_run(
     db: AsyncSession = Depends(get_async_db),
     current_user: User = Depends(get_current_user),
 ):
+    if body.workflow_screen_ids is not None and not body.workflow_swing:
+        raise HTTPException(422, detail="Workflow screener admission requires a reserved Swing workflow.")
     if body.workflow_swing:
-        if body.auto_rebalance_portfolio != "india" or not body.auto_rebalance_sequence:
-            raise HTTPException(422, detail="Workflow Swing requires a reserved India sequence.")
+        portfolio = body.auto_rebalance_portfolio
+        if portfolio not in {"india", "indmoney_us"} or not body.auto_rebalance_sequence:
+            raise HTTPException(422, detail="Workflow Swing requires a reserved market sequence.")
         parent = await db.scalar(select(AutoRebalanceWorkflow).where(
             AutoRebalanceWorkflow.user_id == current_user.id,
-            AutoRebalanceWorkflow.portfolio == "india",
+            AutoRebalanceWorkflow.portfolio == portfolio,
             AutoRebalanceWorkflow.sequence == body.auto_rebalance_sequence,
         ).with_for_update())
         if not parent:
@@ -1353,13 +1408,17 @@ async def create_run(
         if body.auto_rebalance_label != f"{parent.label} (Swing Scan)":
             raise HTTPException(409, detail="Swing label does not match the reserved workflow.")
         prior = await db.scalar(select(Run.id).where(
-            Run.user_id == current_user.id, Run.auto_rebalance_portfolio == "india",
+            Run.user_id == current_user.id, Run.auto_rebalance_portfolio == portfolio,
             Run.auto_rebalance_sequence == parent.sequence, Run.auto_rebalance_label == body.auto_rebalance_label,
         ).order_by(Run.id))
         if prior:
             return await PostgresRunRepository(db).get(prior)
         if parent.status in AUTO_REBALANCE_TERMINAL_STATUSES:
             raise HTTPException(409, detail="This workflow has already ended.")
+        if body.workflow_screen_ids is not None:
+            from app.domains.scorecards.workflow_screeners import ensure_swing_screeners_ready
+
+            await ensure_swing_screeners_ready(db, current_user.id, parent.id, portfolio, body.workflow_screen_ids)
     for t in body.targets:
         if not ProviderFactory.supports(t.provider):
             raise HTTPException(400, detail=f"Unsupported provider: '{t.provider}'")

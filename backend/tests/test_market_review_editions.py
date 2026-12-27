@@ -272,3 +272,50 @@ def test_periodic_roster_reuse_is_exact_and_cutoff_bounded():
                      {"published_at": cutoff + timedelta(seconds=1)}, {"published_at": None},
                      {"requested_at": cutoff + timedelta(seconds=1)}, {"roster_digest": "altered"}]:
         assert not periodic_registry_entries([SimpleNamespace(**{**original, **override})], "exact", 3, cutoff)
+
+
+
+def test_portfolio_materiality_retains_context_and_fails_closed(monkeypatch):
+    from fastapi import HTTPException
+    from app.domains.dashboard import market_review_context
+    from app.domains.dashboard.market_review_v2 import PortfolioItem, Portfolio
+
+    stamp = "2024-06-08T06:00:00+05:30"
+    original = dict(subject="NSE:FIXTURE", severity="Information", fact="Routine filing",
+                    interpretation="Administrative notice", uncertainty="None identified",
+                    as_of=stamp, sources=["https://example.com/filing"])
+    legacy = PortfolioItem.model_validate(original)
+    assert legacy.materiality is None
+    routine = {**original, "impact": "Neutral", "materiality": "immaterial",
+               "materiality_reason": "Routine administrative change, no significant implication"}
+    assert PortfolioItem.model_validate(routine).materiality == "immaterial"
+    for bad in [
+        {**routine, "materiality_reason": None},
+        {**routine, "materiality": None},
+        {**routine, "materiality_reason": " "},
+        {**routine, "materiality": "unknown"},
+        {**routine, "severity": "Urgent"},
+        {**routine, "severity": "High"},
+    ]:
+        with pytest.raises(ValidationError):
+            PortfolioItem.model_validate(bad)
+    assert PortfolioItem.model_validate({**routine, "severity": "High", "materiality": "unresolved"}).materiality == "unresolved"
+
+    base = dict(captured_at=stamp, freshness="current", holdings_count=1,
+                listings=["NSE:FIXTURE"], checked={}, coverage="partial",
+                coverage_note="Fixture", notifications={"status": "checked", "as_of": stamp, "detail": "Ledger only"},
+                threats={"status": "partial", "as_of": stamp, "detail": "Incomplete"}, items=[original])
+    actual = Portfolio.model_validate(base).model_dump()
+    async def context(*args):
+        return actual
+    monkeypatch.setattr(market_review_context, "market_context", context)
+
+    def submitted(items):
+        p = Portfolio.model_validate({**base, "items": items})
+        return SimpleNamespace(portfolios=SimpleNamespace(india=p, us=p), cutoff=datetime.fromisoformat(stamp))
+
+    asyncio.run(api.verify_archived_inputs(None, 1, submitted([routine])))
+    for items in [[], [{**routine, "fact": "Changed original fact"}]]:
+        with pytest.raises(HTTPException) as error:
+            asyncio.run(api.verify_archived_inputs(None, 1, submitted(items)))
+        assert error.value.status_code == 409

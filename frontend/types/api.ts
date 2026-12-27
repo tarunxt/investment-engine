@@ -946,6 +946,7 @@ export interface OutputSourceJobReference {
 
 export interface RunCreate {
   workflow_swing?: boolean;
+  workflow_screen_ids?: string[];
   recommendation_audit?: import("./recommendationAudit").AuditRunContext;
   prompt: string;
   targets: RunModelTarget[];

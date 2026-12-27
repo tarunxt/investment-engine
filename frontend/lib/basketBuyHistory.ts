@@ -302,8 +302,8 @@ export function basketBrokerBuyCoverage(
 
 type PartialUsFinal = {
   id: number | null; revision_id: number; sequence: number; analysis_only?: boolean;
-  snapshot_id?: number; snapshot_at?: string;
-  stage2_coverage?: {status: string; analysis_only: boolean; holdings: number};
+  snapshot_id?: number | null; snapshot_at?: string | null;
+  stage2_coverage?: {status: string; analysis_only: boolean; holdings: number | null; holdings_available?: boolean};
   rows: (FrozenUsHolding & {trade_eligible?: boolean; suggested_units: number | null})[];
 };
 export type PartialUsBuyHistoryReceipt = {
@@ -319,6 +319,7 @@ export function partialUsBuyHistoryReceipt(final: PartialUsFinal, snapshot: BuyH
   if (final.analysis_only !== true || !positiveId(final.id) || !positiveId(final.revision_id) ||
       !positiveId(final.sequence) || (expectedSequence !== undefined && final.sequence !== expectedSequence) ||
       final.stage2_coverage?.status !== "partial" || final.stage2_coverage.analysis_only !== true ||
+      final.stage2_coverage.holdings_available === false ||
       !Array.isArray(final.rows) || final.rows.some(row => row.trade_eligible !== false ||
         (row.suggested_units !== null && row.suggested_units !== 0)) ||
       !snapshot || !("parse_status" in snapshot) || snapshot.parse_status !== "parsed" ||
