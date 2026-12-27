@@ -594,6 +594,66 @@ def test_native_evidence_receipt_allows_bounded_no_signal_and_keeps_partial_unkn
     assert evaluate_row(row, report, market=market, cutoff=NOW, now=NOW, archived={}, evidence=stale)["score"] is None
 
 
+@pytest.mark.parametrize("market, listing, identity, channels, url", [
+    ("india", "NSE:ABC", ISIN, ("NSE", "BSE"), "https://nsearchives.nseindia.in/corporate/fixture.pdf"),
+    ("us", "NASDAQ:ABC", US_IDENTITY, ("SEC EDGAR",), "https://www.sec.gov/Archives/edgar/data/123/fixture.htm"),
+])
+def test_native_unassessed_matched_filings_explain_actual_assessment_gap(market, listing, identity, channels, url):
+    from app.domains.portfolio_events.native_threat_evidence import evaluate
+
+    row = {"row_id": "1", "listing": listing, "identity": identity, "held": True}
+    at = (NOW - timedelta(hours=1)).isoformat()
+    citation = {"url": url, "published_at": at, "checked_at": NOW.isoformat(),
+                "fact": "Routine ownership disclosure, with no verified exit event."}
+    record = {"listing": listing, "identity": identity, "source_url": url, "published_at": at,
+              "received_at": NOW.isoformat(), "reason": citation["fact"], "document_sha256": "b" * 64}
+    indices = [{"listing": listing, "identity": identity, "channel": channel,
+                "window_start": (NOW - timedelta(days=7)).isoformat(), "window_end": NOW.isoformat(),
+                "checked_at": NOW.isoformat(), "response_sha256": "a" * 64,
+                "complete": True, "documents_complete": True, "records": [record] if i == 0 else []}
+               for i, channel in enumerate(channels)]
+    packet = {"digest": "c" * 64, "indices": indices}
+    data = submitted({"rows": [row]}, recommendation="Monitor", source=citation)
+    data.update(coverage_digest=packet["digest"], likelihood=None, impact=None, confidence=None,
+                reviewed_channels=["issuer_ir"])
+    cases = [
+        (data, packet, True, "Bounded official indices and documents verified",
+         ["Assessment confidence not submitted", "Assessment likelihood not submitted",
+          "Assessment impact not submitted", "Independent review not declared for: independent_news, regulators"]),
+        (dict(data, coverage_digest=None), packet, True, "Bounded official indices and documents verified",
+         ["Coverage digest missing or mismatched"]),
+        (dict(data, sources=[], coverage_digest=None), packet, False, "Bounded official indices and documents verified",
+         ["No submitted citation matched a retained primary publication", "Coverage digest missing or mismatched"]),
+        (dict(data, sources=[], coverage_digest=None), {**packet, "indices": [{**i, "records": []} for i in indices]},
+         False, "Bounded official indices and documents verified",
+         ["Bounded official indices contain no in-window documents to cite", "Coverage digest missing or mismatched"]),
+        (data, {**packet, "indices": [{**i, "complete": False} for i in indices]}, True,
+         "Matched primary publications retained", ["Assessment impact not submitted"]),
+        (dict(data, recommendation="No Exit Signal", impact=0, confidence="medium", likelihood=1,
+              coverage_digest=None), packet, True, "Bounded official indices and documents verified",
+         ["Coverage digest missing or mismatched"]),
+        (dict(data, sources=[]), {}, False, "No matching primary publication", ["Assessment impact not submitted"]),
+    ]
+    for submission, coverage, matched, prefix, reasons in cases:
+        report = SimpleNamespace(rows=[Assessment.model_validate(submission)], market=market, failure=None)
+        status, receipt = evaluate([row], report, cutoff=NOW, now=NOW, archived={}, evidence={"1": coverage})
+        saved = receipt["rows"][0]
+        assert status == "unverified" and saved["quality"] == "unassessed"
+        assert saved["recommendation"] == "Unverified" and saved["score"] is None and "alert" not in saved
+        assert any(s.get("archive_match") for s in saved["sources"]) is matched
+        assert saved["analysis"].startswith(prefix)
+        assert all(reason in saved["analysis"] for reason in reasons)
+        if matched:
+            assert "No matching primary publication" not in saved["analysis"]
+    # Preserve the model's explicit Unverified result and event-score path.
+    explicit = evaluate_row(row, Assessment.model_validate(dict(data, recommendation="Unverified")),
+                            market=market, cutoff=NOW, now=NOW, archived={}, evidence=packet)
+    assert explicit["analysis"] == data["analysis"] and explicit["score"] is None
+    scored = evaluate_row(row, Assessment.model_validate(dict(data, likelihood=2, impact=3, confidence="medium")),
+                          market=market, cutoff=NOW, now=NOW, archived={}, evidence=packet)
+    assert scored["score"] == 24 and "alert" not in scored
+
+
 def test_bpcl_fixture_window_uses_broadcast_not_filename_and_keeps_context():
     from app.domains.portfolio_events.native_threat_collection import india_index
 
