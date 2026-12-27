@@ -171,6 +171,12 @@ async def publish(db, parent, base, request, filename, raw, as_of, rows):
     preferences = request.data.get("rule_preferences") or {}
     if set(preferences) != set(RULES):
         raise HTTPException(409, "Four frozen deterministic rule configurations are required.")
+    # A blank CSV row is not proof that same-run saved evidence disappeared.
+    # Keep the original row observation and its own receipt, not a fabricated
+    # current value. Only analysis-only held listings are eligible.
+    from .held_parameter_recovery import recover as recover_held
+    held_evidence = await recover_held(db, parent.user_id, base.manifest, rows)
+    rows = {**rows, **held_evidence}
     coverage = assess(base.manifest, rows)
     manifest = {**base.manifest, "as_of": as_of,
         "run_parameters": {"sources": selected_sources(base.manifest), "eligible": len(rows),

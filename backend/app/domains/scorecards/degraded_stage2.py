@@ -522,6 +522,9 @@ async def recover(db, user, workflow):
         manifest["us_og_rule_capture"] = True
     sources = selected_sources(manifest)
     rows = seed_rows(manifest, sources)
+    from .held_parameter_recovery import recover as recover_held
+    held_evidence = await recover_held(db, owner, manifest, rows)
+    rows.update(held_evidence)
     manifest["run_parameters"] = {"sources": sources, "eligible": len(manifest["stocks"]), "rows": rows,
                                   "input_coverage": assess(manifest, rows)}
     configured = await board.read_board(db, owner, portfolio)

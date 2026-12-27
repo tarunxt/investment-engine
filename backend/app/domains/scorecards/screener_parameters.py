@@ -203,7 +203,13 @@ def dataset(manifest):
         if len(swing_warnings) > 5:
             warnings.append(f"{len(swing_warnings) - 5} additional Swing listings require verification.")
     return {"columns": list(headers), "name_column": 0, "rows": rows, "warnings": warnings, "tabs": tabs,
-            "blank_values": blanks, "holdings_as_of": manifest["snapshot_at"], "upload": parameters.get("csv")}
+            "blank_values": blanks, "holdings_as_of": manifest["snapshot_at"], "upload": parameters.get("csv"),
+            "same_run_held_evidence": [
+                {"listing": listing, "as_of": stored[listing]["as_of"],
+                 "source_reference": stored[listing]["source_reference"],
+                 "portfolio_upload_id": stored[listing]["portfolio_upload_id"]}
+                for listing in sorted(stored) if stored[listing].get("evidence_only") is True
+                and stored[listing].get("source_reference")]}
 
 
 def upload_rows(manifest, headers, body):
