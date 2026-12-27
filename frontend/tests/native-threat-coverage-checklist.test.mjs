@@ -58,3 +58,6 @@ for(const market of ['india','us']) test(market+' explicit genuine coverage gaps
   assert.equal(find(checks,'Independent news').state,'Incomplete');
   assert.equal(find(checks,'Genuine evidence coverage').state,'Incomplete');
 });
+
+// Shared Exit Scans projection: run with existing native threat dashboard suite.
+import "./exit-scan-summary.test.mjs";

@@ -10,6 +10,7 @@ import { formatDuration } from "@/components/shared/WorkflowStageTile";
 import { NativeThreatReceiptMetrics, nativeHoldingCoverage } from "@/components/shared/NativeThreatReceiptMetrics";
 import type { ProtectiveShadowProposal } from "@/lib/independentScorecards";
 import type { CoverageIndex, QualificationDiagnostics } from "@/lib/nativeThreatCoverageChecklist";
+import { ExitScanSummaryTiles, HoldingTechnicalReferences } from "./ExitScanSummaryTiles";
 import { ThreatCoverageChecklist } from "@/components/shared/ThreatCoverageChecklist";
 
 export type ExitMarket = "india" | "us";
@@ -43,6 +44,7 @@ type NativeAssessment = {
   qualification_diagnostics?: QualificationDiagnostics;
   sources: {url: string | null; published_at: string; checked_at: string; fact: string; archive_match: boolean; rejection?: string; excerpt?: string | null}[];
 };
+export type ReferenceGroup = {input_revision?: number; receipt_id?: number | null; research_receipt_id?: number; projection_only?: boolean; reason?: string; proposals: Record<string, ProtectiveShadowProposal>};
 export type ExitCoverageRow = {
   listing: string; identity: string | null; units: number | null; holding_status: string;
   technical_status: string; threat_status: string; risk_exit_status: string;
@@ -52,11 +54,13 @@ export type ExitCoverageRow = {
   identity_reason: string | null;
   events?: RiskEvent[]; active_level_revision?: number; level_effective_at?: string; initial_level?: number | null; previous_level?: number | null;
   level_evidence?: {support: string; support_date: string; atr14: string; tick: string; baseline_kind: string; selection_reason: string; input_revision: string; shadow_receipt: string};
-  quote_at?: string | null; last_checked_at?: string | null; technical_reason?: string | null;
-  shadow_proposals?: {input_revision: number; research_receipt_id?: number; projection_only?: boolean; reason?: string; proposals: Record<string, ProtectiveShadowProposal>};
+  last_verified_ltp?: number; previous_level_revision?: number | null; previous_level_effective_at?: string | null; quote_at?: string | null; last_checked_at?: string | null; technical_reason?: string | null;
+  shadow_proposals?: ReferenceGroup;
+  saved_reference_candidates?: ReferenceGroup[]; archive_references?: ReferenceGroup; reference_gap?: string | null;
 };
-type Track = {status: string; blocker: string | null; assessed: number; legacy_checked_at: string | null; next_scheduled_run?: string | null; ledger?: string; fresh_observations?: number; current_reviewed_levels?: number; receipt?: NativeThreatReceipt | null; frozen_receipt?: NativeThreatReceipt; frozen_rows?: NativeThreatAssessment[]};
-type ExitCoverage = {
+export type PeriodicSummary = {observed_at: string; next_scheduled_run?: string | null; receipt?: NativeThreatReceipt | null; last_publication?: NativeThreatReceipt | null; publication_matches_capture: boolean; publication_urgent_holdings?: number | null; detail?: string | null};
+export type Track = {status: string; blocker: string | null; assessed: number; legacy_checked_at: string | null; next_scheduled_run?: string | null; ledger?: string; fresh_observations?: number; current_reviewed_levels?: number; receipt?: NativeThreatReceipt | null; frozen_receipt?: NativeThreatReceipt; frozen_rows?: NativeThreatAssessment[]; worker_enabled?: boolean; recovery_contained?: boolean; observed_at?: string; periodic?: PeriodicSummary; reference_archive?: {status: string; observed_at: string; detail?: string}; session_reference?: {state: string; source: string; next_open_at?: string | null}};
+export type ExitCoverage = {
   market: ExitMarket; mode: string; capture_key: string | null; captured_at: string | null;
   capture_valid: boolean; shadow_input_revision?: number; expected_holdings: number; reconciled_holdings: number; unaccounted_holdings: number;
   shadow_research?: {receipt_id: number; total_rows: number; expected_holdings: number; reconciled_holdings: number; rounded_holdings: number; arithmetic_holdings: number};
@@ -65,17 +69,17 @@ type ExitCoverage = {
   native_threat_alerts?: NativeThreatAlert[];
 };
 
-export function useExitCoverage(market: ExitMarket, enabled = true, refresh = 0) {
+export function useExitCoverage(market: ExitMarket, enabled = true, refresh = 0, technicalReferences = false) {
   const userId = useContext(AuthContext)?.user?.id;
   const [state, setState] = useState<{scope: string; data: ExitCoverage | null; error: boolean; failure?: string} | null>(null);
-  const scope = `${userId}:${market}`;
+  const scope = `${userId}:${market}:${technicalReferences}`;
   useEffect(() => {
     if (!enabled || !userId) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function read() {
       try {
-        const data = await apiService.get<ExitCoverage>(URLs.dashboard.exitCoverage(market), {signal: controller.signal});
+        const data = await apiService.get<ExitCoverage>(URLs.dashboard.exitCoverage(market) + (technicalReferences ? "?technical_references=true" : ""), {signal: controller.signal});
         if (!controller.signal.aborted) setState({scope, data, error: false});
       } catch (error) {
         const status = error && typeof error === "object" && "status" in error && typeof error.status === "number" ? error.status : null;
@@ -87,7 +91,7 @@ export function useExitCoverage(market: ExitMarket, enabled = true, refresh = 0)
     }
     void read();
     return () => {controller.abort(); clearTimeout(timer);};
-  }, [scope, market, enabled, userId, refresh]);
+  }, [scope, market, enabled, userId, refresh, technicalReferences]);
   return enabled && state?.scope === scope ? state : null;
 }
 
@@ -215,7 +219,7 @@ export function ExitScans({market}: {market: ExitMarket}) {
   const [refresh, setRefresh] = useState(0);
   const [building, setBuilding] = useState(false);
   const [receiptMessage, setReceiptMessage] = useState<string | null>(null);
-  const state = useExitCoverage(market, true, refresh);
+  const state = useExitCoverage(market, true, refresh, true);
   const data = state?.data;
   async function build() {
     setBuilding(true);
@@ -231,30 +235,32 @@ export function ExitScans({market}: {market: ExitMarket}) {
   return <div id="exit-scans" className="space-y-4 scroll-mt-16">
     <header><h2 className="text-xl font-bold">Exit Scans</h2>
       <p className="text-sm text-slate-700">Independent risk coverage · manual review only. No broker order is authorized here.</p></header>
+    <ExitScanSummaryTiles data={data} market={market} failure={state?.failure} loading={!state}/>
     <Suspense fallback={null}><NativeThreatRun market={market} /></Suspense>
     {!state && <p role="status">Loading latest saved holdings and risk evidence…</p>}
     {state?.error && <p role="alert" className="rounded-lg border border-red-300 p-3 text-red-800">Risk coverage could not be loaded. {state.failure} Do not treat this as no risk. <button type="button" className="ml-2 underline font-medium" onClick={()=>setRefresh(value=>value+1)}>Retry coverage</button></p>}
     {data && <>
       <p className="text-sm">Saved holdings capture {time(data.captured_at)} · {data.reconciled_holdings}/{data.expected_holdings} reconciled listings · {data.unaccounted_holdings} unaccounted rows.
         {!data.capture_valid && " Holdings capture missing or invalid; membership is unavailable."} This is not a live broker synchronization.</p>
-      <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
-        <h3 className="text-lg font-semibold">Live Technical Stop-Loss Monitor</h3>
-        <StateHeader track={data.technical} total={data.expected_holdings}/>
+      <section id="exit-technical-detail" className="scroll-mt-20 space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+        <h3 className="text-lg font-semibold">Technical references and protective stops</h3>
+        <details className="text-xs"><summary className="cursor-pointer underline">Monitoring diagnostics and limitations</summary><p>{data.technical.blocker}</p><p>{data.technical.ledger}</p><p>Last legacy check: {time(data.technical.legacy_checked_at)}</p></details>
         <ProtectiveMailTestPanel/>
         {data.shadow_input_revision && <div className="flex flex-wrap items-center gap-2 text-sm"><button type="button" disabled={building} onClick={build} className="rounded border border-slate-400 px-3 py-2 font-medium">{building ? "Reading archive…" : "Build / read shadow from saved input"}</button><span>Input revision #{data.shadow_input_revision} · no provider calls or active stop</span></div>}
         {receiptMessage && <p role="status" className="text-xs">{receiptMessage}</p>}
         {data.shadow_research && <p className="text-xs">Research receipt #{data.shadow_research.receipt_id} · {data.shadow_research.total_rows}/{data.shadow_research.expected_holdings} saved holding rows · {data.shadow_research.arithmetic_holdings} with sensitivity arithmetic · {data.shadow_research.rounded_holdings} with archived tick-rounded scenarios. None is active.</p>}
         {data.shadow_coverage && <p className="text-xs">Exact shadow linkage: {data.shadow_coverage.exact_matches}/{data.shadow_coverage.total_rows} holdings · {data.shadow_coverage.evidence_gaps} explicit evidence gaps. A linked record is not an active stop.</p>}
         <div className="overflow-x-auto"><table className="w-full min-w-[56rem] text-left text-sm">
-          <thead className="bg-slate-50"><tr>{["Holding / listing identity","Active exit level","Verified LTP","Distance to exit","Status","Historical support evidence"].map(label=><th className="p-2" key={label}>{label}</th>)}</tr></thead>
+          <thead className="bg-slate-50"><tr>{["Holding / listing identity","Reviewed active stop","Fresh qualified LTP","Distance to exit","Monitoring status","Latest verified technical references","Evidence and historical receipts"].map(label=><th className="p-2" key={label}>{label}</th>)}</tr></thead>
           <tbody>{data.rows.map((row, i) => <tr className="border-t border-slate-200 align-top" key={`${row.listing}:${row.identity ?? i}`}>
             <td className="p-2"><strong>{row.listing}</strong><small className="block">{row.identity ?? row.identity_reason}</small></td>
-            <td className="p-2">{price(row.active_level, market)}</td><td className="p-2">{price(row.verified_ltp, market)}</td><td className="p-2">{row.distance_percent == null ? "Unavailable" : row.distance_percent.toFixed(2) + "%"}</td>
+            <td className="p-2">{row.active_level == null ? <><span>Not yet verified</span><p className="text-xs">{row.technical_reason ?? "No exact current reviewed stop."}</p></> : <>{price(row.active_level, market)}<p className="text-xs">Reviewed revision {row.active_level_revision ?? "not recorded"} · {time(row.level_effective_at)}</p></>}</td><td className="p-2">{row.verified_ltp == null ? <><span>Not yet verified</span><p className="text-xs">{row.technical_reason ?? "No fresh qualified trade."}</p></> : price(row.verified_ltp, market)}</td><td className="p-2">{row.distance_percent == null ? "Unavailable" : row.distance_percent.toFixed(2) + "%"}</td>
             <td className={`p-2 ${row.risk_exit_status === "Urgent Exit Review" ? "text-red-800" : "text-amber-800"}`}>{row.risk_exit_status === "Urgent Exit Review" ? row.risk_exit_status : row.technical_status}
               {row.technical_reason && <p className="text-xs">{row.technical_reason}</p>}
               {row.last_checked_at && <p className="text-xs">Checked {time(row.last_checked_at)} · Trade {time(row.quote_at)}</p>}
               {row.events?.map(event => <p key={event.id} className="text-xs">{event.id} · {event.state} · email {event.email_status}</p>)}
             </td>
+            <td className="p-2 min-w-[19rem]"><HoldingTechnicalReferences row={row} market={market} observedAt={data.technical.observed_at}/></td>
             <td className="p-2">{row.technical_evidence ? <details><summary>{row.technical_evidence.status} · historical only</summary>
               <p>Previous support {price(row.technical_evidence.support, market)} · completed close {price(row.technical_evidence.close, market)}</p><EvidenceDetails evidence={row.technical_evidence}/></details> : "No matching saved check"}
               {row.level_evidence && <details className="text-xs"><summary>Active level revision {row.active_level_revision}</summary>
@@ -264,7 +270,7 @@ export function ExitScans({market}: {market: ExitMarket}) {
           </tr>)}</tbody>
         </table></div>
       </section>
-      <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+      <section id="exit-threat-detail" className="scroll-mt-20 space-y-3 rounded-xl border border-slate-200 bg-white p-4">
         <h3 className="text-lg font-semibold">Threat-Based Exit Scan</h3>
         <StateHeader track={data.threat} total={data.expected_holdings}/>
         {data.threat.next_scheduled_run && <p className="text-xs">Next three-hour scan · {time(data.threat.next_scheduled_run)}</p>}
