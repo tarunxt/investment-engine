@@ -21,7 +21,7 @@ export function SidebarThemeToggle() {
   const resolvedTheme = themePreference === "system" ? systemTheme : themePreference;
 
   function handleThemeSelect(nextTheme: "light" | "dark") {
-    if (nextTheme === resolvedTheme && themePreference !== "system" && !error) return;
+    if (nextTheme === resolvedTheme && themePreference !== "system" && !error && writable === true) return;
     void selectTheme(nextTheme);
   }
 
