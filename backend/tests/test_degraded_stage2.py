@@ -120,6 +120,7 @@ from test_auto_rebalance_audit_durability import anyio_backend, audit_db
     ("india", False, "all_failed"), ("indmoney_us", False, "all_failed"),
     ("india", False, "missing"), ("indmoney_us", False, "missing"),
     ("india", False, "source_only"), ("indmoney_us", False, "source_only"),
+    ("india", False, "source_identity"), ("indmoney_us", False, "source_identity"),
 ])
 async def test_partial_revision_persists_own_source_and_never_promotes_failed_workflow(audit_db, monkeypatch, portfolio, retrospective, mode):
     from datetime import datetime, timedelta, timezone
@@ -149,7 +150,9 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
 
     india = portfolio == "india"
     market = "india" if india else "us"
-    source_only = mode == "source_only"
+    source_only = mode in ("source_only", "source_identity")
+    broken_identity = mode == "source_identity"
+    missing_sync = mode == "source_only"
     now = datetime.now(timezone.utc)
     sync_at = now - timedelta(minutes=4)
     capture_at = now - timedelta(minutes=2)
@@ -159,7 +162,7 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
     identity = {"instrument": "NASDAQ:HELD", "symbol": "HELD", "listing_mic": "XNAS",
                 "security_id": "SEC:1:HELD", "share_class": "common"}
     new_identity = {**identity, "instrument": "NASDAQ:NEW", "symbol": "NEW", "security_id": "SEC:2:NEW"}
-    monkeypatch.setattr(universe, "read_verified_listings", lambda _: {"listings": [] if retrospective else [identity]})
+    monkeypatch.setattr(universe, "read_verified_listings", lambda _: {"listings": [] if retrospective or broken_identity else [identity]})
     from app.domains.scorecards import us_official_identity
     proof = {"snapshot_sha256": "c"*64, "observed_at": now.isoformat()}
     replay = AsyncMock(return_value=[
@@ -167,6 +170,11 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         {"identity": {**identity, "instrument": "NASDAQ:OUTSIDE", "symbol": "OUTSIDE",
                       "security_id": "SEC:3:OUTSIDE", "share_class": "OUTSIDE"}, "identity_proof": proof}
     ])
+    if broken_identity:
+        replay.return_value = []
+        from app.domains.scorecards import market_archive
+
+        monkeypatch.setattr(market_archive, "read_india_identities", AsyncMock(return_value={}))
     monkeypatch.setattr(us_official_identity, "retrospective_identity_rows", replay)
     # No external identity recovery or active broker sync may be reached.
     monkeypatch.setattr(universe, "add_us_input_directory", AsyncMock(side_effect=AssertionError("network identity lookup")))
@@ -189,7 +197,7 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         parent = AutoRebalanceWorkflow(user_id=7, portfolio=portfolio, sequence=99,
                                       label="Partial #99", status="failed", completed_at=now,
                                       created_at=sync_at - timedelta(minutes=1))
-        holdings = ([{"exchange": "NSE", "tradingsymbol": "HELD", "isin": "IN0000000001", "quantity": 1,
+        holdings = ([{"exchange": "NSE", "tradingsymbol": "HELD", "isin": None if broken_identity else "IN0000000001", "quantity": 1,
                       "t1_quantity": 0, "last_price": 100, "average_price": 90}] if india else
                     [{"symbol": "NASDAQ:HELD", "quantity": 1, "market_price": 100,
                       "current_value": 100, "average_price": 90}])
@@ -197,11 +205,11 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
                          holdings=holdings, **({} if india else {"raw_text": "Test snapshot"}))
         db.add_all([parent, snapshot])
         await db.flush()
-        db.add(AutoRebalanceWorkflowStage(workflow_id=parent.id, stage="sync", status="failed" if source_only else "completed",
-               summary_json=({"error": "Sync timeout"} if source_only else
+        db.add(AutoRebalanceWorkflowStage(workflow_id=parent.id, stage="sync", status="failed" if missing_sync else "completed",
+               summary_json=({"error": "Sync timeout"} if missing_sync else
                              {"final_inputs": {"snapshot_at": sync_at.isoformat(), "snapshot_id": snapshot.id}} if india else
                              {"portfolio_snapshot_at": sync_at.isoformat(), "portfolio_stock_count": 1}), completed_at=sync_at + timedelta(seconds=1)))
-        if source_only:
+        if missing_sync:
             from app.domains.scorecards import degraded_stage2
 
             unexpected_snapshot = AsyncMock(side_effect=AssertionError("candidate-only replay must not query any broker snapshot"))
@@ -222,7 +230,7 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
                 details=json.dumps({"status": "partial", "directory_provenance": {"status": "live", "observed_at": capture_at.isoformat(), "sha256": "a"*64}, "us_rule_queries": {"trend-pullback": "q", "tight-base": "q"},
                     "report": {"scans": {"trend-pullback": {"status": "completed", "total": 1, "rows": [candidate], "csv": csv},
                                           "tight-base": {"status": "failed", "error": "timeout"}}}}))
-        if mode not in ("mixed", "source_only"):
+        if mode not in ("mixed", "source_only", "source_identity"):
             if india:
                 batch.pop("csv_import")
                 if mode == "all_failed":
@@ -311,14 +319,19 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         coverage = revision.manifest["stage2_coverage"]
         assert coverage["failed"] == (2 if mode == "all_failed" else 1)
         assert coverage["missing"] == (1 if mode == "missing" else 0)
-        assert coverage["successful"] == (1 if mode in ("mixed", "source_only") else 0)
-        if mode not in ("mixed", "source_only"):
+        assert coverage["successful"] == (1 if mode in ("mixed", "source_only", "source_identity") else 0)
+        if mode not in ("mixed", "source_only", "source_identity"):
             assert "Holdings-only" in coverage["reason"]
             assert all(row["count"] is None for row in coverage["sources"].values())
         assert revision.manifest["stage2_coverage"]["snapshot_age_at_sync_seconds"] == (None if source_only else 1)
         admitted = 2 if mode == "mixed" else 1
         if source_only:
-            unexpected_snapshot.assert_not_awaited()
+            if missing_sync:
+                unexpected_snapshot.assert_not_awaited()
+            if broken_identity:
+                rejected = coverage["rejected_holdings_receipt"]
+                assert rejected["snapshot_id"] == snapshot.id and rejected["expected"] == 1
+                assert rejected["snapshot_at"] == sync_at.isoformat() and rejected["reason"]
             assert coverage["holdings"] is None and not coverage["holdings_available"]
             assert revision.manifest["snapshot_at"] is None
             assert revision.manifest["funds"]["value"] is None
@@ -338,11 +351,14 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
             assert final.result_json["stage2_coverage"]["retrospective_identity"] == receipt
             assert all(row["listing"] != "NASDAQ:OUTSIDE" for row in revision.manifest["stocks"])
         else:
-            replay.assert_not_awaited()
+            if broken_identity and not india:
+                assert replay.await_count >= 1
+            else:
+                replay.assert_not_awaited()
             assert "retrospective_identity" not in revision.manifest
         assert len(final.result_json["rows"]) == admitted
         assert final.result_json["analysis_only"]
-        if mode in ("mixed", "source_only"):
+        if mode in ("mixed", "source_only", "source_identity"):
             assert any(row["final"] is not None for row in final.result_json["rows"])
         assert all(row["suggested_units"] is None and not row["trade_eligible"]
                    and row["status"] != "Complete" for row in final.result_json["rows"])

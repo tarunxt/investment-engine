@@ -314,8 +314,11 @@ async def recover(db, user, workflow):
     admission = {"terminal_replay": terminal_replay,
                  "verified_holdings": snapshot.holdings_count if snapshot is not None else 0,
                  "holdings_unavailable": source_only}
+    # First validate source receipts without treating a complete screen set
+    # as proof that the holdings identity/quantity reconciliation passed.
+    provisional_admission = {**admission, "holdings_unavailable": source_only or terminal_replay}
     try:
-        classify(batch["screen_ids"], states, swing, **admission)
+        classify(batch["screen_ids"], states, swing, **provisional_admission)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     # For a candidate-only replay the workflow start, not a later broker
@@ -323,49 +326,86 @@ async def recover(db, user, workflow):
     receipt_floor = sync_at if not source_only else utc(workflow.created_at)
     source_rows, refs, exclusions, roster = await build_sources(db, owner, workflow, batch, states, receipt_floor)
     try:
-        receipt = classify(batch["screen_ids"], states, swing, **admission)
+        receipt = classify(batch["screen_ids"], states, swing, **provisional_admission)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
-    body = body.model_copy(update={"snapshot_id": snapshot.id if snapshot is not None else None,
-                                   "captured_at": sync_at if snapshot is not None else None})
-    key = "degraded-" + digest([receipt, snapshot.id if snapshot is not None else None, refs, jobs])
-    existing = await storage.by_key(db, "revision", key, workflow_id=workflow.id)
-    if existing:
+    async def existing_result(key):
+        existing = await storage.by_key(db, "revision", key, workflow_id=workflow.id)
+        if not existing:
+            return None
         final = await storage.by_key(db, "final", key, workflow_id=workflow.id, revision_id=existing.id)
-        if final:
-            if terminal_replay:
-                # Resume only the existing admitted native branch when absent;
-                # its revision-based key is immutable and duplicate-safe.
-                from app.domains.portfolio_events.native_threat import enqueue_stage
+        if not final:
+            raise HTTPException(409, "Partial recovery is missing its immutable final receipt")
+        if terminal_replay:
+            from app.domains.portfolio_events.native_threat import enqueue_stage
 
-                await enqueue_stage(db, workflow, existing)
-                await db.commit()
-            return {"revision_id": existing.id, "final_id": final.id, "coverage": existing.manifest["stage2_coverage"]}
-        raise HTTPException(409, "Partial recovery is missing its immutable final receipt")
-    manifest = await publish_manifest(db, owner, workflow, body, frozen_only=True,
-                                     us_screeners=source_rows if market == "us" else (),
-                                     us_identity_roster=roster, allow_retrospective_identity=market == "us",
-                                     source_only=source_only)
-    if not source_only and (manifest["snapshot_id"] != snapshot.id or market_archive.timestamp(manifest["snapshot_at"]) != sync_at):
-        raise HTTPException(409, "Publication snapshot changed")
-    if market == "india":
-        add_india_rows(manifest, source_rows, refs)
-        # Corroborate Swing-only identities from the existing dated exchange
-        # archive; no network or provider fallback when the directory failed.
-        identity_cutoff = utc(workflow.completed_at) if workflow.completed_at else datetime.now(timezone.utc)
-        missing = [row["listing"] for row in manifest["stocks"] if not row.get("isin")]
-        identities = await market_archive.read_india_identities(db, missing, identity_cutoff, 86400) if missing else {}
-        for row in manifest["stocks"]:
-            if not row.get("isin") and (identity := identities.get(row["listing"])):
-                row.update(isin=identity["isin"], listing_identity_source="Dated archived instrument master",
-                           listing_identity_observed_at=identity["observed_at"])
-    if run and jobs:
-        refs[f"swing:{run.id}"] = {"jobs": jobs}
-    manifest["unresolved"].extend(exclusions)
+            await enqueue_stage(db, workflow, existing)
+            await db.commit()
+        return {"revision_id": existing.id, "final_id": final.id, "coverage": existing.manifest["stage2_coverage"]}
+
+    def recovery_key(saved_receipt, selected_snapshot):
+        return "degraded-" + digest([saved_receipt, selected_snapshot.id if selected_snapshot is not None else None, refs, jobs])
+
+    async def build_manifest(selected_snapshot):
+        candidate_only = selected_snapshot is None
+        selected_body = body.model_copy(update={"snapshot_id": selected_snapshot.id if selected_snapshot is not None else None,
+                                                "captured_at": sync_at if selected_snapshot is not None else None})
+        result = await publish_manifest(db, owner, workflow, selected_body, frozen_only=True,
+                                        us_screeners=source_rows if market == "us" else (),
+                                        us_identity_roster=roster, allow_retrospective_identity=market == "us",
+                                        source_only=candidate_only)
+        if not candidate_only and (result["snapshot_id"] != selected_snapshot.id or market_archive.timestamp(result["snapshot_at"]) != sync_at):
+            raise HTTPException(409, "Publication snapshot changed")
+        if market == "india":
+            add_india_rows(result, source_rows, refs)
+            identity_cutoff = utc(workflow.completed_at) if workflow.completed_at else datetime.now(timezone.utc)
+            missing = [row["listing"] for row in result["stocks"] if not row.get("isin")]
+            identities = await market_archive.read_india_identities(db, missing, identity_cutoff, 86400) if missing else {}
+            for row in result["stocks"]:
+                if not row.get("isin") and (identity := identities.get(row["listing"])):
+                    row.update(isin=identity["isin"], listing_identity_source="Dated archived instrument master",
+                               listing_identity_observed_at=identity["observed_at"])
+        result["unresolved"].extend(exclusions)
+        return result
+
+    key = recovery_key(receipt, snapshot)
+    if prior := await existing_result(key):
+        return prior
+    manifest = await build_manifest(snapshot)
+    rejected_holdings = None
     try:
         counts = admit_identities(manifest, snapshot.holdings_count if snapshot is not None else 0)
     except ValueError as exc:
+        # A corrupt or unreconciled portfolio is not an empty portfolio. If a
+        # terminal run has verified candidate receipts, discard the whole
+        # holdings input and re-build solely from those same saved sources.
+        if source_only or not terminal_replay:
+            raise HTTPException(409, str(exc)) from exc
+        holdings_reason = str(exc)
+        rejected_holdings = {"snapshot_id": snapshot.id, "snapshot_at": sync_at.isoformat(),
+                             "expected": snapshot.holdings_count, "reason": holdings_reason}
+        source_only, snapshot = True, None
+        admission = {"terminal_replay": True, "verified_holdings": 0, "holdings_unavailable": True}
+        try:
+            receipt = classify(batch["screen_ids"], states, swing, **admission)
+        except ValueError as invalid_sources:
+            raise HTTPException(409, f"{holdings_reason}; {invalid_sources}") from invalid_sources
+        key = recovery_key(receipt, None)
+        if prior := await existing_result(key):
+            return prior
+        manifest = await build_manifest(None)
+        try:
+            counts = admit_identities(manifest, 0)
+        except ValueError as invalid_candidates:
+            raise HTTPException(409, str(invalid_candidates)) from invalid_candidates
+    # Only actual missing holdings or incomplete selected sources may publish
+    # here; successful complete inputs belong to the standard verified merge.
+    try:
+        receipt = classify(batch["screen_ids"], states, swing, **admission)
+    except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
+    if run and jobs:
+        refs[f"swing:{run.id}"] = {"jobs": jobs}
     if source_only:
         counts["holdings"] = None
         # India CSV rows are attached after the base manifest is constructed.
@@ -420,6 +460,7 @@ async def recover(db, user, workflow):
                             round((utc(sync_completed)-sync_at).total_seconds()) if sync_completed and not source_only else None,
                         "snapshot_provenance": holdings_reason if source_only else "Exact completed Stage 1 receipt; not a new broker import",
                         "holdings_available": not source_only,
+                        **({"rejected_holdings_receipt": rejected_holdings} if rejected_holdings else {}),
                         **({"retrospective_identity": replay} if replay else {}),
                         "successful": sum(row["status"] in SUCCESS for row in receipt.values()),
                         "failed": sum(row["status"] == "failed" for row in receipt.values()),
