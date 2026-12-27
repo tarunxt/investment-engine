@@ -254,3 +254,43 @@ class RequestedCoverTests(unittest.IsolatedAsyncioTestCase):
             second = await mod.supplement_requested(None, cache, payload, rows, NOW, order)
             self.assertIn("A4", {r["symbol"] for r in second})
             self.assertEqual(fetch.await_count, 5)
+
+
+class RetrospectiveIdentityTests(unittest.IsolatedAsyncioTestCase):
+    setUp = OfficialIdentityAcquisitionTests.setUp
+
+    def cache_fixture(self):
+        payload = mod.build_snapshot(*fixtures(), NOW, DAY)
+        for receipt in payload["files"]:
+            receipt["raw_rows"] = 100
+        proof = {**cover.filing_ref(filing(), 1403161, "V", NOW),
+                 **cover.cover_security(cover_html(), "V", "NYSE"),
+                 "document_sha256": "a"*64, "verified_at": NOW.isoformat()}
+        key = mod.CACHE + ":cover:" + mod.digest(payload["pending"][0]["identity"])
+        cache = Cache({mod.CACHE: mod.canonical({"payload": payload, "sha256": mod.digest(payload)}),
+                       key: mod.canonical({"payload": proof, "sha256": mod.digest(proof)})})
+        return cache, key
+
+    async def test_exact_recent_held_cache_and_cover_read_only(self):
+        from datetime import timedelta
+        cache, _ = self.cache_fixture()
+        original = dict(cache.values)
+        with patch.object(mod, "download", new_callable=AsyncMock) as download, patch.object(mod, "fetch_cover", new_callable=AsyncMock) as fetch:
+            rows = await mod.read_retrospective_identity_rows(cache, NOW, NOW-timedelta(hours=2), {"AAA", "V", "UNKNOWN"})
+        self.assertEqual({r["symbol"] for r in rows}, {"AAA", "V"})
+        self.assertTrue(all(r["identity_proof"]["observed_at"] == NOW.isoformat() for r in rows))
+        self.assertTrue(all("price" not in r and "cap" not in r for r in rows))
+        self.assertEqual(cache.values, original)
+        download.assert_not_awaited()
+        fetch.assert_not_awaited()
+
+    async def test_refuses_old_future_corrupt_and_missing_cache_or_cover(self):
+        from datetime import timedelta
+        cache, key = self.cache_fixture()
+        self.assertEqual(await mod.read_retrospective_identity_rows(cache, NOW, NOW-timedelta(days=2), {"AAA"}), [])
+        self.assertEqual(await mod.read_retrospective_identity_rows(cache, NOW, NOW+timedelta(seconds=1), {"AAA"}), [])
+        cache.values.pop(key)
+        self.assertEqual(await mod.read_retrospective_identity_rows(cache, NOW, NOW, {"V"}), [])
+        cache.values[mod.CACHE] = mod.canonical({"payload": {}, "sha256": "0"*64})
+        self.assertEqual(await mod.read_retrospective_identity_rows(cache, NOW, NOW, {"AAA"}), [])
+        self.assertEqual(await mod.read_retrospective_identity_rows(Cache(), NOW, NOW, {"AAA"}), [])
