@@ -285,7 +285,7 @@ async def recover(db, user, workflow):
         raise HTTPException(409, "Partial recovery is missing its immutable final receipt")
     manifest = await publish_manifest(db, owner, workflow, body, frozen_only=True,
                                      us_screeners=source_rows if market == "us" else (),
-                                     us_identity_roster=roster)
+                                     us_identity_roster=roster, allow_retrospective_identity=market == "us")
     if manifest["snapshot_id"] != snapshot.id or market_archive.timestamp(manifest["snapshot_at"]) != sync_at:
         raise HTTPException(409, "Publication snapshot changed")
     if market == "india":
@@ -321,14 +321,22 @@ async def recover(db, user, workflow):
     # Explicitly a new research observation, not the original run completion.
     # All stock/parameter sources remain fixed by the source receipts above.
     cutoff = now
+    replay = manifest.get("retrospective_identity")
+    reason = BLOCKER
+    if replay:
+        observations = sorted({proof["observed_at"] for proof in replay["receipts"].values()})
+        reason += (f" · {len(replay['receipts'])} held identities corroborated by a separate "
+                   f"official identity-only cache observed {', '.join(observations)}; "
+                   "not original-run evidence or market-cap data")
     manifest.update(strategy="og", workflow_screen_batch=True,
                     workflow_swing_id=run.id if run else None, workflow_screener_runs=receipt,
                     screener_runs=refs, scorecard_candidate_scope=FULL_UNIVERSE, as_of=cutoff.isoformat(),
                     analysis_only=True, stage2_coverage={"status": "partial", "analysis_only": True,
-                        "reason": BLOCKER, "selected": len(receipt), "sources": receipt,
+                        "reason": reason, "selected": len(receipt), "sources": receipt,
                         "snapshot_at": sync_at.isoformat(), "snapshot_age_at_sync_seconds":
                             round((utc(sync_completed)-sync_at).total_seconds()) if sync_completed else None,
                         "snapshot_provenance": "Exact completed Stage 1 receipt; not a new broker import",
+                        **({"retrospective_identity": replay} if replay else {}),
                         "successful": sum(row["status"] in SUCCESS for row in receipt.values()),
                         "failed": sum(row["status"] == "failed" for row in receipt.values()), **counts})
     if portfolio == "indmoney_us":
