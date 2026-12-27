@@ -12,6 +12,8 @@ export type QualificationDiagnostics = {
   research_digest_matches?: boolean;
   official_documents?: number;
   official_documents_cited_and_matched?: number;
+  recorded_review_channels?: ReviewChannel[];
+  genuine_gaps?: string[];
 };
 export type CoverageIndex = {
   channel: string; source_url: string; checked_at: string; complete: boolean;
@@ -67,8 +69,15 @@ export function nativeThreatCoverageChecklist(market: "india" | "us" | undefined
   for (const [channel, label] of reviewChannels) {
     const reviewed = diag?.declared_reviewed_channels;
     const declared = Array.isArray(reviewed) && reviewed.includes(channel);
-    add(label, !Array.isArray(reviewed) ? "Not recorded" : declared ? "Recorded" : "Incomplete",
-      declared ? "Native review declared; not independently verified by the server." : "No saved declaration of complete native review.");
+    const receipts = diag?.recorded_review_channels;
+    if (Array.isArray(receipts)) {
+      const recorded = receipts.includes(channel);
+      add(label, declared && recorded ? "Recorded" : "Incomplete",
+        declared && recorded ? "Dated native full-window review receipt recorded; source review is not independently verified by the server." : "Missing complete native declaration or matching full-window review receipt.");
+    } else {
+      add(label, !Array.isArray(reviewed) ? "Not recorded" : declared ? "Recorded" : "Incomplete",
+        declared ? "Native review declared; not independently verified by the server." : "No saved declaration of complete native review.");
+    }
   }
   const numeric = [
     ["Likelihood", diag?.submitted_likelihood],
@@ -82,6 +91,10 @@ export function nativeThreatCoverageChecklist(market: "india" | "us" | undefined
   for (const [label, matched] of [["Official coverage digest", diag?.coverage_digest_matches], ["Native research digest", diag?.research_digest_matches]] as const) {
     add(label, matched === true ? "Recorded" : matched === false ? "Incomplete" : "Not recorded",
       matched === true ? "Submitted digest matches stored checkpoint." : "No recorded match to the saved checkpoint.");
+  }
+  if (Array.isArray(diag?.genuine_gaps)) {
+    add("Genuine evidence coverage", diag.genuine_gaps.length ? "Incomplete" : "Recorded",
+      diag.genuine_gaps.length ? diag.genuine_gaps.map(gap => gap.replace(/_/g, " ").replace(":", ": ")).join(" · ") : "The server recorded no outstanding evidence qualification gaps for this assessment.");
   }
   return items;
 }
