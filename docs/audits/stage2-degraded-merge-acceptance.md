@@ -19,3 +19,34 @@ Live DB evidence (read-only #192): the completed US Stage 1 receipt records `por
 - Scheduler and direct-service acceptance: a partial final must fail anti-churn risk preflight, configure and enqueue (including opted-in scheduler); direct model Threats admission must reject analysis-only revisions before budget authorization or queueing. Native independent no-paid monitoring remains separate. Regression: `test_partial_recovery_never_admits_paid_threats_via_scheduler_or_direct_service` for India and INDmoney US.
 
 - Reload/commit race: once a degraded revision is seen, preview returns only its immutable analysis-only final (or not available), never a mixed fresh result. Do not query the live instrument master for dual-venue enrichment of partial finals. Confirm owned and unauthorized reads, zero quantities, and explicit marker through shared preview path.
+
+
+### 27 Dec 2026 — A18-R exact contained route admission (US #193)
+
+Frozen before patch. The authenticated saved-source button on #193 returned HTTP
+503 `RECOVERY_CONTAINMENT` despite the installed analysis-only handler. Stage 1
+25/25; Swing 2/2, 30 listings; all three native rules failed, capture 6581.
+India #362 completed its four rule scorecards (102/102 each). PR #1987 release
+52079526968 serves identity fix 64dcc16bc675494e7234cff3bde6630ab0332843;
+this is not a verified capitalization roster.
+
+- R1: User separately approved the exact POST
+  `/runs/scorecards/{india|indmoney_us}/workflows/{positive_sequence}/degraded-merge`
+  only. Allow no new prefixes, verbs, workers, provider routes, schedule,
+  financial submission or broker-order access. Require authenticated owner,
+  exact workflow, row lock and terminal failed/interrupted parent with finish time.
+  Reject unknown owner, active or unconfirmed run, invalid path and orders.
+- R2: Exercise the actual admitted handler for both markets using isolated
+  DB fixtures; preserve original workflow and source bytes, repeated request
+  returns same immutable revision, no new Run/Job/API usage event or mail.
+  Retain the existing outbound-network prohibition and zero-order guard.
+- R3: Exact-head CI, scoped release and live served SHA, normal financial
+  workers still stopped; authenticated #193 one saved-input analysis-only
+  attempt. If same-run identities/quantities/receipts fail, preserve original
+  failure and show the explicit blocker. India #362 remains intact. For a
+  published partial: separate receipt, provisional/unknown scores, zero
+  selectable orders in both previews after reload. Never claim a full Stage 2
+  pass while any selected provider failed.
+- R4: CAP1 remains independent: require genuine complete current capitalisation
+  coverage before full successful US recovery; no paid provider, order or
+  original-run rewrite. No source activation or relaxation of CAP1 by this patch.

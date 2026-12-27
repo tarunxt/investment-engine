@@ -120,9 +120,15 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
     from datetime import datetime, timedelta, timezone
     import json
     from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    from sqlalchemy import func, select
+    from app.domains.api_usage.models import ApiUsageAttemptEvent
     from app.domains.auth.models import ActivityLog
-    from app.domains.runs.models import AutoRebalanceWorkflow, AutoRebalanceWorkflowStage
-    from app.domains.scorecards import board, csv_imports, csv_scorecard, degraded_stage2, storage, universe
+    from app.domains.jobs.models import Job
+    from app.domains.runs.models import AutoRebalanceWorkflow, AutoRebalanceWorkflowStage, Run
+    from app.domains.scorecards import board, csv_imports, csv_scorecard, router as routes, storage, universe
+
+    monkeypatch.setenv("CREDX_RECOVERY_MODE", "1")
     from app.domains.scorecards.screener_library import CSV_SCREENER, UPSTOX_SCREENER
     from app.domains.scorecards.screener_parameters import measures, units_for
     from app.domains.scorecards.screener_runs import FINISHED
@@ -188,9 +194,28 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         db.add_all([ActivityLog(user_id=7, resource_id=parent.id, action=BATCH, details=json.dumps(batch)), failed])
         await db.commit()
         source_hash = failed.details
-        first = await degraded_stage2.recover(db, SimpleNamespace(id=7), parent)
-        second = await degraded_stage2.recover(db, SimpleNamespace(id=7), parent)
+        async def financial_activity():
+            return tuple([await db.scalar(select(func.count()).select_from(model))
+                          for model in (Job, Run, ApiUsageAttemptEvent)])
+
+        before = await financial_activity()
+        with pytest.raises(HTTPException) as foreign:
+            await routes.degraded_merge(portfolio, 99, db, SimpleNamespace(id=8))
+        assert foreign.value.status_code == 404
+        parent.status = "processing"
+        with pytest.raises(HTTPException, match="terminal failed or interrupted") as active:
+            await routes.degraded_merge(portfolio, 99, db, SimpleNamespace(id=7))
+        assert active.value.status_code == 409
+        parent.status = "failed"
+        parent.completed_at = None
+        with pytest.raises(HTTPException, match="terminal failed or interrupted"):
+            await routes.degraded_merge(portfolio, 99, db, SimpleNamespace(id=7))
+        parent.completed_at = now
+        first = await routes.degraded_merge(portfolio, 99, db, SimpleNamespace(id=7))
+        second = await routes.degraded_merge(portfolio, 99, db, SimpleNamespace(id=7))
         assert first == second
+        assert await financial_activity() == before
+        audit_db.dispatch.assert_not_called()
         assert parent.status == "failed" and failed.details == source_hash
         revision = await storage.lookup(db, 7, portfolio, "revision", first["revision_id"])
         final = await storage.lookup(db, 7, portfolio, "final", first["final_id"])
