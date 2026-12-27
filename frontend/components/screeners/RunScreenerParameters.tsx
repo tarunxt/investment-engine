@@ -33,7 +33,7 @@ function ParameterTable({ market, initial, waitingOnly }: {
   const fileInput = useRef<HTMLInputElement>(null);
   const timezone = market === "india" ? "Asia/Kolkata" : "America/New_York";
   const runTime = (stamp: string) => csvDate(stamp, timezone) + (market === "us" ? " ET" : "");
-  const rows = data.rows.filter(row => row.sources.some(source => selected.has(source)));
+  const rows = selected.size === data.tabs.length ? data.rows : data.rows.filter(row => row.sources.some(source => selected.has(source)));
   const counts = new Map<string, number>();
   for (const row of data.rows) for (const source of row.sources) counts.set(source, (counts.get(source) ?? 0) + 1);
   const readiness = data.input_readiness;
@@ -50,6 +50,20 @@ function ParameterTable({ market, initial, waitingOnly }: {
     }, 12_000);
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [market, initial.sequence, recovering, busy]);
+
+  async function requestPartialCapture() {
+    if (busy || data.upload) return;
+    setBusy(true);
+    setIssue("");
+    try {
+      await apiService.post(screenerParametersApi(market) + "/request?revision_id=" + data.base_revision_id, {});
+      setData(await apiService.get<RunParameterCsv>(screenerParametersApi(market, data.sequence)));
+    } catch (error) {
+      setIssue(error instanceof Error ? error.message : "Could not request the exact saved partial roster.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function recoverSaved() {
     if (busy || retryingSaved) return;
@@ -101,7 +115,11 @@ function ParameterTable({ market, initial, waitingOnly }: {
       <div className="space-y-1 text-sm text-slate-700">
         <h2 className="text-base font-semibold text-slate-950">Run #{data.sequence}</h2>
         <p>{data.rows.length.toLocaleString()} unique listings · 33 parameters · {data.blank_values.toLocaleString()} blank values</p>
-        <p>Stage 1 snapshot · <time dateTime={data.holdings_as_of}>{runTime(data.holdings_as_of)}</time></p>
+        <p>Stage 1 snapshot · {data.holdings_as_of ? <time dateTime={data.holdings_as_of}>{runTime(data.holdings_as_of)}</time> : "Unavailable"}</p>
+        <p>Merge revision #{data.base_revision_id}</p>
+        {data.analysis_only && <p className="rounded border border-amber-400 bg-amber-50 px-2 py-1 text-amber-900">
+          Partial source coverage · PARTIAL / ANALYSIS-ONLY · 0 executable orders
+        </p>}
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <input className="sr-only" ref={fileInput} tabIndex={-1} type="file" accept=".csv,text/csv" aria-label="Run CSV file"
@@ -116,6 +134,9 @@ function ParameterTable({ market, initial, waitingOnly }: {
           onClick={() => fileInput.current?.click()}>Upload CSV</button>
         <button type="button" className={scorecardButton} disabled={busy || !data.rows.length} aria-expanded={pasteOpen}
           onClick={() => { setPasteOpen(open => !open); setIssue(""); }}>Paste CSV</button>
+        {data.analysis_only && !data.upload && <button type="button"
+          className={scorecardButton} disabled={busy || !data.rows.length}
+          onClick={() => void requestPartialCapture()}>{readiness?.requested_at ? "Retry pending Stage 3 CSV wakeup (analysis only)" : "Resume Stage 3 CSV capture (analysis only)"}</button>}
         {savedRecovery?.available && <button type="button" className={scorecardButton} disabled={busy || retryingSaved}
           onClick={() => void recoverSaved()}>Recover inputs and recalculate scores</button>}
       </div>
@@ -149,6 +170,7 @@ function ParameterTable({ market, initial, waitingOnly }: {
       {data.upload?.recovered_from && <p>Recovered from saved input revision #{data.upload.recovered_from}.</p>}
       {coverage && <p>{coverage.ready}/{coverage.expected} listings have the required scorecard inputs.
         {readiness?.input_state === "partial" && " The remaining listings are unassessed."}</p>}
+      {data.analysis_only && readiness?.rule_recovery && <p>Rule scorecards saved: {readiness.rule_recovery.saved}/{readiness.rule_recovery.planned}</p>}
       {retryingSaved && <p>Rechecking the original session for this saved run.</p>}
       {savedRecovery?.final_id && <p>Recalculated from verified inputs · Final #{savedRecovery.final_id}.</p>}
       {savedRecovery?.status === "unchanged" && <p>{savedRecovery.error ?? "Verified inputs are still unavailable for the remaining listings."}</p>}

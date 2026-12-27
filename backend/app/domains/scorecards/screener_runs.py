@@ -437,6 +437,7 @@ async def run_claimed(sessions, job):
 async def serve(sessions, wake):
     from .tight_base_refresh import serve as refresh_tight_base
     from .us_rule_recovery import serve as prepare_us_closes, serve_directory
+    from .automatic_partial_merge import sweep as sweep_partial_merges
 
     async with asyncio.TaskGroup() as active:
         active.create_task(refresh_tight_base(sessions))
@@ -447,6 +448,7 @@ async def serve(sessions, wake):
                 wake.clear()
                 while job := await claim(sessions):
                     active.create_task(run_claimed(sessions, job))
+                await sweep_partial_merges(sessions)
                 await asyncio.wait_for(wake.wait(), timeout=30)
             except TimeoutError:
                 pass
