@@ -33,6 +33,7 @@ def admit_verified_inputs(registry, requested, rows, source):
     missing = missing_symbols(registry, requested)
     existing = {row["instrument"] for row in registry}
     candidates = {}
+    proofs = {}
     for row in rows:
         identity = row.get("identity") or {}
         if any(not isinstance(identity.get(field), str) or not identity[field].strip()
@@ -45,13 +46,25 @@ def admit_verified_inputs(registry, requested, rows, source):
                 identity["share_class"] != symbol or identity["instrument"] in existing):
             continue
         key = identity["instrument"]
-        candidates.setdefault(key, set()).add(tuple(identity[field] for field in SOURCE_FIELDS))
+        choices = tuple(identity[field] for field in SOURCE_FIELDS)
+        candidates.setdefault(key, set()).add(choices)
+        proof = row.get("identity_proof") or {}
+        if (re.fullmatch(r"[0-9a-f]{64}", str(proof.get("snapshot_sha256", "")))
+                and isinstance(proof.get("observed_at"), str)):
+            proofs.setdefault((key, choices), set()).add(
+                (proof["snapshot_sha256"], proof["observed_at"]))
     sources = {}
     for key, choices in candidates.items():
         if len(choices) != 1:
             continue
-        registry.append(dict(zip(SOURCE_FIELDS, next(iter(choices)))))
-        sources[key] = source
+        choice = next(iter(choices))
+        registry.append(dict(zip(SOURCE_FIELDS, choice)))
+        receipts = proofs.get((key, choice), set())
+        if len(receipts) == 1:
+            sha, at = next(iter(receipts))
+            sources[key] = f"{source} (official identity-only snapshot {sha}, observed {at})"
+        else:
+            sources[key] = source
     return sources
 
 
