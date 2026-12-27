@@ -26,6 +26,7 @@ class DeploymentBridgeTests(unittest.TestCase):
                 self.assertTrue(bridge_http_allowed("POST", f"{base}/finals/42/profile-preview"))
                 self.assertTrue(bridge_http_allowed("POST", f"{base}/buy-history/read"))
                 self.assertFalse(bridge_http_allowed("POST", f"{base}/revisions"))
+                self.assertFalse(bridge_http_allowed("POST", f"{base}/workflows/42/degraded-merge"))
                 self.assertFalse(bridge_http_allowed("POST", f"{base}/buy-history/import"))
                 self.assertFalse(bridge_http_allowed("PUT", f"{base}/anti-churning/risk"))
                 self.assertFalse(bridge_http_allowed("POST", "/zerodha/orders"))
