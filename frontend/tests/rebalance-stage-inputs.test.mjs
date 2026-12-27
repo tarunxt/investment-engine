@@ -254,6 +254,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   const consensusInputs = [];
   const screenerRequests = [];
   const degradedRequests = [];
+  const mergeUpdates = [];
   const ruleCheckpointEvents = [];
   const stageAuditWrites = [];
   const parameterReads = [];
@@ -309,6 +310,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
         ...(ruleCard ? {input_state:"recovering"} : {})};
     },
     parameterReadiness:async id=>{
+      if (id === 99) return {revision_id:99,uploaded:false,requested_at:"2026-12-07T17:00:00Z"};
       assert.deepEqual(created.map(item=>item.stage), ["swing"]);
       parameterReads.push(id);
       return parameterReads.length===1 ? {revision_id:77,uploaded:false,...(ruleCard ? {input_state:"recovering"} : {})}
@@ -319,7 +321,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
       await waitForCard?.(created[id-1]?.stage);
       return {id,status:"completed",scored:1,rows:[{listing:"NASDAQ:TEST",score:70,coverage:"Complete"}]};
     },
-    degradedMerge:async seq=>{degradedRequests.push(seq); if (!partialRecovery) throw Error('All screeners failed or exact holdings unavailable'); return {revision_id:99,final_id:100,coverage:{reason:'PARTIAL / ANALYSIS-ONLY',admitted:10}};},
+    degradedMerge:async seq=>{assert.ok(stageAuditWrites.some(write=>write.status==='failed'), 'terminal audit before partial merge'); degradedRequests.push(seq); if (!partialRecovery) throw Error('All screeners failed or exact holdings unavailable'); return {revision_id:99,final_id:100,coverage:{reason:'PARTIAL / ANALYSIS-ONLY',admitted:10}};},
     savedPolicy:async()=>null,
     finalize:async (id,seq,outputs,_policy,_includeRecoveries,pending)=>{
       results.push(outputs);
@@ -379,6 +381,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
     setRunningPortfolio: noop, resetPortfolio: noop, setWorkflowPaused: noop, setActiveAutoRebalanceMetadata: noop, setStates: noop,
     updateStage: (_portfolio, stage, info) => {
       if (info.error) errors.push({ stage, error: info.error });
+      if (info.sourceMergeError || info.stage2Partial) mergeUpdates.push({stage,...info});
       if (stage === "swing" && info.parameterCsv) parameterProgress.push(info.parameterCsv);
     },
     markRunning: noop, markCompleted: (_portfolio, stage) => { completed.push(stage); },
@@ -401,7 +404,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   };
   const { execute } = load(`export const execute = ${callbackSource};`, bindings);
   await execute('indmoneyUs', undefined, undefined, undefined, resumePlan);
-  return { stageAuditWrites, ruleCheckpointEvents, publications, results,stage4Updates,created, bottomStarts, completed, errors, preflightErrors, alerts, reservations, threatReads, runReads, consensusInputs, targets, screenerRequests, degradedRequests, parameterReads, parameterRequests, parameterPlans, parameterProgress };
+  return { stageAuditWrites, ruleCheckpointEvents, publications, results,stage4Updates,created, bottomStarts, completed, errors, preflightErrors, alerts, reservations, threatReads, runReads, consensusInputs, targets, screenerRequests, degradedRequests, mergeUpdates, parameterReads, parameterRequests, parameterPlans, parameterProgress };
 }
 
 test("US rule-only resume reuses reserved capture and never starts paid or downstream stages", async () => {
@@ -472,7 +475,8 @@ test('invalid saved INDmoney snapshot fails sync before any paid stage is queued
 test('one Stage 2 publication feeds four independent scorecards including model-free US Technical',async()=>{
   const r=await executeWorkflow();
   assert.deepEqual(r.errors,[]);
-  assert.deepEqual(r.publications[0].swing_job_ids.sort(),[501,502,503]);
+  assert.deepEqual(r.publications[0].swing_job_ids.sort(),[501,502]);
+  assert.equal(r.publications[0].strict_workflow_merge,true);
   assert.deepEqual(r.created.map(c=>c.stage),["swing","rebalance","technical","threats","pairwise"]);
   assert.ok(r.created.slice(1).every(c=>c.revision===77));
   const technical=r.created.find(c=>c.stage==="technical");
@@ -487,12 +491,20 @@ test('one Stage 2 publication feeds four independent scorecards including model-
 
 for (const screenStatus of ["completed", "failed"]) {
   test(`US Stage 2 records the Bottom Fishing batch when discovery ${screenStatus}`, async () => {
-    const result = await executeWorkflow({screenStatus});
-    assert.deepEqual(result.errors, []);
-    assert.deepEqual(result.screenerRequests, [{path:"/screeners/us/workflow/100", body:{screen_ids:["bottom"], us_rule_capture:true}}]);
-    assert.equal(result.publications[0].workflow_screen_batch, true);
-    assert.deepEqual(result.publications[0].swing_job_ids.sort(), [501, 502, 503]);
-    assert.equal(Object.keys(result.results.at(-1)).length, 4);
+    const result = await executeWorkflow({screenStatus, partialRecovery:true});
+    assert.deepEqual(result.screenerRequests, [{path:"/screeners/us/workflow/100", body:{screen_ids:["bottom"], auto_partial_merge:true, us_rule_capture:true}}]);
+    if (screenStatus === "completed") {
+      assert.deepEqual(result.errors, []);
+      assert.equal(result.publications[0].workflow_screen_batch, true);
+      assert.deepEqual(result.publications[0].swing_job_ids.sort(), [501, 502]);
+      assert.equal(Object.keys(result.results.at(-1)).length, 4);
+    } else {
+      assert.deepEqual(result.created, []);
+      assert.deepEqual(result.publications, []);
+      assert.deepEqual(result.results, []);
+      assert.deepEqual(result.degradedRequests,[100]);
+      assert.equal(result.mergeUpdates.find(item=>item.sourceRevision===99)?.stage2Partial?.admitted,10);
+    }
   });
 }
 
@@ -507,17 +519,18 @@ test('INDmoney launches the selected Bottom Fishing scorecard against the same S
   assert.equal(unchecked.results.at(-1).bottom, undefined);
 });
 
-test('a partial Swing run publishes only eligible saved results even when a failed sibling retains diagnostic text', async () => {
+test('a partial Swing run requests fenced saved-source recovery, without older selections or normal scorecard dispatch', async () => {
   const swing = run(50, [501, 502, 504]);
   swing.status = 'partial';
   swing.run_jobs[0].job.status = 'partial';
   swing.run_jobs[1].job.status = 'failed';
   swing.run_jobs[2].job.response = ' ';
   const before = structuredClone(swing);
-  const r = await executeWorkflow({ swingResult: swing, selected: { rebalance: new Set(['run:50:job:502', 'run:51:job:503']) } });
-  assert.deepEqual(r.errors, []);
-  assert.deepEqual(r.publications[0].swing_job_ids.sort(), [501, 503]);
-  assert.equal(Object.keys(r.results.at(-1)).length, 4);
+  const r = await executeWorkflow({ swingResult: swing, partialRecovery:true, selected: { rebalance: new Set(['run:50:job:502', 'run:51:job:503']) } });
+  assert.deepEqual(r.publications, []);
+  assert.deepEqual(r.results, []);
+  assert.deepEqual(r.degradedRequests,[100]);
+  assert.equal(r.mergeUpdates.find(item=>item.sourceRevision===99)?.stage2Partial?.admitted,10);
   assert.deepEqual(swing, before);
 });
 
@@ -764,7 +777,7 @@ test("failed enabled OG rule requests a separate partial analysis and stops norm
   assert.equal(result.results.length,0);
   assert.deepEqual(result.created.map(item=>item.stage),[]);
   assert.match(result.errors[0].error,/Paid Swing not launched/);
-  assert.match(result.errors[0].error,/PARTIAL \/ ANALYSIS-ONLY/);
+  assert.match(result.mergeUpdates.find(item=>item.sourceRevision===99)?.stage2Partial.reason,/PARTIAL \/ ANALYSIS-ONLY/);
   assert.match(result.errors[0].error,/directory timeout/);
 });
 test("all-failed or unverified holdings block analysis-only publication and downstream dispatch", async () => {
@@ -772,7 +785,7 @@ test("all-failed or unverified holdings block analysis-only publication and down
   assert.deepEqual(result.degradedRequests,[100]);
   assert.equal(result.publications.length,0);
   assert.equal(result.results.length,0);
-  assert.match(result.errors[0].error,/All screeners failed or exact holdings unavailable/);
+  assert.match(result.mergeUpdates.find(item=>item.sourceMergeError)?.sourceMergeError,/All screeners failed or exact holdings unavailable/);
 });
 
 test("partial mandatory US rule receipt stops a new paid Swing", async () => {
@@ -828,5 +841,5 @@ test("existing partial native resume requires exact saved revision and terminal 
   const dashboard = read("../app/console/dashboard/_components/RebalanceWorkflowSections.tsx");
   assert.match(dashboard, /resumePartialThreat=\{[\s\S]*?\.resumePartialNative\(displayedWorkflowSequence, revisionId\)/);
   const ledger = read("../components/shared/WorkflowStageLedger.tsx");
-  assert.match(ledger, /partial && resumePartialThreat && mergeInfo\?\.sourceRevision != null/);
+  assert.match(ledger, /partial && resumePartialThreat && \(mergeInfo\?\.sourceMergeRevision \?\? mergeInfo\?\.sourceRevision\) != null/);
 });

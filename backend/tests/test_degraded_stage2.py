@@ -310,12 +310,6 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         assert all(call.args[2].id == first["revision_id"] for call in native_branch.await_args_list)
         assert await financial_activity() == before
         audit_db.dispatch.assert_not_called()
-        # A later run cannot retrigger even the byte-identical older recovery.
-        db.add(AutoRebalanceWorkflow(user_id=7, portfolio=portfolio, sequence=100, label="Newer run"))
-        await db.commit()
-        with pytest.raises(HTTPException) as superseded:
-            await parameter_routes.publish_run(portfolio, 99, body, Response(), db, owner)
-        assert superseded.value.status_code == 409
         assert parent.status == terminal_status and failed.details == source_hash
         revision = await storage.lookup(db, 7, portfolio, "revision", first["revision_id"])
         final = await storage.lookup(db, 7, portfolio, "final", first["final_id"])
@@ -415,6 +409,12 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         assert parent.status == terminal_status and failed.details == source_hash
         assert await financial_activity() == before
         audit_db.dispatch.assert_not_called()
+        # A later run cannot retrigger even the byte-identical older recovery.
+        db.add(AutoRebalanceWorkflow(user_id=7, portfolio=portfolio, sequence=100, label="Newer run"))
+        await db.commit()
+        with pytest.raises(HTTPException) as superseded:
+            await parameter_routes.publish_run(portfolio, 99, body, Response(), db, owner)
+        assert superseded.value.status_code == 409
 
 
 

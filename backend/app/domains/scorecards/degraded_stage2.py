@@ -56,10 +56,11 @@ async def swing_receipt(db, owner, workflow):
         if rows:
             admitted.append(job.id)
             count += len(rows)
-    state = "completed" if admitted and len(admitted) == len(jobs) else "partial" if admitted else "failed"
+    state = "completed" if admitted and len(admitted) == len(jobs) and all(job.status == "completed" for job in jobs) else "partial" if admitted else "failed"
     return run, admitted, {"id": run.id, "status": state, "count": count if admitted else None,
                            "error": None if admitted else "No usable same-run Swing output",
-                           "job_ids": admitted, "failed_or_unusable_jobs": len(jobs) - len(admitted)}
+                           "job_ids": admitted, "failed_or_unusable_jobs": len(jobs) - len(admitted),
+                           "partial_jobs": sum(job.id in admitted and job.status != "completed" for job in jobs)}
 
 
 def admit_identities(manifest, expected_holdings):

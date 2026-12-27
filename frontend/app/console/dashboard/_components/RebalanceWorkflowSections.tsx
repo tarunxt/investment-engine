@@ -8949,9 +8949,10 @@ ${zerodhaExecutionMode === "direct_market"
               // Require complete receipts before a new paid Swing; the
               // analysis-only recovery path can still publish partial data.
               const mandatory = assignedScreens.filter(key => market === "india" || (key !== "bottom" && key !== "bottom-bulk"));
-              const blocking = mandatory.filter(key => outputs[key]?.status !== "completed");
-              const incomplete = assignedScreens.filter(key => outputs[key]?.status !== "completed");
-              return {blocked: blocking.length > 0,
+              const requireComplete = mergeSelected || (shouldRunCurrentStage("swing") && !checkpoint?.swingRunId);
+              const incomplete = (mergeSelected ? assignedScreens : mandatory).filter(key =>
+                !["completed", ...(requireComplete ? [] : ["partial"])].includes(outputs[key]?.status));
+              return {blocked: incomplete.length > 0,
                 error: incomplete.length ? incomplete.map(key => key + ": " + (outputs[key]?.error || outputs[key]?.status || "missing receipt")).join("\n") : null};
             };
             const runSwing = async () => {
@@ -8999,7 +9000,7 @@ ${zerodhaExecutionMode === "direct_market"
               }
               if (syncFailure !== null) continueAfterStageFailure("sync", syncFailure);
               if (swing.status === "rejected") continueAfterStageFailure("swing", swing.reason);
-              continueAfterStageFailure("actionables", new Error(explanation));
+              continueAfterStageFailure("actionables", new Error(mergeSelected ? explanation : "Merge contenders blocked. " + explanation));
             }
           } catch (error) {
             if (error instanceof RecordedWorkflowStageFailure) throw error;
@@ -9029,6 +9030,7 @@ ${zerodhaExecutionMode === "direct_market"
           if (checkpoint?.publishedRevision) {
             revision = checkpoint.publishedRevision;
           } else if (mergeSelected) {
+            recoverAfterSourceFailure = true;
             const currentJobs = generatedSwingRun?.run_jobs ?? [];
             const usableIds = currentJobs
               .filter(link => isUsableStageJob(link.job) && link.job?.response?.trim())
@@ -9036,6 +9038,10 @@ ${zerodhaExecutionMode === "direct_market"
             const selectedIds = [...new Set(usableIds)];
             if (generatedSwingRun && !selectedIds.length) {
               throw new Error("The Swing scan has no completed or partial job with saved output. Review its diagnostics before scoring.");
+            }
+            if (generatedSwingRun && (generatedSwingRun.status !== "completed" || currentJobs.some(link =>
+                link.job?.status !== "completed" || !link.job?.response?.trim()))) {
+              throw new Error("Swing contains failed or incomplete same-run job receipts; qualify the saved roster for PARTIAL / ANALYSIS-ONLY recovery.");
             }
             const snapshot = portfolio === "indmoneyUs" ? workflowSnapshot ?? savedSnapshot : undefined;
             // All preceding exact Stage 1/2 audit receipts must be durable
@@ -9513,9 +9519,9 @@ ${zerodhaExecutionMode === "direct_market"
                 const ready = await api.parameterReadiness(partial.revision_id).catch(() => null);
                 updateStage(portfolio, "swing", {workflowSequence:sequence, sourceRevision:partial.revision_id,
                   sourceMergeRevision:partial.revision_id, sourceListingCount:partial.coverage.admitted, sourceMergeError:null,
-                  stage2Partial:partial.coverage, ...(ready?.requested_at ? {parameterCsv:{sequence,
-                    status:ready.uploaded ? "accepted" : "waiting", startedAt:ready.requested_at,
-                    ...(ready.uploaded ? {revision:ready.revision_id, endedAt:ready.uploaded_at} : {})}} : {})});
+                  stage2Partial:partial.coverage, ...(ready?.requested_at ? {parameterCsv:ready.uploaded ?
+                    {sequence, status:"accepted", startedAt:ready.requested_at, revision:ready.revision_id, endedAt:ready.uploaded_at} :
+                    {sequence, status:"waiting", startedAt:ready.requested_at}} : {})});
                 updateStage(portfolio, "actionables", {workflowSequence:sequence, partialNotice:partial.coverage.reason,
                   recommendedStocks:0, stage2Partial:partial.coverage, frozenFinal:{schema:"independent-scorecards-v1",
                     final_id:partial.final_id, workflow_sequence:sequence}});
