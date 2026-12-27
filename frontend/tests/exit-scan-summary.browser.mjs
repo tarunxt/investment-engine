@@ -11,6 +11,7 @@ const css = (await postcss([tailwind({base:process.cwd()})]).process(await readF
 const bundle = await build({stdin:{resolveDir:process.cwd(),loader:"tsx",contents:`
 import React from "react"; import {createRoot} from "react-dom/client";
 import {ExitScanSummaryTiles,HoldingTechnicalReferences} from "./app/console/_components/broker/ExitScanSummaryTiles";
+const fixtureRoot = createRoot(document.getElementById("root"));
 window.renderFixture = (market, mode, scenario) => {
   document.documentElement.classList.toggle("dark",mode==="dark");
   const now="2026-12-28T06:00:00Z", bar="2026-12-24T10:00:00Z";
@@ -28,7 +29,7 @@ window.renderFixture = (market, mode, scenario) => {
   if(scenario==="active"){technical.status="Active";technical.fresh_observations=1;technical.current_reviewed_levels=1;technical.session_reference.state="Open";row.verified_ltp=105;row.active_level=100;}
   const data={market,capture_valid:true,expected_holdings:1,reconciled_holdings:1,captured_at:bar,rows:[row],events:[],
     technical,threat:{periodic:{observed_at:now,receipt:scenario==="running"?running:last,last_publication:last,publication_matches_capture:true,publication_urgent_holdings:0,next_scheduled_run:"2026-12-28T08:30:00Z"}}};
-  (window.root ||= createRoot(document.getElementById("root"))).render(<main className="p-3" data-scenario={scenario} data-market={market} data-theme={mode}>
+  fixtureRoot.render(<main className="p-3" data-scenario={scenario} data-market={market} data-theme={mode}>
     <ExitScanSummaryTiles data={scenario==="unavailable"?null:data} market={market} failure={scenario==="unavailable"?"Read unavailable":undefined}/>
     <section id="exit-technical-detail" className="mt-8"><HoldingTechnicalReferences row={row} market={market} observedAt={now}/></section>
     <section id="exit-threat-detail" style={{marginTop:"100px",height:"650px"}}>Threat detail</section></main>);
