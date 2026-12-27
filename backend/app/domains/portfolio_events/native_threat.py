@@ -202,8 +202,8 @@ async def periodic_rows(db, owner, market, capture, now):
                 admitted = admit_verified_inputs(registry, requested, secured, "SEC directory and issuer submissions")
                 identity_proofs = {item["identity"]["instrument"]: item["identity_proof"] for item in secured
                                    if item["identity"]["instrument"] in admitted}
-                if missing_symbols(registry, requested):
-                    directory, _ = await directory_for("us", owner, now)
+                if remaining := missing_symbols(registry, requested):
+                    directory, _ = await directory_for("us", owner, now, requested_symbols=remaining)
                     admitted.update(admit_verified_inputs(registry, requested, directory, "Nasdaq and SEC equity directories"))
                 if admitted:
                     holdings, gaps = snapshot_holdings_with_gaps(capture, market, registry)
@@ -357,4 +357,5 @@ def receipt(request, now):
             "research_rows": len(result.get("research_packet", {})),
             "evidence_digest": digest(result["evidence_packet"]) if result.get("evidence_packet") else None,
             "is_evidence_correction": request.request_key.endswith(":evidence-v2")}
+
 
