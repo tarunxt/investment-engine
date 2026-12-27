@@ -41,6 +41,11 @@ jobs:
           python -m pip install --disable-pip-version-check -r backend/requirements.txt
           python -m pip install --disable-pip-version-check pytest pytest-asyncio aiosqlite==0.22.1 'fakeredis[lua]==2.40.0'
 
+      - name: Verify independent Swing admission and exact run replay (India and US)
+        env:
+          PYTHONPATH: backend
+        run: pytest -q backend/tests/test_workflow_swing_replay.py
+
       - name: Run dashboard and Bullpen scan contract tests
         env:
           PYTHONPATH: backend
@@ -133,7 +138,6 @@ jobs:
           backend/tests/test_database_outage.py
           backend/tests/test_completion_notifications.py
           backend/tests/test_auto_rebalance_audit_durability.py
-          backend/tests/test_workflow_swing_replay.py
           backend/tests/test_rebalance_workflow_events.py
           backend/tests/test_chart_archive_recovery_receipts.py
           backend/tests/test_chart_receipt_contract.py

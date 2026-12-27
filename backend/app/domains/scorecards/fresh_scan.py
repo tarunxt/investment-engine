@@ -17,6 +17,7 @@ from .og_chart_advice import TIGHT_BASE
 
 KIND = "fresh_scan_request"
 RELAY_RETRY_AFTER = timedelta(minutes=12)
+CAPTURE_TIMEOUT = timedelta(minutes=30)  # permits the existing 12-minute relay retry
 
 
 def qualifies(upload, requested_at):
@@ -62,6 +63,10 @@ def queue_relay(db, user, workflow_id, request, scans, *, retry=False):
            **({"retry": True} if retry else {}))
 
 
+def capture_expired(request, now):
+    return now - datetime.fromisoformat(request.data["requested_at"]) >= CAPTURE_TIMEOUT
+
+
 def capture_overdue(request, now):
     return now - datetime.fromisoformat(request.data["requested_at"]) >= RELAY_RETRY_AFTER
 
@@ -76,7 +81,7 @@ async def resolve(db, user, workflow_id, chosen):
     if existing and existing.data.get("selected", chosen) != chosen:
         raise HTTPException(409, "This workflow already has a different screener selection.")
     now = datetime.now(timezone.utc)
-    retry_due = existing and capture_overdue(existing, now) and not existing.data.get("relay_retried_at")
+    retry_due = existing and capture_overdue(existing, now) and not capture_expired(existing, now) and not existing.data.get("relay_retried_at")
     if not existing or retry_due:
         inbox = scorecard_wakeup.recipient(user)
         relay_enabled = await db.run_sync(
@@ -151,7 +156,7 @@ async def pending(db, owner):
         .order_by(storage.Workflow.sequence, storage.Stage.id))).all()
     result = []
     for sequence, request_id, details in rows:
-        if details.get("upload_id") or await accepted_capture(db, owner, request_id, details):
+        if details.get("upload_id") or details.get("capture_closed_at") or await accepted_capture(db, owner, request_id, details):
             continue
         scan = details.get("scan", CSV_SCREENER)
         result.append(dict(sequence=sequence, request_id=request_id, scan=scan, name=screener_queries.NAMES[scan],
@@ -165,7 +170,7 @@ async def validate_publication(db, owner, scan, request_id, as_of, *, details=Fa
     if not request or request.data.get("scan", CSV_SCREENER) != scan:
         raise HTTPException(404, "This Screener.in request is unavailable for the selected scan.")
     parent = await db.get(storage.Workflow, request.row.workflow_id)
-    if parent.status not in AUTO_REBALANCE_ACTIVE_STATUSES or request.data.get("upload_id"):
+    if parent.status not in AUTO_REBALANCE_ACTIVE_STATUSES or request.data.get("upload_id") or request.data.get("capture_closed_at"):
         raise HTTPException(409, "This run is no longer waiting for the selected capture.")
     if as_of <= datetime.fromisoformat(request.data["requested_at"]):
         raise HTTPException(422, "Capture the results after this run requested the scan.")
@@ -178,4 +183,5 @@ def still_waiting(session, owner, workflow_id, request_id):
     return bool(parent and parent.user_id == owner and parent.portfolio == "india"
                 and parent.status in AUTO_REBALANCE_ACTIVE_STATUSES
                 and request and request.workflow_id == workflow_id
-                and request.stage.startswith(storage.prefix(KIND)) and not request.summary_json.get("upload_id"))
+                and request.stage.startswith(storage.prefix(KIND)) and not request.summary_json.get("upload_id")
+                and not request.summary_json.get("capture_closed_at"))
