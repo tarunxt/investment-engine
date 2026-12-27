@@ -146,6 +146,39 @@ class ResearchResumeTest(unittest.TestCase):
                 self.assertNotIn("fixture", json.dumps(result))
 
 
+    def test_recover_requires_exact_parent_digest_and_is_resumable(self):
+        for market in ("india", "us"):
+            self.evidence.unlink(missing_ok=True)
+            state = self.state(market, 2)
+            value = {"indices": [{"channel": "NSE" if market == "india" else "SEC EDGAR", "complete": False, "reason": "Request timed out"}]}
+            value["digest"] = cli.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+            cli.save(self.evidence, {"1": value})
+            improved = {"indices": [{"channel": value["indices"][0]["channel"], "complete": True, "documents_complete": True}],
+                        "recovered_from_digest": value["digest"]}
+            improved["digest"] = cli.sha256(json.dumps(improved, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+            with patch.object(cli, "relay_call", return_value={"request_id": str(REQUEST), "evidence": {"1": improved}}) as calls:
+                self.assertEqual(cli.recover(REQUEST, 1, state, self.evidence, held_only=True)["recovery_receipts"], 1)
+                self.assertEqual(calls.call_args.kwargs["body"]["recover_rows"], ["1"])
+                self.assertEqual(cli.recover(REQUEST, 1, state, self.evidence)["checked_rows"], 0)
+                self.assertEqual(calls.call_count, 1)
+            self.assertEqual(json.loads(self.evidence.read_text())["1"], improved)
+
+    def test_actual_review_receipt_gaps_distinct_from_declaration(self):
+        state = self.state("us", 1)
+        row = state["claim"]["rows"][0]
+        packet = self.packet("us", "0")
+        cli.save(self.evidence, {"0": packet})
+        review_file = self.dir / "review-receipts.json"
+        with patch.object(cli, "relay_call", return_value={"request_id": str(REQUEST), "research_digests": {"0": "a"*64}, "review_channels": {"0": ["issuer_ir"]}}):
+            cli.checkpoint(REQUEST, 1, state, [{**row, "sources": []}], self.research, review_file)
+        submitted = {**row, "coverage_digest": packet["digest"], "research_digest": "a"*64,
+                     "reviewed_channels": ["issuer_ir", "regulators", "independent_news"], "likelihood": 1, "impact": 0,
+                     "confidence": "medium", "sources": [{"url": "https://example.test/0", "published_at": "2026-12-25T00:00:00Z"}]}
+        cli.review_plan(state, {"rows": [submitted]}, self.evidence, self.research, self.review, review_file)
+        gaps = json.loads(self.review.read_text())["0"]["gaps"]
+        self.assertTrue(any("Native review receipt incomplete" in gap and "independent_news" in gap for gap in gaps))
+
+
 class IdentityDiagnosticsTest(unittest.IsolatedAsyncioTestCase):
     async def test_saved_partial_identity_and_distinct_unqualified_reasons(self):
         from app.domains.portfolio_events import native_threat_collection as collector
