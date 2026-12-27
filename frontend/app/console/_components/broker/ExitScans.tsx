@@ -50,7 +50,7 @@ export type ExitCoverageRow = {
   quote_at?: string | null; last_checked_at?: string | null; technical_reason?: string | null;
   shadow_proposals?: {input_revision: number; research_receipt_id?: number; projection_only?: boolean; reason?: string; proposals: Record<string, ProtectiveShadowProposal>};
 };
-type Track = {status: string; blocker: string | null; assessed: number; legacy_checked_at: string | null; next_scheduled_run?: string | null; ledger?: string; receipt?: NativeThreatReceipt | null; frozen_receipt?: NativeThreatReceipt; frozen_rows?: NativeThreatAssessment[]};
+type Track = {status: string; blocker: string | null; assessed: number; legacy_checked_at: string | null; next_scheduled_run?: string | null; ledger?: string; fresh_observations?: number; current_reviewed_levels?: number; receipt?: NativeThreatReceipt | null; frozen_receipt?: NativeThreatReceipt; frozen_rows?: NativeThreatAssessment[]};
 type ExitCoverage = {
   market: ExitMarket; mode: string; capture_key: string | null; captured_at: string | null;
   capture_valid: boolean; shadow_input_revision?: number; expected_holdings: number; reconciled_holdings: number; unaccounted_holdings: number;
@@ -145,7 +145,7 @@ function StateHeader({track, total}: {track: Track; total: number}) {
   return <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
     <strong>{track.status} · {nativeCoverage
       ? `${nativeCoverage.assessed}/${nativeCoverage.total} holdings assessed in the native report`
-      : `${track.assessed}/${total} holdings independently assessed`}</strong>
+      : track.fresh_observations != null ? `${track.fresh_observations}/${total} holdings with fresh qualified trade observations` : `${track.assessed}/${total} holdings independently assessed`}</strong>
     {nativeCoverage && (nativeCoverage.assessed !== track.assessed || nativeCoverage.total !== total) &&
       <p className="text-xs">{track.assessed}/{total} current broker holdings linked to a native assessment</p>}
     <p>{track.blocker}</p>{track.ledger && <p className="text-xs">{track.ledger}</p>}
@@ -364,4 +364,3 @@ export function ExitNotifications() {
     </section>)}
   </section>;
 }
-
