@@ -14,6 +14,7 @@ from app.domains.jobs.models import Job
 from app.domains.jobs.output_contracts.normalize import normalize_output
 from app.domains.runs.models import Run, RunJob, AutoRebalanceWorkflowStage
 from app.domains.runs.run_identity import analysis_run_identity
+from app.shared.types import JobStatus
 from . import board, csv_evidence, csv_scorecard, csv_scorecard_runs, market_archive, storage
 from .csv_scorecard_themes import THEMES
 from .final import SCORECARD_MEAN, calculate_final, policy
@@ -231,6 +232,24 @@ async def exact_sync_receipt(db, workflow):
     return sync_at, count if type(count) is int else None, stage.completed_at
 
 
+async def ensure_terminal_replay_drained(db, workflow):
+    """Use the same owner/run-scoped active receipt checks as interruption (#2002)."""
+    from .screener_runs import ACTIVE_ACTIONS
+
+    owner, portfolio, sequence = workflow.user_id, workflow.portfolio, workflow.sequence
+    run_scope = (Run.user_id == owner, Run.auto_rebalance_portfolio == portfolio,
+                 Run.auto_rebalance_sequence == sequence)
+    screen = await db.scalar(select(ActivityLog.id).where(
+        ActivityLog.user_id == owner, ActivityLog.resource_id == workflow.id,
+        ActivityLog.action.in_(ACTIVE_ACTIONS)).limit(1))
+    run = await db.scalar(select(Run.id).where(*run_scope, Run.status.in_(JobStatus.active())).limit(1))
+    job = await db.scalar(select(Job.id).where(Job.user_id == owner, Job.status.in_(JobStatus.active()),
+        ((Job.auto_rebalance_portfolio == portfolio) & (Job.auto_rebalance_sequence == sequence))
+        | Job.id.in_(select(RunJob.job_id).join(Run, Run.id == RunJob.run_id).where(*run_scope))).limit(1))
+    if any(item is not None for item in (screen, run, job)):
+        raise HTTPException(409, "Workflow has active worker receipts; wait for terminal same-run evidence")
+
+
 async def recover(db, user, workflow):
     from .router import Publication
     from .screener_parameters import seed_rows, selected_sources
@@ -238,6 +257,9 @@ async def recover(db, user, workflow):
     if workflow.status == "cancelled":
         raise HTTPException(409, "Cancelled workflow cannot be recovered automatically")
     owner, portfolio = user.id, workflow.portfolio
+    terminal_replay = workflow.status in {"failed", "interrupted"} and workflow.completed_at is not None
+    if terminal_replay:
+        await ensure_terminal_replay_drained(db, workflow)
     existing_revisions = list(await db.scalars(select(storage.Stage).where(
         storage.Stage.workflow_id == workflow.id, storage.of_kind("revision"),
     )))
@@ -255,15 +277,15 @@ async def recover(db, user, workflow):
     batch = json.loads(marker.details)
     states = await outputs(db, owner, workflow.id)
     run, jobs, swing = await swing_receipt(db, owner, workflow)
-    try:
-        classify(batch["screen_ids"], states, swing)
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    source_rows, refs, exclusions, roster = await build_sources(db, owner, workflow, batch, states, sync_at)
-    try:
-        receipt = classify(batch["screen_ids"], states, swing)
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
+    # A terminal stage without a saved Swing execution is missing evidence,
+    # not an empty successful scan. Never start a model to fill that gap.
+    if terminal_replay and swing is None:
+        stage = await db.scalar(select(AutoRebalanceWorkflowStage).where(
+            AutoRebalanceWorkflowStage.workflow_id == workflow.id,
+            AutoRebalanceWorkflowStage.stage == "swing"))
+        if stage is not None and stage.status != "skipped":
+            swing = {"id": None, "status": "missing", "count": None,
+                     "error": "No saved same-run Swing execution"}
     body = Publication(sequence=workflow.sequence, request_key="degraded-analysis", strategy="og",
                        captured_at=sync_at, swing_job_ids=jobs, workflow_swing_id=run.id if run else None,
                        workflow_screen_batch=True, include_run_parameters=True, use_screeners=True)
@@ -275,6 +297,16 @@ async def recover(db, user, workflow):
     if market == "us" and (getattr(snapshot, "parse_status", "parsed") != "parsed" or
             getattr(snapshot, "reported_holdings_count", None) not in (None, snapshot.holdings_count)):
         raise HTTPException(409, "INDmoney import count or parsing evidence cannot be admitted")
+    admission = {"terminal_replay": terminal_replay, "verified_holdings": snapshot.holdings_count}
+    try:
+        classify(batch["screen_ids"], states, swing, **admission)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    source_rows, refs, exclusions, roster = await build_sources(db, owner, workflow, batch, states, sync_at)
+    try:
+        receipt = classify(batch["screen_ids"], states, swing, **admission)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     body = body.model_copy(update={"snapshot_id": snapshot.id})
     key = "degraded-" + digest([receipt, snapshot.id, refs, jobs])
     existing = await storage.by_key(db, "revision", key, workflow_id=workflow.id)
@@ -306,7 +338,15 @@ async def recover(db, user, workflow):
         counts = admit_identities(manifest, snapshot.holdings_count)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
+    if not counts["admitted"]:
+        raise HTTPException(409, "No verified listings to analyse from same-run holdings or saved sources")
     for source, state in receipt.items():
+        # Add provenance after computing the existing immutable idempotency key.
+        for field in ("started_at", "finished_at", "market_as_of", "last_run_at"):
+            if (value := states.get(source, {}).get(field)) is not None:
+                state[field] = value
+        if source == "swing" and run is not None:
+            state["last_run_at"] = utc(run.updated_at).isoformat()
         if state["status"] not in SUCCESS:
             continue
         if source == "swing":
@@ -323,6 +363,12 @@ async def recover(db, user, workflow):
     cutoff = now
     replay = manifest.get("retrospective_identity")
     reason = BLOCKER
+    missing_count = sum(row["status"] == "missing" for row in receipt.values())
+    cancelled_count = sum(row["status"] == "cancelled" for row in receipt.values())
+    if missing_count or cancelled_count:
+        reason += f" · {missing_count} missing, {cancelled_count} cancelled source receipts"
+    if not any(row["status"] in SUCCESS for row in receipt.values()):
+        reason += " · Holdings-only saved-input review; no usable screener output"
     if replay:
         observations = sorted({proof["observed_at"] for proof in replay["receipts"].values()})
         reason += (f" · {len(replay['receipts'])} held identities corroborated by a separate "
@@ -338,7 +384,8 @@ async def recover(db, user, workflow):
                         "snapshot_provenance": "Exact completed Stage 1 receipt; not a new broker import",
                         **({"retrospective_identity": replay} if replay else {}),
                         "successful": sum(row["status"] in SUCCESS for row in receipt.values()),
-                        "failed": sum(row["status"] == "failed" for row in receipt.values()), **counts})
+                        "failed": sum(row["status"] == "failed" for row in receipt.values()),
+                        "missing": missing_count, "cancelled": cancelled_count, **counts})
     if portfolio == "indmoney_us":
         manifest["us_og_rule_capture"] = True
     sources = selected_sources(manifest)

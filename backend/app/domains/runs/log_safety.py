@@ -237,7 +237,7 @@ def partial_source_receipts(manifest):
         return []
     receipts = []
     for source, state in sources.items():
-        if not isinstance(state, dict) or state.get("status") not in ("completed", "partial", "failed", "cancelled"):
+        if not isinstance(state, dict) or state.get("status") not in ("completed", "partial", "failed", "cancelled", "missing"):
             continue
         status = state["status"]
         receipt = {"source": source, "source_record_id": state.get("id"),
@@ -247,8 +247,13 @@ def partial_source_receipts(manifest):
                            admitted_listings=state.get("admitted_listings"))
         elif status == "failed":
             receipt["error_code"] = "stage2_source_failed"
+        elif status == "missing":
+            receipt["error_code"] = "stage2_source_missing"
         else:
             receipt["reason"] = "stage2_source_cancelled"
+        for field in ("started_at", "finished_at", "market_as_of"):
+            if state.get(field) is not None:
+                receipt[field] = state[field]
         receipts.append(safe_details(receipt))
     return receipts
 

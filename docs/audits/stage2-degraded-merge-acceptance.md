@@ -124,3 +124,12 @@ is intentionally null. This is independent of CAP1 and is not Stage 3 scoring.
 - R7d: CAP1 remains OPEN until a complete licensed no-cost cap roster and all
   three failed rules and genuine Stage 3/4 are verified. A historical acquisition
   score is not a current score or authorization to trade.
+
+
+### 27 Dec 2026 — A18-R8 terminal holdings-only and missing-receipt recovery
+
+User explicitly requested independently useful saved-source partial analysis in both markets, including interrupted US #194; #115 is the older AI architecture, not evidence of native rule coverage. This amendment supersedes the earlier all-screeners-failed prohibition ONLY for exact, nonempty, fully reconciled same-run holdings on a drained terminal failed/interrupted parent. An absent receipt is missing (null count and ID), not a fabricated failure or zero results; an active receipt still blocks. No changes to #2002 admission, containment, source eligibility or order gates. Existing complete paths and historical revisions stay immutable.
+
+- R8a: frozen selected batch, exact Stage 1, all active worker checks (including detached jobs); durable successful sources only; no new paid, provider, order, or broker activity. All failed/missing without admitted listings remains blocked. Source-only without a verified snapshot and missing frozen selection are separate unresolved cases, not silently treated as no holdings.
+- R8b: missing/cancelled/failed receipts visible as incomplete with null counts and exact causes; capture timestamps, replay coverage and zero-order status on the existing partial ledger. Interrupted-parent frontend admission is separately handled by #2003 (exact completion and inactive checks); do not duplicate or weaken that implementation. Missing records searchable in the redacted durable event log.
+- R8c: test both markets, full/partial/holdings-only, duplicate, timeout/active, owner/bridge, repeat and restart persistence, zero new Run/Job/usage and zero executable rows. Exact CI, guarded deployment and saved #194/India evidence required. Independent native Threat Analysis and CAP1 remain separate; no full acceptance until all qualified evidence exists.
