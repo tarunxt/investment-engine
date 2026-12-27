@@ -474,3 +474,53 @@ def test_non_incident_mail_test_designated_owner_when_unconfigured(monkeypatch):
         finally:
             await engine.dispose()
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("market,feed", [("india", "upstox-exchange-trade"), ("us", "alpaca-iex-trade")])
+@pytest.mark.parametrize("enabled,contained", [(False, False), (True, True), (False, True), (True, False)])
+def test_projection_preserves_incident_but_masks_quote_when_monitor_blocked(monkeypatch, market, feed, enabled, contained):
+    from app.core.config import settings
+    from app.core import recovery
+
+    monkeypatch.setattr(settings, "protective_monitor_enabled", enabled)
+    monkeypatch.setattr(recovery, "recovery_mode", lambda: contained)
+
+    async def run():
+        engine, factory = await setup()
+        try:
+            m, p, props = fixture(market, feed)
+            async with factory() as db:
+                await create(db, m, p, props)
+                await evaluate_trade(db, membership=m, policy=p, receipt=trade(m,p,2,90),
+                                     now=AT+timedelta(seconds=2))
+                await db.commit()
+            async with factory() as db:
+                projection = {"capture_valid": True, "capture_key": m.capture_key,
+                              "captured_at": m.captured_at.isoformat(), "expected_holdings": 2,
+                              "technical": {"status": "Blocked", "assessed": 0},
+                              "rows": [{"listing":m.listing,"identity":m.identity}]}
+                result = await add_technical_runtime(db, owner=1, market=market, projection=projection,
+                                                     now=AT+timedelta(seconds=3))
+                row = result["rows"][0]
+                track = result["technical"]
+                assert row["active_level"] == 97 and row["quote_at"]
+                assert row["risk_exit_status"] == "Urgent Exit Review"
+                assert result["active_events"] == 1
+                if contained or not enabled:
+                    assert row["verified_ltp"] is None and row["distance_percent"] is None
+                assert track["exact_current_levels"] == 1
+                assert track["status"] == "Blocked" and track["assessed"] == 0
+                assert "1/2" in track["blocker"]
+                assert "Continuous worker/feed health" in track["blocker"]
+                assert ("Analysis-only recovery" in track["blocker"]) is contained
+                assert ("Technical monitor feature is disabled" in track["blocker"]) is not enabled
+                if contained or not enabled:
+                    assert row["verified_ltp"] is None and row["distance_percent"] is None
+                    assert row["technical_status"] == "Evidence Pending"
+                    assert track["fresh_observations"] == 0
+                else:
+                    assert row["verified_ltp"] == 90
+                    assert track["fresh_observations"] == 1
+        finally:
+            await engine.dispose()
+    asyncio.run(run())
