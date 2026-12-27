@@ -11,10 +11,10 @@ of an independently sourced, no-cost price + share-fact approach only.
 
 | Gate | Check | Status |
 | --- | --- | --- |
-| S1 | Bounded extracted XBRL instance, official accession/CIK/acceptance timestamp and raw hash; no DTD/network/schema loading; exact DEI namespace | Local fixture tests pass; official extracted-instance retrieval and source receipt validation still required |
-| S2 | Join exact cover trading symbol, common-equity title and listing MIC to the **same expanded class-axis/member QName**, independent of context ID and date; require exact required filing period | Local fixture tests pass; no ticker alias guessing or issuer aggregate across classes |
-| S3 | Dated DEI shares-outstanding instant only; true shares units, positive integral value, preserve XBRL rounding metadata; reject duplicates, wrong issuer, ambiguous class, non-common and depositary receipts | Local fixture tests pass; no inferred ADS conversion, weighted average, or issuer-summed shares |
-| S4 | Verify authenticated official latest accepted filing/instance against the original SEC submission and other disclosed shares; include filing acceptance cutoff, class changes, actual raw USD close, share issuance/buybacks, splits, conversions, ADR ratio, and complete intervening action/share-change evidence | OPEN; reported share count is **not** same-session shares. Negative corporate-action query is not proof of unchanged shares |
+| S1 | Bounded extracted XBRL instance, official accession/CIK/acceptance timestamp and raw hash; no DTD/network/schema loading; exact DEI namespace | Three official extracted instances retrieved, with HTTP 200, exact official index size and raw SHA256; original parser failed five targets. Revised parser needs repeat authentic test. |
+| S2 | Join exact cover trading symbol, common-equity title and listing MIC to the **same expanded class-axis/member QName**, independent of context ID and date; require exact required filing period | Five target cover/share contexts directly observed; revised minimal regression fixtures pass. Exact raw re-test pending. |
+| S3 | Dated DEI shares-outstanding instant only; true shares units, positive integral value, preserve XBRL rounding metadata; reject duplicates, wrong issuer, ambiguous class, non-common and depositary receipts | Raw facts directly observed for all five common securities; original parser rejected all five; preferred/depositary refused correctly. Revised fixtures pass; authentic re-test pending. |
+| S4 | Verify authenticated official latest accepted filing/instance against the original SEC submission and other disclosed shares; include actual public dissemination (not just acceptance) before cutoff, class changes, actual raw USD close, share issuance/buybacks, splits, conversions, ADR ratio, and complete intervening action/share-change evidence | OPEN; reported share count is **not** same-session shares. Negative corporate-action query is not proof of unchanged shares |
 | S5 | Actual existing free provider entitlement, permitted owner-only hosted derivation, cache/retention, hard no-overage, exact 3-venue current complete market cap receipts, raw floors 1000/500/50 and eligible 500/250/25, <=4 calendar days and latest completed session, <=20% coverage regression | OPEN; no provider activation, no source permission assumed, no weakened validator or fake Nasdaq receipts |
 | S6 | Exact-head integration/full CI; current production SHA/rollback and scheduler/recovery containment; real no-paid all three US rules, merge, scorecards, Final and V1/V2; India regression; persisted current run provenance and documented exclusions | OPEN; no merge or deployment until qualified source and downstream acceptance are feasible |
 
@@ -40,9 +40,9 @@ examples (all facts **as reported** on the stated date, not current cap):
 
 The unit tests are deliberately synthetic minimal instances modeled on the
 public reported values; they do not claim to be exact SEC XML or authentic
-filing receipts. The public extracted XML was not retrievable in this evidence
-session. Production sample coverage, actual acceptance timestamps, raw filing
-receipt and source authenticity remain mandatory. The parser intentionally
+filing receipts. Initial qualification did not retrieve the public extracted XML. The later
+approved three-document probe below establishes raw retrieval and observed
+facts, but not successful authentic-instance parsing after correction. The parser intentionally
 rejects cover/share axis differences, unsupported qualified contexts, amended
 filings, ADRs, ambiguous symbols, and conflicting facts rather than guessing.
 
@@ -64,3 +64,68 @@ distinct share classes and precision, exact exchange and symbol, issuer-total
 rejection, class/receipt/period/units/precision/date errors, duplicate class
 facts, namespace spoofing and DTD/malformed refusal. Full CI and real-source
 acceptance are distinct, not implied by these tests.
+
+## Approved authentic-source probe — 27 Dec 2026
+
+One bounded AWS Systems Manager invocation
+`bbe03933-8ec2-414f-9e03-845b24499640` (Success / exit 0, no stderr)
+used the original draft parser SHA256
+`f46299a9bf26309410ad90ccac4ac8cd10329616e8b302af08cf0259a102296a`.
+Only three official SEC extracted XML URLs were requested (no redirects or
+retries); raw bytes remained in process memory. No production service or
+repository code was executed from a deployed release, no network beyond the
+three public sources was used by the probe, and no DB/cache/worker/order
+writes were made. Each returned HTTP 200 and matched the official index
+byte length.
+
+| CIK | Accession | Bytes | SHA256 |
+| --- | --- | ---: | --- |
+| 1652044 | 0001652044-26-000084 | 3161339 | 6852dda6a5ebc0d953bb5341a3a1f5b84422206df56bc3a6f5aea9b69cbb84da |
+| 1067983 | 0001193125-26-452412 | 7944321 | c7fa013d93b0e7dff96451421a95b732df0d8690b1feb88a7d88f0bff69c2a29 |
+| 1843973 | 0001193125-26-456915 | 4054927 | 2e9748c694cdde61f0c816dcdfd72922639e85eef6a125c374c65100c817c98f |
+
+Exact public extracted instances:
+* https://www.sec.gov/Archives/edgar/data/1652044/000165204426000084/goog-20260930_htm.xml
+* https://www.sec.gov/Archives/edgar/data/1067983/000119312526452412/brka-20260930_htm.xml
+* https://www.sec.gov/Archives/edgar/data/1843973/000119312526456915/flyx-20260930_htm.xml
+
+The following are directly observed DEI fact values, not successful parser
+outputs, current shares, current capitalization or issuer market cap:
+
+| Security | MIC | Reported on | Shares as reported | Decimals | Original parser |
+| --- | --- | --- | ---: | --- | --- |
+| GOOGL | XNAS | 2026-10-21 | 5,888,000,000 | -6 | Refused |
+| GOOG | XNAS | 2026-10-21 | 5,579,000,000 | -6 | Refused |
+| BRK.A | XNYS | 2026-10-28 | 480,476 | INF | Refused |
+| BRK.B | XNYS | 2026-10-28 | 1,403,805,594 | INF | Refused |
+| FLYX | XASE | 2026-10-31 | 54,228,914 | INF | Refused |
+
+Observed but unlisted class facts: Alphabet B 827,000,000 and FLYX B
+49,930,000. GOOGM depositary/preferred security was correctly refused.
+Acceptance timestamps from the official filing indices were 2026-10-28
+20:29:06 EDT, 2026-11-09 06:01:15 EST, and 2026-11-12 07:15:06 EST,
+respectively. These all precede the selected 2026-12-24 18:00 UTC cutoff
+by weeks, but earlier historical replay must check actual dissemination
+rather than relying solely on EDGAR acceptance (especially after-hours).
+
+All five common targets failed `Unqualified XBRL QName`. The observed
+stock-class dimensions/members contain prefixes, so the remaining likely
+failure is an unprefixed unit measure. The probe did not print the measure
+lexical value or namespace scope; exact failure location must be confirmed
+on repeat authentic samples. The existing parser required a colon for every
+QName, contrary to XML Schema QName resolution using the element's in-scope
+default namespace (https://www.w3.org/TR/xmlschema11-2/#QName). The correction
+resolves the actual in-scope default for unprefixed values only, preserves
+exact namespace checks and refuses absent or wrong namespace, malformed
+values, and inappropriate classes.
+
+Revised local minimal fixture tests: 15/15 pass, including the five observed
+common share-context shapes, unprefixed default-namespace measures, local
+namespace overrides, wrong/unbound namespace rejection and GOOGM rejection.
+Python compilation passed. Revised parser SHA256:
+`a851d3b9520313c77b81955d0c9288463ef7cf124dccc2ef88b267a8ced4e026`.
+These are minimal reconstructions, not a second raw-file test. The original
+draft's full CI ran 12 successful jobs, but that does not override the
+original authentic failure. A separate authorized raw retest of the new
+parser is required to close S1–S3. S4–S6 remain independently blocked.
+No production deployment or runtime integration is appropriate yet.
