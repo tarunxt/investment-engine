@@ -9,6 +9,8 @@ import { apiService } from "@/services/api";
 import { RuleTileDuration, TileMetrics } from "./RuleTileMetrics";
 import { getStageLedgerTone, stageTileBorder, type StageInfo } from "./WorkflowStageTile";
 import { WorkflowTileHeader } from "./WorkflowTileMenu";
+import type { CoverageIndex, QualificationDiagnostics } from "@/lib/nativeThreatCoverageChecklist";
+import { ThreatCoverageChecklist } from "./ThreatCoverageChecklist";
 
 const labels = {
   waiting: "Awaiting Stage 2",
@@ -63,10 +65,13 @@ export type NativeThreatAssessment = {
   coverage_note?: string;
   coverage_digest?: string;
   coverage_gap?: string;
+  gap?: string;
+  identity_resolution_gap?: string;
   identity_proof?: {directory_url?: string; directory_checked_at?: string; issuer_url?: string; issuer_checked_at?: string};
   coverage_context?: ThreatContextRecord[];
   coverage_context_checks?: ThreatContextCheck[];
-  coverage_indices?: {channel: string; source_url: string; checked_at: string; complete: boolean; documents_complete?: boolean; reason: string}[];
+  coverage_indices?: CoverageIndex[];
+  qualification_diagnostics?: QualificationDiagnostics;
   horizon?: string;
   changes?: string | null;
   sources: {
@@ -213,12 +218,12 @@ export function NativeThreatRun({market}: {market: Market}) {
       {receipt?.published_at && ` · Published ${formatApiTimestamp(receipt.published_at)}`}</p>
     {receipt?.detail && <p className="text-sm">{receipt.detail}</p>}
     {receipt?.published_at && <p className="text-sm">{receipt.assessed ?? 0}/{receipt.expected ?? "—"} frozen rows assessed · {receipt.holdings_quality ? `${receipt.holdings_quality.complete + receipt.holdings_quality.provisional}/${receipt.holdings_expected} holdings` : "Holding coverage unavailable"} · {receipt.evidence_rows ?? 0} evidence checkpoints</p>}
-    {!!rows?.length && <NativeThreatRows rows={rows}/>}
+    {!!rows?.length && <NativeThreatRows rows={rows} market={market}/>}
   </section>;
 }
 
 
-export function NativeThreatRows({rows}: {rows: NativeThreatAssessment[]}) {
+export function NativeThreatRows({rows, market}: {rows: NativeThreatAssessment[]; market?: Market}) {
   return <div className="overflow-x-auto"><table className="w-full min-w-[44rem] text-left text-sm">
       <thead className="bg-slate-50"><tr>{["Listing", "Threat score", "Exit review", "Evidence"].map(label =>
         <th className="p-2" scope="col" key={label}>{label}</th>)}</tr></thead>
@@ -235,6 +240,7 @@ export function NativeThreatRows({rows}: {rows: NativeThreatAssessment[]}) {
         <td className="p-2"><p>{row.analysis}</p>{row.coverage_note && <p className="text-xs">{row.coverage_note}</p>}{row.coverage_gap && <p className="text-xs">{row.coverage_gap}</p>}
           {!!row.coverage_indices?.length && <details><summary>Official index coverage</summary>{row.coverage_indices.map((index, i) => <p className="text-xs" key={i}>{index.channel} · {index.complete && index.documents_complete ? "Covered" : "Limited"} · {index.reason} · Checked {formatApiTimestamp(index.checked_at)} {index.source_url?.startsWith("https://") && <a className="underline" href={index.source_url} target="_blank" rel="noreferrer">Index</a>}</p>)}</details>}{row.changes && <p className="text-xs">{row.changes}</p>}
           <ThreatEvidenceContext records={row.coverage_context} checks={row.coverage_context_checks}/>
+          <ThreatCoverageChecklist market={market} row={row}/>
           {!!row.sources.length && <details>
             <summary className="cursor-pointer underline">{row.sources.length} {row.sources.length === 1 ? "source" : "sources"}</summary>
             <ul className="space-y-2 py-2 text-xs">{row.sources.map((source, index) =>

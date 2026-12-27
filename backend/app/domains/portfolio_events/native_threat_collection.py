@@ -379,22 +379,36 @@ def sec_identity_row(symbol, match, payload, proof):
             "identity_proof": proof}
 
 
-async def sec_identity_rows(requested):
+async def sec_identity_rows(requested, *, diagnostics=None):
     """Native periodic research only. Do not change saved broker/order registry.
 
     Within the isolated worker's deadline, independently confirm the exact
     ticker and exchange in the issuer submissions record; never infer a CIK
-    from a symbol, a company name, or a similarly named share class.
+    from a symbol, a company name, or a similarly named share class. Optional
+    reason codes remain in the owner-scoped frozen research roster.
     """
     results = {}
+    requested = sorted(set(requested))
+    diagnostics = diagnostics if diagnostics is not None else {}
+    diagnostics.update({key: "SEC exchange directory not verified" for key in requested})
     try:
         async with asyncio.timeout(17), httpx.AsyncClient(timeout=4,
                 headers={"User-Agent": "Cred-X Market Research (https://cred-x.in)"}, follow_redirects=False) as client:
             payload, directory_hash = await get_index(client, SEC_DIRECTORY)
             directory_checked = datetime.now(UTC).isoformat()
-            candidates = sec_identity_candidates(payload, sorted(set(requested)))
+            candidates = sec_identity_candidates(payload, requested)
+            queued = sorted({(symbol, match) for (_, symbol), match in candidates.items()})[:32]
+            waiting = set(queued)
+            for key in requested:
+                if key not in candidates:
+                    diagnostics[key] = "SEC directory has no unique exact ticker/venue candidate"
+                elif (key[1], candidates[key]) not in waiting:
+                    diagnostics[key] = "SEC issuer verification omitted by bounded candidate limit"
+                else:
+                    diagnostics[key] = "SEC issuer verification did not complete within bounded deadline"
             gate = asyncio.Semaphore(3)
             async def verify(symbol, match):
+                keys = [key for key, candidate in candidates.items() if key[1] == symbol and candidate == match]
                 async with gate:
                     await asyncio.sleep(.35)  # bounded request rate, no retries
                     try:
@@ -405,12 +419,18 @@ async def sec_identity_rows(requested):
                                  "issuer_sha256": issuer_hash, "issuer_checked_at": datetime.now(UTC).isoformat()}
                         if row := sec_identity_row(symbol, match, issuer, proof):
                             results[row["identity"]["instrument"]] = row
-                    except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, IndexError):
-                        pass
-            await asyncio.gather(*(verify(symbol, match) for symbol, match in
-                                  sorted({(symbol, match) for (_, symbol), match in candidates.items()})[:32]))
-    except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, IndexError, TimeoutError):
-        pass
+                            reason = "Exact SEC directory and issuer identity verified"
+                        else:
+                            reason = "SEC issuer CIK, ticker or venue did not match directory"
+                    except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, IndexError) as error:
+                        reason = "SEC issuer verification failed: " + failure_reason(error)
+                    for key in keys:
+                        diagnostics[key] = reason
+            await asyncio.gather(*(verify(symbol, match) for symbol, match in queued))
+    except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, IndexError, TimeoutError) as error:
+        for key in requested:
+            if diagnostics[key] == "SEC exchange directory not verified":
+                diagnostics[key] = "SEC exchange directory verification failed: " + failure_reason(error)
     return list(results.values())
 
 
