@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from secrets import compare_digest
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 import httpx
@@ -23,6 +23,7 @@ from .native_threat_evidence import (Publication, PublicationScope, RelayModel, 
                                      host_group, evaluate)
 from .native_threat_model import NativeThreatRequest as Request
 from . import native_threat_engine as engine
+from . import native_threat_news as news
 from .native_threat_proof import ATTEMPT_HEADER, BRANCH, DIGEST_PATTERN, HEADER, TOKEN_PATTERN, receipt_path, worker_digest
 
 router = APIRouter(prefix="/portfolio-threat-relay", tags=["native-threat-relay"])
@@ -207,11 +208,12 @@ async def claim(body: Claim, response: Response, access: WorkerAccess = Depends(
                                      listings=len(request.roster), retry=request.attempts > 1)
         # A repeated claim with the exact authenticated attempt can recover a
         # lost HTTP response, but cannot rotate or extend the live lease.
-        evidence = await relay.archived_evidence(db, request)
+        news_only = relay.request_version(request) == news.VERSION
+        evidence = {} if news_only else await relay.archived_evidence(db, request)
         rows = [{**row, "saved_primary_evidence": list(evidence.get((row["listing"], row["identity"]), {}).values())[:10]}
                 for row in request.roster]
         packets.append({**relay.receipt(request, now), "lease": request.lease, "lease_until": utc_stamp(request.lease_until),
-                        "roster_digest": request.roster_digest, "rows": rows, "evidence_engine_protocol": engine.VERSION,
+                        "roster_digest": request.roster_digest, "rows": rows, "evidence_engine_protocol": news.VERSION if news_only else engine.VERSION,
                         "checkpointed_rows": sorted(set((request.result or {}).get("evidence_packet", {})) |
                                                      set((request.result or {}).get("research_packet", {})))})
     await db.commit()
@@ -267,6 +269,7 @@ async def ready(request_id: UUID, body: Ready, response: Response,
         await db.commit()
         return {"request_id": str(request_id), **{kind: {k: saved.get(kind, {})[k] for k in keys if k in saved.get(kind, {})}
                 for kind in ("evidence_packet", "research_packet")}}
+    news_only = relay.request_version(request) == news.VERSION
     if body.research_rows is not None:
         indexed = {row["row_id"]: row for row in request.roster}
         saved = dict((request.result or {}).get("research_packet", {}))
@@ -281,6 +284,10 @@ async def ready(request_id: UUID, body: Ready, response: Response,
             seen.add(row.row_id)
             records = []
             for source in row.sources:
+                if news_only:
+                    records.append(news.checkpoint_source(source, identity=row.identity, cutoff=cutoff,
+                                   claimed_at=utc_stamp(request.claimed_at), now=now))
+                    continue
                 group = host_group(source.url, request.market)
                 native_context = bool(source.review_channel and engine.review_url_allowed(source.url, source.review_channel, request.market))
                 index_group = host_group(source.index_url, request.market) if source.index_url else None
@@ -295,8 +302,10 @@ async def ready(request_id: UUID, body: Ready, response: Response,
                                 "eligible_context": bool(row.identity and (group or native_context) and in_window and checked),
                                 "window_match": in_window, "retrieval_match": checked,
                                 "verification": "native_research_only"})
-            reviews = [engine.review_record(review.model_dump(mode="json"), market=request.market,
-                       cutoff=cutoff, claimed_at=utc_stamp(request.claimed_at), now=now) for review in row.reviews]
+            reviews = ([news.checkpoint_review(review, cutoff=cutoff, claimed_at=utc_stamp(request.claimed_at), now=now)
+                        for review in row.reviews] if news_only else
+                       [engine.review_record(review.model_dump(mode="json"), market=request.market,
+                        cutoff=cutoff, claimed_at=utc_stamp(request.claimed_at), now=now) for review in row.reviews])
             if len({review["channel"] for review in reviews}) != len(reviews):
                 raise HTTPException(422, "Research review channels must be unique.")
             value = {"listing": row.listing, "identity": row.identity, "sources": records}
@@ -344,6 +353,8 @@ async def ready(request_id: UUID, body: Ready, response: Response,
         return {"request_id": str(request_id), "research_digests": {key: saved[key]["digest"] for key in seen},
                 "review_channels": {key: sorted(r["channel"] for r in saved[key].get("reviews", []) if r.get("coverage_recorded")) for key in seen}}
     if body.collect_rows is not None or body.recover_rows is not None:
+        if news_only:
+            raise HTTPException(409, "News-only request: official evidence collectors are disabled.")
         keys = body.collect_rows if body.collect_rows is not None else body.recover_rows
         recovery = body.recover_rows is not None
         indexed = {row["row_id"]: row for row in request.roster}
@@ -390,7 +401,7 @@ async def ready(request_id: UUID, body: Ready, response: Response,
 
 
 @router.post("/requests/{request_id}/publish")
-async def publish(request_id: UUID, body: Publication, response: Response,
+async def publish(request_id: UUID, body: Annotated[Publication | news.NewsPublication, Field(discriminator="score_version")], response: Response,
                   access: WorkerAccess = Depends(admitted_owner), db=Depends(get_async_db)):
     response.headers["Cache-Control"] = "private, no-store"
     request = await owned_request(db, access, request_id, lock=True)
@@ -401,11 +412,16 @@ async def publish(request_id: UUID, body: Publication, response: Response,
             return relay.receipt(request, now)
         raise HTTPException(409, "Publication already exists for this request.")
     await require_publication_scope(db, request, body, now)
+    if body.score_version != relay.request_version(request):
+        raise HTTPException(409, "Publication evidence standard disagrees with the frozen request.")
     try:
-        status, result = evaluate(request.roster, body, cutoff=utc_stamp(request.requested_at), now=now,
-                                  archived=await relay.archived_evidence(db, request),
-                                  evidence=(request.result or {}).get("evidence_packet"),
-                                  research=(request.result or {}).get("research_packet"), genuine=True)
+        if isinstance(body, news.NewsPublication):
+            status, result = news.evaluate(request.roster, body, (request.result or {}).get("research_packet", {}))
+        else:
+            status, result = evaluate(request.roster, body, cutoff=utc_stamp(request.requested_at), now=now,
+                                      archived=await relay.archived_evidence(db, request),
+                                      evidence=(request.result or {}).get("evidence_packet"),
+                                      research=(request.result or {}).get("research_packet"), genuine=True)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     # The frozen membership, proof fence and lease must still qualify after
@@ -418,7 +434,7 @@ async def publish(request_id: UUID, body: Publication, response: Response,
     for key in ("evidence_history", "research_history", relay.RELAY_HISTORY):
         if (request.result or {}).get(key):
             result[key] = request.result[key]
-    result["evidence_engine_version"] = engine.VERSION
+    result["evidence_engine_version"] = news.VERSION if isinstance(body, news.NewsPublication) else engine.VERSION
     request.status, request.result, request.result_digest = status, result, result_digest
     request.detail = relay.FAILURES.get(body.failure)
     request.published_at = now

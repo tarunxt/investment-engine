@@ -10,6 +10,7 @@ from app.domains.scorecards import storage
 from app.domains.scorecards.market_archive import utc_stamp
 
 from . import native_threat as relay
+from . import native_threat_news as news
 from .native_threat_model import NativeThreatRequest as Request
 
 log = logging.getLogger(__name__)
@@ -108,9 +109,14 @@ async def add_native_assessment(db, owner, market, snapshot, projection):
         if membership_current and (assessment := assessments.get(key)):
             row["threat_assessment"] = {**assessment, "recorded_at": previous.published_at or previous.requested_at,
                                         "request_id": previous.id}
-            row["threat_status"] = assessment["recommendation"]
-            row["threat_score"] = assessment["score"]
-            assessed += assessment["recommendation"] != "Unverified"
+            if assessment.get("assessment_type") == news.LABEL:
+                # Only the read-only assessment object carries the news recommendation.
+                # The existing risk/eligibility projection never consumes a news score.
+                assessed += assessment.get("news_status") != news.UNAVAILABLE
+            else:
+                row["threat_status"] = assessment["recommendation"]
+                row["threat_score"] = assessment["score"]
+                assessed += assessment["recommendation"] != "Unverified"
         if event := by_identity.get(key):
             row["native_threat_alert"] = event
             row["risk_exit_status"] = "Urgent Exit Review"

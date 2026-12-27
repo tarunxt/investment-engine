@@ -63,6 +63,7 @@ jobs:
           backend/tests/test_shared_scorecard_universe.py
           backend/tests/test_run_screener_parameters.py::test_live_merge_uses_current_holdings_and_accepts_parameter_request
           backend/tests/test_native_threat_relay.py
+          backend/tests/test_native_threat_news.py
           backend/tests/test_native_threat_wake_fence.py
           backend/tests/test_native_threat_issuer_archive.py
           backend/tests/test_native_threat_collection_deadline.py
@@ -497,6 +498,7 @@ jobs:
           tests/basket-display-calculations.test.mjs
           tests/protective-buy-history-coverage.test.mjs
           tests/native-threat-coverage-checklist.test.mjs
+          tests/native-threat-news-presentation.test.mjs
           tests/zerodha-kite-basket-payload.test.mjs
           tests/basket-stable-row-order.test.mjs
           tests/basket-column-preferences.test.mjs

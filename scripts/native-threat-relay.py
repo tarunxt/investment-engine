@@ -145,6 +145,8 @@ def collect(request_id, attempt, state, report_path, *, held_only=False):
     scope = state.get("claim")
     if not scope:
         raise ValueError("Claim the exact request before collecting.")
+    if scope.get("score_version") == "native-threat-news-v1":
+        raise ValueError("News-only claim: use native research checkpoints, not official evidence collection/review.")
     body = {key: scope[key] for key in ("market", "revision_id", "lease", "roster_digest")}
     indexed = frozen_rows(scope)
     packet = private_map(report_path, indexed, valid_packet)
@@ -171,6 +173,8 @@ def recover(request_id, attempt, state, report_path, *, held_only=False):
     scope = state.get("claim")
     if not scope:
         raise ValueError("Claim the exact request before recovery.")
+    if scope.get("score_version") == "native-threat-news-v1":
+        raise ValueError("News-only claim: use native research checkpoints, not official evidence collection/review.")
     indexed = frozen_rows(scope)
     packet = private_map(report_path, indexed, valid_packet)
     body = {key: scope[key] for key in ("market", "revision_id", "lease", "roster_digest")}
@@ -293,6 +297,8 @@ def review_plan(state, report, evidence_path, research_path, output_path, review
     scope = state.get("claim")
     if not scope or not isinstance(report.get("rows"), list):
         raise ValueError("Claim the request and supply the private report before review.")
+    if scope.get("score_version") == "native-threat-news-v1":
+        raise ValueError("News-only claim: use native research checkpoints, not official evidence collection/review.")
     indexed = frozen_rows(scope)
     packets = private_map(evidence_path, indexed, valid_packet)
     digests = private_map(research_path, indexed, valid_digest)

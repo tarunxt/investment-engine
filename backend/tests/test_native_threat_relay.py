@@ -48,6 +48,7 @@ class Clock(datetime):
 async def native(audit_db, monkeypatch):
     monkeypatch.setenv("CREDX_RECOVERY_MODE", "0")
     monkeypatch.setattr(relay, "datetime", Clock)
+    monkeypatch.setattr(relay, "NEW_REQUEST_VERSION", SCORE_VERSION)
     monkeypatch.setattr(routes, "datetime", Clock)
     monkeypatch.setattr(native_threat_read, "datetime", Clock)
     monkeypatch.setattr(relay.settings, "native_threat_enabled", True)
