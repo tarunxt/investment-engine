@@ -119,6 +119,7 @@ from test_auto_rebalance_audit_durability import anyio_backend, audit_db
     ("india", False, "mixed"), ("indmoney_us", False, "mixed"), ("indmoney_us", True, "mixed"),
     ("india", False, "all_failed"), ("indmoney_us", False, "all_failed"),
     ("india", False, "missing"), ("indmoney_us", False, "missing"),
+    ("india", False, "source_only"), ("indmoney_us", False, "source_only"),
 ])
 async def test_partial_revision_persists_own_source_and_never_promotes_failed_workflow(audit_db, monkeypatch, portfolio, retrospective, mode):
     from datetime import datetime, timedelta, timezone
@@ -148,6 +149,7 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
 
     india = portfolio == "india"
     market = "india" if india else "us"
+    source_only = mode == "source_only"
     now = datetime.now(timezone.utc)
     sync_at = now - timedelta(minutes=4)
     capture_at = now - timedelta(minutes=2)
@@ -181,7 +183,8 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
                  **({"isin": "IN0000000002"} if india else {"identity": new_identity})}
     async with audit_db.sessions() as db:
         parent = AutoRebalanceWorkflow(user_id=7, portfolio=portfolio, sequence=99,
-                                      label="Partial #99", status="failed", completed_at=now)
+                                      label="Partial #99", status="failed", completed_at=now,
+                                      created_at=sync_at - timedelta(minutes=1))
         holdings = ([{"exchange": "NSE", "tradingsymbol": "HELD", "isin": "IN0000000001", "quantity": 1,
                       "t1_quantity": 0, "last_price": 100, "average_price": 90}] if india else
                     [{"symbol": "NASDAQ:HELD", "quantity": 1, "market_price": 100,
@@ -190,9 +193,16 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
                          holdings=holdings, **({} if india else {"raw_text": "Test snapshot"}))
         db.add_all([parent, snapshot])
         await db.flush()
-        db.add(AutoRebalanceWorkflowStage(workflow_id=parent.id, stage="sync", status="completed",
-               summary_json=({"final_inputs": {"snapshot_at": sync_at.isoformat(), "snapshot_id": snapshot.id}} if india else
+        db.add(AutoRebalanceWorkflowStage(workflow_id=parent.id, stage="sync", status="failed" if source_only else "completed",
+               summary_json=({"error": "Sync timeout"} if source_only else
+                             {"final_inputs": {"snapshot_at": sync_at.isoformat(), "snapshot_id": snapshot.id}} if india else
                              {"portfolio_snapshot_at": sync_at.isoformat(), "portfolio_stock_count": 1}), completed_at=sync_at + timedelta(seconds=1)))
+        if source_only:
+            from app.domains.scorecards import degraded_stage2
+
+            unexpected_snapshot = AsyncMock(side_effect=AssertionError("candidate-only replay must not query any broker snapshot"))
+            monkeypatch.setattr(universe, "publication_snapshot", unexpected_snapshot)
+            monkeypatch.setattr(degraded_stage2, "publication_snapshot", unexpected_snapshot)
         if india:
             capture_id = 41
             monkeypatch.setattr(csv_imports, "output", AsyncMock(return_value={"rows": [candidate],
@@ -208,7 +218,7 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
                 details=json.dumps({"status": "partial", "directory_provenance": {"status": "live", "observed_at": capture_at.isoformat(), "sha256": "a"*64}, "us_rule_queries": {"trend-pullback": "q", "tight-base": "q"},
                     "report": {"scans": {"trend-pullback": {"status": "completed", "total": 1, "rows": [candidate], "csv": csv},
                                           "tight-base": {"status": "failed", "error": "timeout"}}}}))
-        if mode != "mixed":
+        if mode not in ("mixed", "source_only"):
             if india:
                 batch.pop("csv_import")
                 if mode == "all_failed":
@@ -289,17 +299,28 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         assert parent.status == terminal_status and failed.details == source_hash
         revision = await storage.lookup(db, 7, portfolio, "revision", first["revision_id"])
         final = await storage.lookup(db, 7, portfolio, "final", first["final_id"])
-        assert revision.manifest["snapshot_id"] == snapshot.id and revision.manifest["sequence"] == 99
+        assert revision.manifest["snapshot_id"] == (None if source_only else snapshot.id)
+        assert revision.manifest["sequence"] == 99
         assert revision.manifest["analysis_only"] and final.row.status == "partial"
         coverage = revision.manifest["stage2_coverage"]
         assert coverage["failed"] == (2 if mode == "all_failed" else 1)
         assert coverage["missing"] == (1 if mode == "missing" else 0)
-        assert coverage["successful"] == (1 if mode == "mixed" else 0)
-        if mode != "mixed":
+        assert coverage["successful"] == (1 if mode in ("mixed", "source_only") else 0)
+        if mode not in ("mixed", "source_only"):
             assert "Holdings-only" in coverage["reason"]
             assert all(row["count"] is None for row in coverage["sources"].values())
-        assert revision.manifest["stage2_coverage"]["snapshot_age_at_sync_seconds"] == 1
+        assert revision.manifest["stage2_coverage"]["snapshot_age_at_sync_seconds"] == (None if source_only else 1)
         admitted = 2 if mode == "mixed" else 1
+        if source_only:
+            unexpected_snapshot.assert_not_awaited()
+            assert coverage["holdings"] is None and not coverage["holdings_available"]
+            assert revision.manifest["snapshot_at"] is None
+            assert revision.manifest["funds"]["value"] is None
+            assert revision.manifest["holdings_reconciliation"] == "unavailable"
+            assert "Candidate-only" in coverage["reason"]
+            assert [row["listing"] for row in revision.manifest["stocks"]] == [f"{venue}:NEW"]
+            assert all(row["position_status"] == "unknown" and all(row[key] is None for key in ("units", "settled", "value", "weight"))
+                       for row in final.result_json["rows"])
         assert revision.manifest["stage2_coverage"]["admitted"] == admitted
         if retrospective:
             replay.assert_awaited_once()
@@ -315,7 +336,7 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
             assert "retrospective_identity" not in revision.manifest
         assert len(final.result_json["rows"]) == admitted
         assert final.result_json["analysis_only"]
-        if mode == "mixed":
+        if mode in ("mixed", "source_only"):
             assert any(row["final"] is not None for row in final.result_json["rows"])
         assert all(row["suggested_units"] is None and not row["trade_eligible"]
                    and row["status"] != "Complete" for row in final.result_json["rows"])
@@ -373,3 +394,14 @@ def test_terminal_replay_holds_only_distinguishes_missing_failed_and_zero(market
     logs = partial_source_receipts({"analysis_only": True, "stage2_coverage": {"sources": receipt}})
     assert logs[1]["status"] == "missing" and logs[1]["error_code"] == "stage2_source_missing"
     assert severity("merge.source_outcome", logs[1]) == "error"
+
+
+@pytest.mark.parametrize("market", ["india", "us"])
+def test_candidate_only_never_treats_missing_holdings_as_successful_zero(market):
+    with pytest.raises(ValueError, match="no verified holdings"):
+        classify(["one"], {"one": source("failed")}, terminal_replay=True, holdings_unavailable=True)
+    receipts = classify(["one"], {"one": source("completed")}, terminal_replay=True, holdings_unavailable=True)
+    assert receipts["one"]["status"] == "completed"
+    assert receipts["one"]["count"] == 4
+    with pytest.raises(ValueError, match="standard verified merge"):
+        classify(["one"], {"one": source("completed")}, terminal_replay=True)

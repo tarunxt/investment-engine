@@ -267,7 +267,7 @@ async def recover(db, user, workflow):
         raise HTTPException(409, "A verified Stage 2 revision already exists for this workflow.")
     market = "india" if portfolio == "india" else "us"
     sync_at, sync_count, sync_completed = await exact_sync_receipt(db, workflow)
-    if not sync_at:
+    if not sync_at and not terminal_replay:
         raise HTTPException(409, "Exact completed same-run Stage 1 snapshot unavailable")
     marker = await db.scalar(select(ActivityLog).where(
         ActivityLog.user_id == owner, ActivityLog.resource_id == workflow.id, ActivityLog.action == BATCH,
@@ -289,26 +289,46 @@ async def recover(db, user, workflow):
     body = Publication(sequence=workflow.sequence, request_key="degraded-analysis", strategy="og",
                        captured_at=sync_at, swing_job_ids=jobs, workflow_swing_id=run.id if run else None,
                        workflow_screen_batch=True, include_run_parameters=True, use_screeners=True)
-    snapshot = await publication_snapshot(db, owner, workflow, body, latest=False)
-    if utc(snapshot.captured_at) != sync_at:
-        raise HTTPException(409, "Portfolio capture does not match the completed same-run sync")
-    if sync_count is not None and snapshot.holdings_count != sync_count:
-        raise HTTPException(409, "Holdings count does not match the completed same-run sync receipt")
-    if market == "us" and (getattr(snapshot, "parse_status", "parsed") != "parsed" or
-            getattr(snapshot, "reported_holdings_count", None) not in (None, snapshot.holdings_count)):
-        raise HTTPException(409, "INDmoney import count or parsing evidence cannot be admitted")
-    admission = {"terminal_replay": terminal_replay, "verified_holdings": snapshot.holdings_count}
+    snapshot = None
+    holdings_reason = None
+    if sync_at is None:
+        holdings_reason = "Exact completed same-run Stage 1 snapshot unavailable"
+    else:
+        try:
+            snapshot = await publication_snapshot(db, owner, workflow, body, latest=False)
+            if utc(snapshot.captured_at) != sync_at:
+                raise HTTPException(409, "Portfolio capture does not match the completed same-run sync")
+            if sync_count is not None and snapshot.holdings_count != sync_count:
+                raise HTTPException(409, "Holdings count does not match the completed same-run sync receipt")
+            if not isinstance(snapshot.holdings, list) or len(snapshot.holdings) != snapshot.holdings_count:
+                raise HTTPException(409, "Incomplete same-run holdings snapshot")
+            if market == "us" and (getattr(snapshot, "parse_status", "parsed") != "parsed" or
+                    getattr(snapshot, "reported_holdings_count", None) not in (None, snapshot.holdings_count)):
+                raise HTTPException(409, "INDmoney import count or parsing evidence cannot be admitted")
+        except HTTPException as exc:
+            if not terminal_replay or exc.status_code not in (409, 422):
+                raise
+            snapshot = None
+            holdings_reason = str(exc.detail)
+    source_only = snapshot is None
+    admission = {"terminal_replay": terminal_replay,
+                 "verified_holdings": snapshot.holdings_count if snapshot is not None else 0,
+                 "holdings_unavailable": source_only}
     try:
         classify(batch["screen_ids"], states, swing, **admission)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
-    source_rows, refs, exclusions, roster = await build_sources(db, owner, workflow, batch, states, sync_at)
+    # For a candidate-only replay the workflow start, not a later broker
+    # import, is the lower bound for a same-run India Screener.in capture.
+    receipt_floor = sync_at if not source_only else utc(workflow.created_at)
+    source_rows, refs, exclusions, roster = await build_sources(db, owner, workflow, batch, states, receipt_floor)
     try:
         receipt = classify(batch["screen_ids"], states, swing, **admission)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
-    body = body.model_copy(update={"snapshot_id": snapshot.id})
-    key = "degraded-" + digest([receipt, snapshot.id, refs, jobs])
+    body = body.model_copy(update={"snapshot_id": snapshot.id if snapshot is not None else None,
+                                   "captured_at": sync_at if snapshot is not None else None})
+    key = "degraded-" + digest([receipt, snapshot.id if snapshot is not None else None, refs, jobs])
     existing = await storage.by_key(db, "revision", key, workflow_id=workflow.id)
     if existing:
         final = await storage.by_key(db, "final", key, workflow_id=workflow.id, revision_id=existing.id)
@@ -317,8 +337,9 @@ async def recover(db, user, workflow):
         raise HTTPException(409, "Partial recovery is missing its immutable final receipt")
     manifest = await publish_manifest(db, owner, workflow, body, frozen_only=True,
                                      us_screeners=source_rows if market == "us" else (),
-                                     us_identity_roster=roster, allow_retrospective_identity=market == "us")
-    if manifest["snapshot_id"] != snapshot.id or market_archive.timestamp(manifest["snapshot_at"]) != sync_at:
+                                     us_identity_roster=roster, allow_retrospective_identity=market == "us",
+                                     source_only=source_only)
+    if not source_only and (manifest["snapshot_id"] != snapshot.id or market_archive.timestamp(manifest["snapshot_at"]) != sync_at):
         raise HTTPException(409, "Publication snapshot changed")
     if market == "india":
         add_india_rows(manifest, source_rows, refs)
@@ -335,9 +356,15 @@ async def recover(db, user, workflow):
         refs[f"swing:{run.id}"] = {"jobs": jobs}
     manifest["unresolved"].extend(exclusions)
     try:
-        counts = admit_identities(manifest, snapshot.holdings_count)
+        counts = admit_identities(manifest, snapshot.holdings_count if snapshot is not None else 0)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
+    if source_only:
+        counts["holdings"] = None
+        # India CSV rows are attached after the base manifest is constructed.
+        for stock in manifest["stocks"]:
+            stock.update(units=None, settled=None, average_cost=None, price=None,
+                         value=None, weight=None, position_status="unknown")
     if not counts["admitted"]:
         raise HTTPException(409, "No verified listings to analyse from same-run holdings or saved sources")
     for source, state in receipt.items():
@@ -369,6 +396,8 @@ async def recover(db, user, workflow):
         reason += f" · {missing_count} missing, {cancelled_count} cancelled source receipts"
     if not any(row["status"] in SUCCESS for row in receipt.values()):
         reason += " · Holdings-only saved-input review; no usable screener output"
+    if source_only:
+        reason += f" · Candidate-only saved-source review; holdings and cash unknown: {holdings_reason}"
     if replay:
         observations = sorted({proof["observed_at"] for proof in replay["receipts"].values()})
         reason += (f" · {len(replay['receipts'])} held identities corroborated by a separate "
@@ -379,9 +408,11 @@ async def recover(db, user, workflow):
                     screener_runs=refs, scorecard_candidate_scope=FULL_UNIVERSE, as_of=cutoff.isoformat(),
                     analysis_only=True, stage2_coverage={"status": "partial", "analysis_only": True,
                         "reason": reason, "selected": len(receipt), "sources": receipt,
-                        "snapshot_at": sync_at.isoformat(), "snapshot_age_at_sync_seconds":
-                            round((utc(sync_completed)-sync_at).total_seconds()) if sync_completed else None,
-                        "snapshot_provenance": "Exact completed Stage 1 receipt; not a new broker import",
+                        "snapshot_at": sync_at.isoformat() if not source_only else None,
+                        "snapshot_age_at_sync_seconds":
+                            round((utc(sync_completed)-sync_at).total_seconds()) if sync_completed and not source_only else None,
+                        "snapshot_provenance": holdings_reason if source_only else "Exact completed Stage 1 receipt; not a new broker import",
+                        "holdings_available": not source_only,
                         **({"retrospective_identity": replay} if replay else {}),
                         "successful": sum(row["status"] in SUCCESS for row in receipt.values()),
                         "failed": sum(row["status"] == "failed" for row in receipt.values()),
