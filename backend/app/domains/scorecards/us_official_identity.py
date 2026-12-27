@@ -27,6 +27,7 @@ from .us_rule_directory import (
 LOG = logging.getLogger(__name__)
 CACHE = "screeners:us:official-identity:v2"
 MAX_COVER_TARGETS = 4
+MAX_COVER_LOOKUPS = 64
 NASDAQLISTED = "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt"
 NASDAQ_FIELDS = ("Symbol", "Security Name", "Market Category", "Test Issue",
                  "Financial Status", "Round Lot Size", "ETF", "NextShares")
@@ -165,31 +166,53 @@ async def supplement_requested(client, cache, payload, rows, now, requested):
     """Only exact requested candidates; never harvest the entire generic roster."""
     if not requested:
         return rows
-    requested = set(requested)
-    candidates = [r for r in payload["pending"] if r["symbol"] in requested]
+    order = list(dict.fromkeys(sorted(requested) if isinstance(requested, (set, frozenset)) else requested))
+    priority = {symbol: i for i, symbol in enumerate(order)}
+    candidates = sorted((r for r in payload["pending"] if r["symbol"] in priority),
+                        key=lambda r: priority[r["symbol"]])[:MAX_COVER_LOOKUPS]
     if not candidates:
         return rows
-    candidates.sort(key=lambda r: r["symbol"])
     receipt = rows[0]["identity_proof"]
-    # A request may include arbitrary model/broker symbols, but only independently
-    # observed exact exchange + SEC matches reach this bounded source.
-    async def one(row):
-        key = CACHE + ":cover:" + digest(row["identity"])
+
+    def key_for(row):
+        return CACHE + ":cover:" + digest(row["identity"])
+
+    def enriched(row, proof):
+        return {**row, "identity_proof": {**receipt, "filing_cover": proof}}
+
+    async def cached(row):
+        key = key_for(row)
         try:
-            try:
-                proof = valid_cover(snapshot_payload(await cache.get(key)), row, now)
-            except (ValueError, TypeError, KeyError, IndexError, AttributeError):
-                if not await cache.set(key + ":attempt", "1", nx=True, ex=120):
-                    return None
-                async with asyncio.timeout(8):
-                    proof = valid_cover(await fetch_cover(client, cache, row, now), row, now)
-                await cache.set(key, canonical({"payload": proof, "sha256": digest(proof)}), ex=86400)
-            return {**row, "identity_proof": {**receipt, "filing_cover": proof}}
+            proof = valid_cover(snapshot_payload(await cache.get(key)), row, now)
+            return enriched(row, proof), False
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+            return None, not bool(await cache.get(key + ":attempt"))
+
+    # Cached receipts do not consume the external request budget. Prioritize
+    # holdings and let future calls progress past already verified/cooled rows.
+    try:
+        states = await asyncio.gather(*(cached(row) for row in candidates))
+    except (RedisError, OSError, TimeoutError):
+        LOG.warning("SEC filing-cover cache lookup failed", exc_info=True)
+        return rows
+    rows = rows + [row for row, _ in states if row is not None]
+    targets = [row for row, (_, available) in zip(candidates, states) if available][:MAX_COVER_TARGETS]
+    if not targets:
+        return rows
+
+    async def one(row):
+        key = key_for(row)
+        try:
+            if not await cache.set(key + ":attempt", "1", nx=True, ex=120):
+                return None
+            async with asyncio.timeout(8):
+                proof = valid_cover(await fetch_cover(client, cache, row, now), row, now)
+            await cache.set(key, canonical({"payload": proof, "sha256": digest(proof)}), ex=86400)
+            return enriched(row, proof)
         except (httpx.HTTPError, RedisError, OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, TimeoutError, RuntimeError):
             LOG.warning("SEC filing cover could not verify requested exact listing %s", row["symbol"], exc_info=True)
             return None
-    # Preserve explicit rows when a supplementary source times out.
-    tasks = [asyncio.create_task(one(row)) for row in candidates[:MAX_COVER_TARGETS]]
+    tasks = [asyncio.create_task(one(row)) for row in targets]
     try:
         done, _ = await asyncio.wait(tasks, timeout=8)
         return rows + [task.result() for task in tasks if task in done and task.result() is not None]

@@ -82,7 +82,7 @@ def us_holding_key(holding):
     return (venue, symbol) if separator else ("US", venue)
 
 
-async def add_us_input_directory(owner, requested, registry, now, *, frozen_roster=()):
+async def add_us_input_directory(owner, requested, registry, now, *, frozen_roster=(), holding_priority=()):
     """Recover only requested exact US listings, using already verified server evidence."""
     from .csv_import_identity import directory_for
     from .us_merge_identity import admit_verified_inputs, missing_symbols
@@ -91,7 +91,9 @@ async def add_us_input_directory(owner, requested, registry, now, *, frozen_rost
                                     "Frozen Nasdaq and SEC rule roster")
     missing = missing_symbols(registry, requested)
     if missing:
-        directory, _ = await directory_for("us", owner, now, requested_symbols=missing)
+        priority = missing & {symbol for _, symbol in holding_priority}
+        ordered = sorted(priority) + sorted(missing - priority)
+        directory, _ = await directory_for("us", owner, now, requested_symbols=ordered)
         sources.update(admit_verified_inputs(
             registry, requested,
             [row for row in directory if row["directory"] == "Nasdaq and SEC equity directories"],
@@ -165,7 +167,8 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
     if not india:
         from .us_merge_identity import normalized_key
 
-        requested = {us_holding_key(holding) for holding in snap.holdings}
+        held = {us_holding_key(holding) for holding in snap.holdings}
+        requested = set(held)
         requested.update(normalized_key(dict(obs.source_values).get("exchange_symbol"),
                                         dict(obs.source_values).get("stock_symbol"))
                          for _, _, source in swing_sources for obs in source.rows)
@@ -176,7 +179,7 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
                                                      "Frozen same-run verified roster")
         else:
             identity_sources = await add_us_input_directory(owner, requested, registry, datetime.now(timezone.utc),
-                                                           frozen_roster=us_identity_roster)
+                                                           frozen_roster=us_identity_roster, holding_priority=held)
 
     def listing(venue, ticker, name, origin, *, job_id=None, screener_run=None):
         venue, ticker = str(venue or "").strip().upper(), str(ticker or "").strip().upper()

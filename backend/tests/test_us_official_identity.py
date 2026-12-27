@@ -229,3 +229,28 @@ class RequestedCoverTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual({r["symbol"] for r in rows}, {"AAA", "BBB", "CCC"})
             self.assertEqual(rows, await mod.official_identity_rows(None, cache, NOW, {"V"}))
             fetch.assert_awaited_once()
+
+    async def test_requested_priority_and_cached_rows_do_not_starve_later_candidates(self):
+        payload = mod.build_snapshot(*fixtures(), NOW, DAY)
+        generic = payload["pending"][0]
+        payload["pending"] = [{**generic, "symbol": sym, "identity": {
+            **generic["identity"], "symbol": sym, "instrument": "NYSE:" + sym,
+            "security_id": "SEC:1403161:" + sym, "share_class": sym}}
+            for sym in ["A1", "A2", "A3", "A4", "V"]]
+        for receipt in payload["files"]:
+            receipt["raw_rows"] = 100
+        cache = Cache()
+        rows = mod.validated(payload, NOW, DAY)
+        async def proof(client, cache, row, now):
+            return {**cover.filing_ref(filing(), 1403161, "V", NOW),
+                    **cover.cover_security(cover_html(symbol=row["symbol"]), row["symbol"], "NYSE"),
+                    "document_sha256": "a"*64, "verified_at": NOW.isoformat()}
+        with patch.object(mod, "fetch_cover", side_effect=proof) as fetch:
+            order = ["V", "A1", "A2", "A3", "A4"]
+            first = await mod.supplement_requested(None, cache, payload, rows, NOW, order)
+            self.assertIn("V", {r["symbol"] for r in first})
+            self.assertNotIn("A4", {r["symbol"] for r in first})
+            self.assertEqual(fetch.await_count, 4)
+            second = await mod.supplement_requested(None, cache, payload, rows, NOW, order)
+            self.assertIn("A4", {r["symbol"] for r in second})
+            self.assertEqual(fetch.await_count, 5)
