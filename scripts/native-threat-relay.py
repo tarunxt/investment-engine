@@ -39,7 +39,7 @@ def open_state(directory, request_id, attempt, *, create):
         raise ValueError("Use a private working directory owned by this task.")
     path = directory / f"{request_id}-{attempt}.json"
     if path.exists():
-        if path.is_symlink() or path.stat().st_mode & 0o077:
+        if path.is_symlink() or not path.is_file() or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o077:
             raise ValueError("The credential state must be private.")
         return path, json.loads(path.read_text())
     if not create:
@@ -72,13 +72,15 @@ def relay_call(request_id, attempt, token, path, *, body=None, retry_proof=False
 
 def claim(request_id, attempt, path, state):
     stored = state.get("claim")
-    if stored and datetime.fromisoformat(stored["lease_until"]) > datetime.now(UTC):
-        return {key: value for key, value in stored.items() if key != "lease"}
+    # Never infer a live claim from a cached private packet. The exact proof
+    # must still authenticate and the server must confirm the current fence.
     packets = relay_call(request_id, attempt, state["token"], "/claim", body={"request_id": str(request_id)},
                          retry_proof=True)["requests"]
     if len(packets) != 1 or packets[0]["request_id"] != str(request_id):
         raise ValueError("Cred-X returned a different request.")
     packet = packets[0]
+    if stored and any(stored[key] != packet[key] for key in SCOPE_FIELDS):
+        raise ValueError("The server receipt differs from the saved request scope.")
     if packet.get("lease"):
         state["claim"] = packet
     else:
@@ -86,6 +88,20 @@ def claim(request_id, attempt, path, state):
     if stored or "claim" in state:
         save(path, state)
     return {key: value for key, value in packet.items() if key != "lease"}
+
+
+def heartbeat(request_id, attempt, path, state):
+    scope = state.get("claim")
+    if not scope:
+        raise ValueError("Claim the exact request before renewing its lease.")
+    body = {key: scope[key] for key in ("market", "revision_id", "lease", "roster_digest")}
+    receipt = relay_call(request_id, attempt, state["token"], f"/requests/{request_id}/ready",
+                         body={**body, "heartbeat": True})
+    if any(receipt[key] != scope[key] for key in SCOPE_FIELDS) or receipt.get("status") not in {"running", "awaiting_publication"}:
+        raise ValueError("The heartbeat did not verify the current request.")
+    scope["lease_until"] = receipt["lease_until"]
+    save(path, state)
+    return receipt
 
 
 def frozen_rows(scope):
@@ -370,7 +386,7 @@ def publish(request_id, attempt, state, report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["prepare", "claim", "collect", "recover", "resume", "checkpoint", "review", "publish", "receipt"])
+    parser.add_argument("mode", choices=["proof-path", "prepare", "ack", "claim", "heartbeat", "collect", "recover", "resume", "checkpoint", "review", "publish", "receipt"])
     parser.add_argument("request_id", type=UUID)
     parser.add_argument("--attempt", required=True, type=int, choices=(1, 2, 3))
     parser.add_argument("--work", required=True, type=Path)
@@ -380,12 +396,24 @@ def main():
     if args.held_only and args.mode not in {"collect", "recover", "resume"}:
         parser.error("--held-only requires collect, recover or resume")
     try:
+        if args.mode == "proof-path":
+            # Read-only preflight: no directory, token or proof is created.
+            print(json.dumps({"branch": BRANCH, "path": receipt_path(args.request_id, args.attempt)}))
+            return
         path, state = open_state(args.work, args.request_id, args.attempt, create=args.mode == "prepare")
         if args.mode == "prepare":
             result = {"branch": BRANCH, "path": receipt_path(args.request_id, args.attempt),
                       "digest": worker_digest(args.request_id, args.attempt, state["token"])}
         elif args.mode == "claim":
             result = claim(args.request_id, args.attempt, path, state)
+        elif args.mode == "ack":
+            packets = relay_call(args.request_id, args.attempt, state["token"], "/claim",
+                                 body={"request_id": str(args.request_id), "acknowledge_only": True}, retry_proof=True)["requests"]
+            if len(packets) != 1 or packets[0]["request_id"] != str(args.request_id) or packets[0].get("lease"):
+                raise ValueError("The acknowledgment did not match the request.")
+            result = packets[0]
+        elif args.mode == "heartbeat":
+            result = heartbeat(args.request_id, args.attempt, path, state)
         elif args.mode == "collect":
             # Always keep private source evidence next to the request state,
             # not in a repository, email or standard output.
