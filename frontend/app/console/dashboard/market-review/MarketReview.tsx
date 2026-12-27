@@ -7,6 +7,7 @@ import { apiService } from "@/services/api";
 import { PortfolioReview, USReview, type Portfolios, type USMarket } from "./CombinedReview";
 import styles from "./review.module.css";
 import { ImpactBadge, type Impact } from "./ImpactBadge";
+import { rowView, sectionView, breadthView, ratingView, textView } from "./legacyImpact";
 
 type Row = { cells: string[]; sources: number[]; impact?: Impact | null };
 type Source = { title: string; url: string; publisher: string; as_of: string };
@@ -98,20 +99,6 @@ function Sources({ ids }: { ids: number[] }) {
     </span>
   );
 }
-function rowImpact(name: string, row: Row): string | null | undefined {
-  if (row.impact) return row.impact;
-  if (name === "sectors" || name === "sector-details") return row.cells[1];
-  if (name === "stocks") return row.cells[3];
-  if (name === "watchlist") return row.cells[2];
-  if (name === "indices") {
-    const raw = row.cells[2].replace("−", "-").trim();
-    if (/^[+-]?\d+(\.\d+)?%$/.test(raw)) {
-      const n = Number(raw.slice(0, -1));
-      return n > 0 ? "Bullish" : n < 0 ? "Bearish" : "Neutral";
-    }
-  }
-  return undefined;
-}
 function Table({
   name,
   rows,
@@ -125,7 +112,7 @@ function Table({
 }) {
   return (
     <section className={styles.panel} id={"review-" + name}>
-      {titles[name] && <h3>{titles[name]} <ImpactBadge value={impact} /></h3>}
+      {titles[name] && <h3>{titles[name]} <ImpactBadge {...sectionView(impact, rows.map(r=>rowView(name,r)))} /></h3>}
       <div className={styles.scroll}>
         <table>
           <thead>
@@ -161,7 +148,7 @@ function Table({
                     </td>
                   ),
                 )}
-                <td><ImpactBadge value={rowImpact(name, row)} session={name === "indices" && !row.impact} /></td>
+                <td><ImpactBadge {...rowView(name,row)} /></td>
                 <td>
                   <Sources ids={row.sources} />
                 </td>
@@ -183,7 +170,7 @@ function Charts({ e }: { e: Edition }) {
   return (
     <div className={styles.pair}>
       <section className={styles.panel}>
-        <h3>Index performance <ImpactBadge value={e.section_impacts?.indices} /></h3>
+        <h3>Index performance <ImpactBadge {...sectionView(e.section_impacts?.indices,e.sections.indices.map(r=>rowView("indices",r)))} /></h3>
         <small>Daily return · {dayLabel(e.session)}</small>
         {points.map(({ row, n }) => (
           <div key={row.cells[0]} className={styles.move}>
@@ -199,12 +186,12 @@ function Charts({ e }: { e: Edition }) {
                 />
               )}
             </div>
-            <strong>{row.cells[2]} <ImpactBadge value={rowImpact("indices", row)} session={!row.impact} /></strong>
+            <strong>{row.cells[2]} <ImpactBadge {...rowView("indices",row)} /></strong>
           </div>
         ))}
       </section>
       <section className={styles.panel}>
-        <h3>Market participation <ImpactBadge value={e.breadth.impact} /></h3>
+        <h3>Market participation <ImpactBadge {...breadthView(e.breadth.impact,advances,declines)} /></h3>
         <small>
           {scope} <Sources ids={sources} />
         </small>
@@ -219,7 +206,7 @@ function Charts({ e }: { e: Edition }) {
           <b>{advances?.toLocaleString("en-IN") ?? "Unavailable"}</b> advanced ·{" "}
           <b>{declines?.toLocaleString("en-IN") ?? "Unavailable"}</b> declined
         </p>
-        <p><ImpactBadge value={e.headline_impacts?.participation} /> {e.participation}</p>
+        <p><ImpactBadge {...breadthView(e.headline_impacts?.participation ?? e.breadth.impact,advances,declines)} /> {e.participation}</p>
       </section>
     </div>
   );
@@ -256,7 +243,7 @@ function Report({ data }: { data: Detail }) {
       <div className={styles.hero}>
         <div>
           <small>MARKET VIEW · INFERENCE</small>
-          <h2>{e.bias} <ImpactBadge value={e.headline_impacts?.character ?? e.bias} /></h2>
+          <h2>{e.bias} <ImpactBadge {...ratingView(e.headline_impacts?.character,e.bias)} /></h2>
           <p>{e.character}</p>
         </div>
         {["Nifty level", "Bank Nifty level", "Macro variable"].map((name) => (
@@ -277,14 +264,14 @@ function Report({ data }: { data: Detail }) {
       {view === "Charts" && <Charts e={e} />}
       {view === "Events" && (
         <section className={styles.panel}>
-          <h3>Events that can change the view <ImpactBadge value={e.section_impacts?.events} /></h3>
+          <h3>Events that can change the view <ImpactBadge {...sectionView(e.section_impacts?.events,e.sections.events.map(r=>rowView("events",r)))} /></h3>
           <ol className={styles.events}>
             {e.sections.events.map(({ cells, sources, impact }, i) => (
               <li key={i}>
                 <small>
                   {cells[0]} · {cells[3]}
                 </small>
-                <strong>{cells[1]} <ImpactBadge value={impact} /></strong>
+                <strong>{cells[1]} <ImpactBadge {...textView(impact,cells[2])} /></strong>
                 <p>
                   {cells[2]} <Sources ids={sources} />
                 </p>
@@ -301,7 +288,7 @@ function Report({ data }: { data: Detail }) {
         ].map(([k, v, impact]) => (
           <article key={k}>
             <small>{k}</small>
-            <p><ImpactBadge value={impact} /> {v}</p>
+            <p><ImpactBadge {...textView(impact as Impact | null | undefined,v as string)} /> {v}</p>
           </article>
         ))}
       </div>
@@ -316,7 +303,7 @@ function Report({ data }: { data: Detail }) {
       {keys.map((k) =>
         k === "sectors" ? (
           <section className={styles.panel} key={k} id="review-sectors">
-            <h3>Sector map <ImpactBadge value={e.section_impacts?.sectors} /></h3>
+            <h3>Sector map <ImpactBadge {...sectionView(e.section_impacts?.sectors,e.sections.sectors.map(r=>rowView("sectors",r)))} /></h3>
             <label>
               Rating{" "}
               <select
@@ -345,7 +332,7 @@ function Report({ data }: { data: Detail }) {
                     <details key={r.cells[0]}>
                       <summary>
                         <b>{r.cells[0]}</b>{" "}
-                        <span className={tone(r.cells[1])}>{r.cells[1]}</span>{" "}<ImpactBadge value={rowImpact("sectors", r)} />
+                        <span className={tone(r.cells[1])}>{r.cells[1]}</span>{" "}<ImpactBadge {...rowView("sectors",r)} />
                       </summary>
                       <p>{r.cells[2]}</p>
                       <p>
@@ -538,7 +525,7 @@ export default function MarketReview() {
             />
           </label>
         </div>
-        <p className={styles.meta}>Impact is an event or market-direction inference, not a price prediction. <ImpactBadge value="Bullish"/> <ImpactBadge value="Bearish"/> <ImpactBadge value="Neutral"/> <ImpactBadge value="Mixed"/> <ImpactBadge value="Unclassified"/></p>
+        <p className={styles.meta}>Impact is an event or market-direction inference, not a price prediction. Older editions use limited display-only interpretations of their saved evidence; no archived fact or receipt is changed. <ImpactBadge value="Bullish"/> <ImpactBadge value="Bearish"/> <ImpactBadge value="Neutral"/> <ImpactBadge value="Mixed"/> <ImpactBadge value="Unclassified"/></p>
       </header>
       {error ? (
         <p role="alert">

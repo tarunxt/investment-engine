@@ -97,6 +97,8 @@ const css = await postcss([tailwind({ base: root })]).process(
   await readFile(path.join(root, "app/globals.css"), "utf8"),
   { from: path.join(root, "app/globals.css") },
 );
+const marketModulesCss = await readFile(path.join(out, "fixture.css"), "utf8");
+await writeFile(path.join(out, "fixture-modules.css"), marketModulesCss);
 await writeFile(path.join(out, "fixture.css"), css.css);
 const server = createServer(async (req, res) => {
   if (req.url === "/kite-login") {
@@ -104,7 +106,7 @@ const server = createServer(async (req, res) => {
     res.end(`<title>Kite sign-in fixture</title><button onclick='opener.kiteConnected = true; opener.postMessage({type:"zerodha_connected"}, location.origin)'>Complete Kite sign-in</button>`);
     return;
   }
-  if (req.url === "/fixture.js" || req.url === "/fixture.css") {
+  if (req.url === "/fixture.js" || req.url === "/fixture.css" || req.url === "/fixture-modules.css") {
     res.setHeader(
       "Content-Type",
       req.url.endsWith(".js") ? "text/javascript" : "text/css",
@@ -113,7 +115,7 @@ const server = createServer(async (req, res) => {
     return;
   }
   res.end(
-    '<!doctype html><html><head><link rel="stylesheet" href="/fixture.css"></head><body style="background:#f5f7fb;font-family:Arial,sans-serif"><main style="max-width:1280px;margin:auto;padding:28px" id="root"></main><script type="module" src="/fixture.js"></script></body></html>',
+    `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/fixture.css">${req.url?.includes("state=market-review") ? '<link rel="stylesheet" href="/fixture-modules.css">' : ""}</head><body style="background:#f5f7fb;font-family:Arial,sans-serif"><main style="max-width:1280px;margin:auto;padding:28px" id="root"></main><script type="module" src="/fixture.js"></script></body></html>`,
   );
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -305,7 +307,40 @@ try {
   const bear = section.getByRole("rowheader",{name:/^NASDAQ:A/}).locator("xpath=..").getByText("Bearish",{exact:true});
   await bull.waitFor(); await bear.waitFor();
   assert.notEqual(await bull.getAttribute("class"), await bear.getAttribute("class"));
+
+  // Real computed CSS (not merely class names), including absent dark-only variables in light mode.
+  for (const [theme, width] of [["light",1280],["dark",1280],["light",390],["dark",390]]) {
+    await reviewPage.setViewportSize({width,height:900});
+    await reviewPage.evaluate(theme=>{
+      document.documentElement.classList.toggle("dark",theme==="dark");
+      document.documentElement.style.colorScheme=theme;
+    },theme);
+    const palette = await reviewPage.evaluate(()=>{
+      const canvas=document.createElement("canvas");canvas.width=canvas.height=1;
+      const ctx=canvas.getContext("2d");
+      function rgb(value){ctx.clearRect(0,0,1,1);ctx.fillStyle=value;ctx.fillRect(0,0,1,1);return [...ctx.getImageData(0,0,1,1).data];}
+      const legend=[...document.querySelectorAll('[title="Editorial directional inference, not a trade instruction"]')].slice(0,5);
+      return Object.fromEntries(legend.map(el=>{const c=getComputedStyle(el);return [el.textContent.trim(),{fg:rgb(c.color),bg:rgb(c.backgroundColor)}]}));
+    });
+    const lum=rgb=>rgb.slice(0,3).map(v=>{const n=v/255;return n<=.04045?n/12.92:((n+.055)/1.055)**2.4;}).reduce((n,v,i)=>n+v*[.2126,.7152,.0722][i],0);
+    for(const label of ["Bullish","Bearish","Neutral","Mixed","Unclassified"]){
+      assert.ok(palette[label],theme+" "+label+" rendered");
+      assert.equal(palette[label].bg[3],255,theme+" "+label+" opaque badge");
+      const f=lum(palette[label].fg),b=lum(palette[label].bg);
+      assert.ok((Math.max(f,b)+.05)/(Math.min(f,b)+.05)>=4.5,theme+" "+label+" AA contrast");
+    }
+    const {Bullish, Bearish, Mixed, Neutral}=palette;
+    assert.ok(Bullish.fg[1]>Bullish.fg[0] && Bullish.fg[1]>Bullish.fg[2],theme+" green bullish");
+    assert.ok(Bearish.fg[0]>Bearish.fg[1] && Bearish.fg[0]>Bearish.fg[2],theme+" red bearish");
+    assert.ok(Mixed.fg[0]>Mixed.fg[2] && Mixed.fg[1]>Mixed.fg[2],theme+" amber mixed");
+    assert.notDeepEqual(Bullish.bg,Bearish.bg);
+    assert.notDeepEqual(Mixed.bg,Neutral.bg);
+  }
+  await reviewPage.setViewportSize({width:1280,height:900});
+  await reviewPage.evaluate(()=>{document.documentElement.classList.remove("dark");document.documentElement.style.colorScheme="light";});
+
   assert.equal(await section.getByRole("rowheader",{name:/^NASDAQ:B/}).locator("xpath=..").getByText("Unclassified",{exact:true}).count(),1);
+  await reviewPage.getByRole("rowheader",{name:"Explicit unknown",exact:true}).locator("xpath=..").getByText("Unclassified",{exact:true}).waitFor();
   assert.equal(await section.getByText(/1 fully checked \/ 4 holdings · 1 partially checked · 1 reconciled without recorded coverage checks · 1 unresolved identities/).count(),2);
   for(const summary of await section.getByText("Holdings and source coverage (4 holdings; 3 reconciled)",{exact:true}).all()) await summary.click();
   assert.equal(await section.getByText("Issuer IR unavailable",{exact:false}).count(),2);
@@ -328,6 +363,12 @@ try {
   await reviewPage.getByRole("button",{name:"Charts",exact:true}).click();
   await reviewPage.getByText("Bullish · session",{exact:true}).first().waitFor();
   assert.ok(await reviewPage.locator("#review-macro").getByText("Unclassified",{exact:true}).first().isVisible());
+  const legacyRow = name=>reviewPage.getByRole("rowheader",{name,exact:true}).locator("xpath=..");
+  for(const [name,tag] of [["Conflicting flows","Mixed"],["Available inflow","Bullish"],["Funding pressure","Bearish"],["Direct order benefit","Bullish"],["Negated effect","Unclassified"]]){
+    await legacyRow(name).getByText(tag,{exact:true}).waitFor();
+  }
+  assert.ok(await reviewPage.getByRole("heading",{name:/Institutional flows Mixed/}).isVisible());
+
   assert.deepEqual(reviewErrors, []);
   results.push({state:"market-review-impact-and-coverage",passed:true});
   await reviewPage.close();

@@ -10,10 +10,10 @@ export function recordedImpact(value?: string | null): Impact {
   return "Unclassified";
 }
 
-export function ImpactBadge({ value, session = false }: { value?: string | null; session?: boolean }) {
+export function ImpactBadge({ value, session = false, basis }: { value?: string | null; session?: boolean; basis?: string }) {
   const impact = recordedImpact(value);
   const style = impact === "Bullish" ? styles.positive
     : impact === "Bearish" ? styles.negative
     : impact === "Mixed" ? styles.caution : styles.neutral;
-  return <span className={style} title={session ? "Observed session direction, not a forecast" : "Editorial directional inference, not a trade instruction"}>{impact}{session && impact !== "Unclassified" ? " · session" : ""}</span>;
+  return <span className={style} title={session ? "Observed session direction, not a forecast" : basis ?? "Editorial directional inference, not a trade instruction"}>{impact}{session && impact !== "Unclassified" ? " · session" : ""}</span>;
 }
