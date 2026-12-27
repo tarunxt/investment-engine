@@ -301,11 +301,11 @@ try {
   await reviewPage.getByRole("tab",{name:"Today's Market Review",exact:true}).click();
   await reviewPage.getByRole("heading",{name:"My Portfolio Review",exact:true}).waitFor();
   const section = reviewPage.getByRole("heading",{name:"My Portfolio Review",exact:true}).locator("xpath=..");
-  const bull = section.getByRole("row",{name:/NSE:A Watch/}).getByText("Bullish",{exact:true});
-  const bear = section.getByRole("row",{name:/NASDAQ:A Watch/}).getByText("Bearish",{exact:true});
+  const bull = section.getByRole("rowheader",{name:/^NSE:A/}).locator("xpath=..").getByText("Bullish",{exact:true});
+  const bear = section.getByRole("rowheader",{name:/^NASDAQ:A/}).locator("xpath=..").getByText("Bearish",{exact:true});
   await bull.waitFor(); await bear.waitFor();
   assert.notEqual(await bull.getAttribute("class"), await bear.getAttribute("class"));
-  assert.equal(await section.getByRole("row",{name:/NASDAQ:B Watch/}).getByText("Unclassified",{exact:true}).count(),1);
+  assert.equal(await section.getByRole("rowheader",{name:/^NASDAQ:B/}).locator("xpath=..").getByText("Unclassified",{exact:true}).count(),1);
   assert.equal(await section.getByText(/1 fully checked \/ 4 holdings · 1 partially checked · 1 reconciled without recorded coverage checks · 1 unresolved identities/).count(),2);
   for(const summary of await section.getByText("Holdings and source coverage (4 holdings; 3 reconciled)",{exact:true}).all()) await summary.click();
   assert.equal(await section.getByText("Issuer IR unavailable",{exact:false}).count(),2);
