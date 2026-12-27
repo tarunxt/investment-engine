@@ -105,7 +105,7 @@ function PolicyPopup({portfolio,review,savedReview,loading,reviewError,previewAc
   const [reload,setReload] = useState(0);
   const [side,setSide] = useState<Side>("exit");
   const [listing,setListing] = useState("");
-  const [rawOnly,setRawOnly] = useState(false);
+  const [rawOnly,setRawOnly] = useState(Boolean(rawSellListings?.size));
   const [notice,setNotice] = useState("");
   const path = URLs.runs.create()+"/scorecards/"+portfolio+"/anti-churning/settings";
   useEffect(()=>{
@@ -123,7 +123,7 @@ function PolicyPopup({portfolio,review,savedReview,loading,reviewError,previewAc
   // Retain the listing selector while a different preview is being calculated.
   // Never show old counts as a result for new thresholds.
   const rows = Object.entries(review?.rows ?? savedReview?.rows ?? {}).filter(([key,r])=>side==="entry" ||
-    (held(r) && (!rawOnly || Boolean(rawSellListings?.has(key))))).sort(([a],[b])=>a.localeCompare(b));
+    (held(r) && (!rawOnly || !rawSellListings || rawSellListings.has(key)))).sort(([a],[b])=>a.localeCompare(b));
   const selected = listing && rows.find(([key])=>key===listing);
   const subset = selected ? [selected] : rows;
   const details = selected ? selected[1] : undefined;
@@ -226,6 +226,7 @@ function PolicyPopup({portfolio,review,savedReview,loading,reviewError,previewAc
             })}</tbody>
           </table>
         </div>
+        {side==="exit" && rawOnly && rawSellListings && rows.length !== rawSellListings.size && <p className="mt-2 text-xs text-amber-800">{rows.length} of {rawSellListings.size} raw proposals have held listing review rows. Missing review rows are not clear checks.</p>}
         {!subset.length&&<p className="mt-2 text-xs text-amber-800">No verified rows available for this direction.</p>}
         {revisionMatches&&details&&selected&&<div className="mt-3 space-y-1 rounded border bg-slate-50 p-3 text-xs">
           <strong>{selected[0]} · {details.decision}</strong><p>{details.reason}</p>
