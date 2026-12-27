@@ -470,9 +470,12 @@ async def technical_execution_review(observations:list[ExecutionObservation],db:
 
 @router.post("/{portfolio}/workflows/{sequence}/degraded-merge")
 async def degraded_merge(portfolio:Portfolio, sequence:int, db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
+    from app.core.recovery import recovery_mode
     from .degraded_stage2 import recover
 
     parent = await workflow(db, user.id, portfolio, sequence)
+    if recovery_mode() and (parent.status not in {"failed", "interrupted"} or parent.completed_at is None):
+        raise HTTPException(409, "Analysis-only recovery requires a terminal failed or interrupted workflow")
     return await recover(db, user, parent)
 
 

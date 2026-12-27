@@ -349,6 +349,10 @@ def recovery_http_allowed(method, path):
         if re.fullmatch(r"/runs/scorecards/india/gpt-output-2/[1-9][0-9]*/recheck-(?:tight-base|charts)", path):
             # Recheck an owned capture with bounded shared public archive repair.
             return True
+        if re.fullmatch(r"/runs/scorecards/(?:india|indmoney_us)/workflows/[1-9][0-9]*/degraded-merge", path):
+            # Exact owner-scoped, terminal-workflow partial analysis. The handler
+            # freezes saved inputs only and cannot authorize orders or paid jobs.
+            return True
         if re.fullmatch(r"/runs/scorecards/(?:india|indmoney_us)/screener-parameters/recover-saved", path):
             # Rebuild owned rule-only score and basket evidence without order submission.
             return True
