@@ -392,6 +392,9 @@ from app.domains.recommendation_audit.schemas import AuditRunContext
 
 class RunCreate(BaseModel):
     workflow_swing: bool = False
+    # Opt-in receipt for new coordinators. Legacy callers remain compatible;
+    # a supplied selection must match this exact reserved workflow's batch.
+    workflow_screen_ids: list[str] | None = Field(default=None, max_length=100)
     recommendation_audit: AuditRunContext | None = None
     prompt: str = Field(max_length=MAX_PROMPT_CHARS)
     targets: list[RunModelTarget] = Field(min_length=1, max_length=MAX_TARGETS)

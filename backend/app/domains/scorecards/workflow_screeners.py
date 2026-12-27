@@ -116,6 +116,29 @@ async def outputs(db, owner, key):
     return result
 
 
+async def ensure_swing_screeners_ready(db, owner, key, portfolio, selected):
+    """Fail closed before new model dispatch; never substitute another run's inputs."""
+    marker = await db.scalar(select(ActivityLog).where(
+        ActivityLog.user_id == owner, ActivityLog.resource_id == key,
+        ActivityLog.action == BATCH,
+    ))
+    chosen = set(selected)
+    if len(chosen) != len(selected):
+        raise HTTPException(409, "Duplicate workflow screener selection.")
+    if marker is None:
+        if chosen:
+            raise HTTPException(409, "Selected screeners have no frozen workflow batch; Swing has not started.")
+        return
+    if chosen != set(json.loads(marker.details).get("screen_ids", [])):
+        raise HTTPException(409, "Swing screener selection does not match the frozen workflow batch.")
+    results = await outputs(db, owner, key)
+    # Existing US optional bottom-fishing branches are explicitly non-blocking.
+    mandatory = chosen - {"bottom", BULK_SCREENER} if portfolio == "indmoney_us" else chosen
+    blocked = sorted(scan for scan in mandatory if results.get(scan, {}).get("status") != "completed")
+    if blocked:
+        raise HTTPException(409, "Swing has not started: missing, incomplete or failed selected screeners: " + ", ".join(blocked))
+
+
 @router.get("/workflow/{sequence}")
 async def read_runs(sequence: int, db=Depends(get_async_db), user=Depends(get_current_user)):
     result = await outputs(db, user.id, await workflow_id(db, user.id, sequence))

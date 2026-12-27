@@ -1052,7 +1052,7 @@ test("an installed custom scorecard and only enabled built-ins reach the final",
   assert.equal(h.finals.at(-1).policy.weights[id],40);
 });
 
-test("OG dispatches assigned screens while Swing is pending and merges after both finish", async () => {
+test("OG completes the selected screens before paid Swing and merges after both finish", async () => {
   const swing = deferred();
   const screens = deferred();
   const launches = [];
@@ -1062,12 +1062,14 @@ test("OG dispatches assigned screens while Swing is pending and merges after bot
     startScreens: url => { launches.push(url); return screens.promise; },
   });
   const workflow = h.runWorkflow("zerodha");
-  await until(() => h.modelCalls.length === 1 && launches.length === 1);
+  await until(() => launches.length === 1);
   assert.match(launches[0], /\/workflow\/42$/);
-  swing.resolve({ id: 29 });
-  await until(() => h.view.states.zerodha.swing.state === "completed");
+  assert.equal(h.modelCalls.length, 0);
   assert.equal(h.publications.length, 0);
   screens.resolve({ bottom: { status: "completed" } });
+  await until(() => h.modelCalls.length === 1);
+  assert.equal(h.publications.length, 0);
+  swing.resolve({ id: 29 });
   await workflow;
   assert.equal(h.publications.length, 1);
   assert.equal(h.publications[0].workflow_swing_id, 29);

@@ -130,6 +130,7 @@ jobs:
           backend/tests/test_database_outage.py
           backend/tests/test_completion_notifications.py
           backend/tests/test_auto_rebalance_audit_durability.py
+          backend/tests/test_workflow_swing_replay.py
           backend/tests/test_rebalance_workflow_events.py
           backend/tests/test_chart_archive_recovery_receipts.py
           backend/tests/test_chart_receipt_contract.py
