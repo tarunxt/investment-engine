@@ -11,9 +11,9 @@ of an independently sourced, no-cost price + share-fact approach only.
 
 | Gate | Check | Status |
 | --- | --- | --- |
-| S1 | Bounded extracted XBRL instance, official accession/CIK/acceptance timestamp and raw hash; no DTD/network/schema loading; exact DEI namespace | Three official extracted instances retrieved, with HTTP 200, exact official index size and raw SHA256; original parser failed five targets. Revised parser needs repeat authentic test. |
-| S2 | Join exact cover trading symbol, common-equity title and listing MIC to the **same expanded class-axis/member QName**, independent of context ID and date; require exact required filing period | Five target cover/share contexts directly observed; revised minimal regression fixtures pass. Exact raw re-test pending. |
-| S3 | Dated DEI shares-outstanding instant only; true shares units, positive integral value, preserve XBRL rounding metadata; reject duplicates, wrong issuer, ambiguous class, non-common and depositary receipts | Raw facts directly observed for all five common securities; original parser rejected all five; preferred/depositary refused correctly. Revised fixtures pass; authentic re-test pending. |
+| S1 | Bounded extracted XBRL instance, official accession/CIK/acceptance timestamp and raw hash; no DTD/network/schema loading; exact DEI namespace | PASS on three approved authentic samples: identical HTTP 200, official index size, raw hash and successful revised parsing. Broader source coverage remains unqualified. |
+| S2 | Join exact cover trading symbol, common-equity title and listing MIC to the **same expanded class-axis/member QName**, independent of context ID and date; require exact required filing period | PASS on five exact authentic class/venue targets across XNAS/XNYS/XASE; no class or alias guessing. Broader universe remains untested. |
+| S3 | Dated DEI shares-outstanding instant only; true shares units, positive integral value, preserve XBRL rounding metadata; reject duplicates, wrong issuer, ambiguous class, non-common and depositary receipts | PASS on five authentic dated facts and correct GOOGM depositary/preferred refusal, plus 15 local tests; no inferred shares or cap. |
 | S4 | Verify authenticated official latest accepted filing/instance against the original SEC submission and other disclosed shares; include actual public dissemination (not just acceptance) before cutoff, class changes, actual raw USD close, share issuance/buybacks, splits, conversions, ADR ratio, and complete intervening action/share-change evidence | OPEN; reported share count is **not** same-session shares. Negative corporate-action query is not proof of unchanged shares |
 | S5 | Actual existing free provider entitlement, permitted owner-only hosted derivation, cache/retention, hard no-overage, exact 3-venue current complete market cap receipts, raw floors 1000/500/50 and eligible 500/250/25, <=4 calendar days and latest completed session, <=20% coverage regression | OPEN; no provider activation, no source permission assumed, no weakened validator or fake Nasdaq receipts |
 | S6 | Exact-head integration/full CI; current production SHA/rollback and scheduler/recovery containment; real no-paid all three US rules, merge, scorecards, Final and V1/V2; India regression; persisted current run provenance and documented exclusions | OPEN; no merge or deployment until qualified source and downstream acceptance are feasible |
@@ -42,7 +42,8 @@ The unit tests are deliberately synthetic minimal instances modeled on the
 public reported values; they do not claim to be exact SEC XML or authentic
 filing receipts. Initial qualification did not retrieve the public extracted XML. The later
 approved three-document probe below establishes raw retrieval and observed
-facts, but not successful authentic-instance parsing after correction. The parser intentionally
+facts. The separately approved retest below also establishes successful
+corrected authentic parsing on these samples. The parser intentionally
 rejects cover/share axis differences, unsupported qualified contexts, amended
 filings, ADRs, ambiguous symbols, and conflicting facts rather than guessing.
 
@@ -126,6 +127,43 @@ Python compilation passed. Revised parser SHA256:
 `a851d3b9520313c77b81955d0c9288463ef7cf124dccc2ef88b267a8ced4e026`.
 These are minimal reconstructions, not a second raw-file test. The original
 draft's full CI ran 12 successful jobs, but that does not override the
-original authentic failure. A separate authorized raw retest of the new
-parser is required to close S1–S3. S4–S6 remain independently blocked.
+original authentic failure. At this point a separate authorized raw retest was required to close
+S1–S3 on the samples; its results follow. S4–S6 remain independently blocked.
 No production deployment or runtime integration is appropriate yet.
+
+## Corrected authentic-source retest — 27 Dec 2026
+
+Separate user-approved bounded invocation
+`a1986a5d-9c17-49b6-abe2-fd349983e138` completed Success (exit 0, empty stderr).
+Corrected source SHA256:
+`a851d3b9520313c77b81955d0c9288463ef7cf124dccc2ef88b267a8ced4e026`
+matches the tested code blob in PR #1994
+(`d3cd62eedff677018642ba01f21dc9849d4b151c`).
+All 3/3 sources returned HTTP 200 and exactly matched the previous byte
+lengths AND SHA256. Each actual measure was unprefixed `shares`, with in-scope
+default namespace `http://www.xbrl.org/2003/instance`. Resolution to that
+namespace plus local name `shares` was directly observed in each instance.
+This confirms the parser root cause, rather than merely inferring it.
+
+| Security | MIC | Expanded class member (namespace suffix / local name) | Reported on | Shares as reported | Decimals | Corrected parser |
+| --- | --- | --- | --- | ---: | --- | --- |
+| GOOGL | XNAS | us-gaap/2026 / CommonClassAMember | 2026-10-21 | 5,888,000,000 | -6 | PASS |
+| GOOG | XNAS | google.com/20260930 / CapitalClassCMember | 2026-10-21 | 5,579,000,000 | -6 | PASS |
+| BRK.A | XNYS | us-gaap/2026 / CommonClassAMember | 2026-10-28 | 480,476 | INF | PASS |
+| BRK.B | XNYS | us-gaap/2026 / CommonClassBMember | 2026-10-28 | 1,403,805,594 | INF | PASS |
+| FLYX | XASE | us-gaap/2026 / CommonClassAMember | 2026-10-31 | 54,228,914 | INF | PASS |
+| GOOGM | XNAS | depositary/preferred | — | — | — | PASS — refused |
+
+All five successful results use expanded
+`http://fasb.org/us-gaap/2026` / `StatementClassOfStockAxis`.
+GOOGM returned `Not the exact common equity and exchange`, as required.
+No additional raw file requests, retries, persisted inputs, portfolio
+data, credentials, paid calls, broker orders or production runtime changes.
+
+**S1–S3 sample qualification passed (not universe-wide verification).
+S4–S6 remain open.** The reported values are October filing facts; none is
+a December same-session share count, issuer cap, class cap, or eligible
+roster receipt. Do not multiply by a modern price and present the result
+as verified current cap. Corporate-action/share issuance evidence, entitled
+free closes, venue roster and freshness/coverage floors must be independently
+qualified. Keep PR #1994 draft; no production deployment.
