@@ -120,8 +120,13 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
     from datetime import datetime, timedelta, timezone
     import json
     from unittest.mock import AsyncMock
-    from fastapi import HTTPException
+    from fastapi import FastAPI, HTTPException
+    from httpx import ASGITransport, AsyncClient
     from sqlalchemy import func, select
+    from app.core.deployment_bridge import DeploymentBridgeMiddleware
+    from app.core.recovery import RecoveryMiddleware
+    from app.domains.auth import dependencies as auth
+    from app.infrastructure.database.session import get_async_db
     from app.domains.api_usage.models import ApiUsageAttemptEvent
     from app.domains.auth.models import ActivityLog
     from app.domains.jobs.models import Job
@@ -211,8 +216,37 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         with pytest.raises(HTTPException, match="terminal failed or interrupted"):
             await routes.degraded_merge(portfolio, 99, db, SimpleNamespace(id=7))
         parent.completed_at = now
-        first = await routes.degraded_merge(portfolio, 99, db, SimpleNamespace(id=7))
-        second = await routes.degraded_merge(portfolio, 99, db, SimpleNamespace(id=7))
+        # Test the real successful persistence path through both deployed
+        # middleware layers, not just direct calls to the authenticated handler.
+        app = FastAPI()
+        app.include_router(routes.router)
+        app.add_middleware(RecoveryMiddleware)
+        app.add_middleware(DeploymentBridgeMiddleware)
+        monkeypatch.setenv("CREDX_DEPLOYMENT_BRIDGE", "0")
+        monkeypatch.setattr(auth, "is_auth_disabled", lambda: False)
+
+        async def request_session():
+            yield db
+
+        app.dependency_overrides[get_async_db] = request_session
+        app.dependency_overrides[auth.get_current_user] = lambda: SimpleNamespace(id=7)
+        path = f"/runs/scorecards/{portfolio}/workflows/99/degraded-merge"
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            assert (await client.get(path)).status_code == 405
+            other = "indmoney_us" if india else "india"
+            assert (await client.post(f"/runs/scorecards/{other}/workflows/99/degraded-merge")).status_code == 404
+            monkeypatch.setenv("CREDX_DEPLOYMENT_BRIDGE", "1")
+            blocked = await client.post(path)
+            assert blocked.status_code == 503
+            assert blocked.json()["code"] == "DEPLOYMENT_HANDOFF"
+            assert blocked.headers["Retry-After"] == "5"
+            monkeypatch.setenv("CREDX_DEPLOYMENT_BRIDGE", "0")
+            response = await client.post(path)
+            assert response.status_code == 200, response.text
+            first = response.json()
+            response = await client.post(path)
+            assert response.status_code == 200, response.text
+            second = response.json()
         assert first == second
         assert await financial_activity() == before
         audit_db.dispatch.assert_not_called()
