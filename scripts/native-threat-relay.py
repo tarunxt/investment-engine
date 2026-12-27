@@ -182,6 +182,47 @@ def recover(request_id, attempt, state, report_path, *, held_only=False):
     return {"request_id": str(request_id), "checked_rows": len(keys), "recovery_receipts": repaired}
 
 
+def resume(request_id, attempt, state, evidence_path, research_path, review_path, sources_path, *, held_only=False):
+    """Rehydrate another lease's same-request saved packets into private files."""
+    scope = state.get("claim")
+    if not scope:
+        raise ValueError("Claim the exact request before resuming.")
+    indexed = frozen_rows(scope)
+    evidence = private_map(evidence_path, indexed, valid_packet)
+    digests = private_map(research_path, indexed, valid_digest)
+    research = private_map(sources_path, indexed, valid_packet)
+    reviews = private_map(review_path, indexed, lambda v: isinstance(v, dict) and valid_digest(v.get("digest")) and isinstance(v.get("channels"), list))
+    body = {key: scope[key] for key in ("market", "revision_id", "lease", "roster_digest")}
+    known = set(scope.get("checkpointed_rows", []))
+    if not known <= set(indexed):
+        raise ValueError("Saved checkpoint roster mismatch.")
+    keys = [row["row_id"] for row in sorted(indexed.values(), key=lambda row: not row["held"]) if row["row_id"] in known and (row["held"] or not held_only)]
+    for offset in range(0, len(keys), 8):
+        batch = keys[offset:offset+8]
+        got = relay_call(request_id, attempt, state["token"], f"/requests/{request_id}/ready", body={**body, "resume_rows": batch})
+        if got.get("request_id") != str(request_id):
+            raise ValueError("Resume returned a different request.")
+        official, native = got.get("evidence_packet", {}), got.get("research_packet", {})
+        if not (set(official) | set(native)) <= set(batch) or any(not valid_packet(v) for v in [*official.values(), *native.values()]):
+            raise ValueError("Resume returned an invalid checkpoint packet.")
+        for key, value in official.items():
+            if key in evidence and value != evidence[key] and value.get("recovered_from_digest") != evidence[key]["digest"]:
+                raise ValueError("Official resume lineage mismatch.")
+        for key, value in native.items():
+            row = indexed[key]
+            if (value.get("listing"), value.get("identity")) != (row["listing"], row["identity"]) or (
+                    key in digests and value["digest"] != digests[key] and value.get("base_digest") != digests[key]):
+                raise ValueError("Native resume identity or lineage mismatch.")
+        evidence.update(official)
+        research.update(native)
+        for key, value in native.items():
+            digests[key] = value["digest"]
+            reviews[key] = {"digest": value["digest"], "channels": sorted(r["channel"] for r in value.get("reviews", []) if r.get("coverage_recorded"))}
+        for path, data in ((evidence_path, evidence), (research_path, digests), (review_path, reviews), (sources_path, research)):
+            save(path, data)
+    return {"request_id": str(request_id), "resumed_rows": len(keys), "evidence_rows": len(evidence), "research_rows": len(digests)}
+
+
 def checkpoint(request_id, attempt, state, rows, path, review_path=None):
     scope = state.get("claim")
     if not scope or not isinstance(rows, list):
@@ -329,15 +370,15 @@ def publish(request_id, attempt, state, report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["prepare", "claim", "collect", "recover", "checkpoint", "review", "publish", "receipt"])
+    parser.add_argument("mode", choices=["prepare", "claim", "collect", "recover", "resume", "checkpoint", "review", "publish", "receipt"])
     parser.add_argument("request_id", type=UUID)
     parser.add_argument("--attempt", required=True, type=int, choices=(1, 2, 3))
     parser.add_argument("--work", required=True, type=Path)
     parser.add_argument("--report", type=Path)
     parser.add_argument("--held-only", action="store_true", help="Collect held rows before contenders; collect mode only.")
     args = parser.parse_args()
-    if args.held_only and args.mode not in {"collect", "recover"}:
-        parser.error("--held-only requires collect or recover")
+    if args.held_only and args.mode not in {"collect", "recover", "resume"}:
+        parser.error("--held-only requires collect, recover or resume")
     try:
         path, state = open_state(args.work, args.request_id, args.attempt, create=args.mode == "prepare")
         if args.mode == "prepare":
@@ -353,6 +394,13 @@ def main():
             if (state.get("claim") or {}).get("evidence_engine_protocol") != "native-evidence-engine-v1":
                 raise ValueError("The claimed production relay does not advertise the recovery protocol.")
             result = recover(args.request_id, args.attempt, state, args.work / f"{args.request_id}-{args.attempt}-evidence.json", held_only=args.held_only)
+        elif args.mode == "resume":
+            if (state.get("claim") or {}).get("evidence_engine_protocol") != "native-evidence-engine-v1":
+                raise ValueError("The claimed production relay does not advertise the resume protocol.")
+            prefix = f"{args.request_id}-{args.attempt}"
+            result = resume(args.request_id, args.attempt, state, args.work / f"{prefix}-evidence.json",
+                            args.work / f"{prefix}-research-digests.json", args.work / f"{prefix}-research-reviews.json",
+                            args.work / f"{prefix}-research-sources.json", held_only=args.held_only)
         elif args.mode == "checkpoint":
             if args.report is None:
                 parser.error("checkpoint requires --report with the research-only rows")
