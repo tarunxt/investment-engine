@@ -88,3 +88,39 @@ resolver verifies 25/25 held identities when those cached receipts are available
   market-cap roster; all selected rules verified; full Stage 2–4). Current
   identity evidence cannot be used to produce cap, price or full-screening
   success. No provider activation or additional paid calls/ broker orders.
+
+
+### 27 Dec 2026 — A18-R7 partial-basket acquisition-history evidence
+
+Frozen before implementation. Owner-scoped read-only production diagnostic
+SSM b3552585-ac3b-43a6-9ea3-c67d3a9fa981 on deployed #1993:
+workflow #193, revision #3503, final #3508, exact snapshot #151 at
+2026-12-26T07:36:45.429Z. Independent FIFO recomputation: 25/25 reconciled,
+25/25 purchase scores and purchase-screening evidence on the remaining lots.
+The partial-basket UI suppresses this evidence because its execution snapshot
+is intentionally null. This is independent of CAP1 and is not Stage 3 scoring.
+
+- R7a: Only an immutable analysis-only final with exact positive IDs/sequence,
+  explicit partial marker, every row ineligible and no nonzero suggested units,
+  and a fully parsed owned snapshot matching its recorded ID/time/count may
+  display separate historical acquisition evidence. Require exact verified
+  unique held identities and quantities against the entire broker roster.
+  Reject mismatched, incomplete, duplicated or ambiguous evidence; never
+  substitute a later snapshot or infer a purchase.
+- R7b: Use the existing owner-scoped read-only buy-history endpoint as of that
+  exact capture. Show FIFO reconciliation, purchase-score and screener coverage,
+  including individual missing/failed evidence, with explicit loading/error
+  states. Keep ordinary basket snapshot, score revision, allocation universe,
+  quotes/order eligibility empty for this partial result. No new permissions,
+  trading, broker import, external/provider call, paid job or scheduler change.
+  Both V1/V2 must show the same separate receipt, never indicate full Stage 2–4.
+- R7c: Regression fixtures cover 25 holdings + contenders, snapshot and sequence
+  mismatch, invalid parse/count/identity, duplicate, stale or executable rows,
+  no invented evidence, missing ledger/score/screener coverage, and unchanged
+  ordinary India/US behavior. Exact-head CI; guarded release and served SHA;
+  reload US #193 V1/V2, verify 25/25 against #151, no eligible/selected orders,
+  original failure and 1/4 source success unchanged. India #362 V1/V2 and
+  existing 31/31 acquisition scores must remain intact. No new workflow.
+- R7d: CAP1 remains OPEN until a complete licensed no-cost cap roster and all
+  three failed rules and genuine Stage 3/4 are verified. A historical acquisition
+  score is not a current score or authorization to trade.
