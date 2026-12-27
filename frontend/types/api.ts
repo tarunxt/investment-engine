@@ -80,6 +80,7 @@ export interface UpdatePasswordRequest {
 
 export interface ProfilePreferencesResponse extends UpdateProfileRequest {
   preferences_writable?: boolean;
+  theme_writable?: boolean;
 }
 
 export interface UpdateProfileRequest {
