@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import type { ExitCoverage, ExitCoverageRow, ExitMarket } from "./ExitScans";
-import { count, displayTime, duration, monitorStatus, periodicStatus, positive, publicationQuality, references, setupName, technicalMetrics } from "./exitScanSummary";
+import { NEWS_ASSESSMENT, NewsCoverageSummary, ThreatRecommendationSummary } from "@/components/shared/ThreatRecommendation";
+import { count, displayTime, duration, monitorStatus, newsPublicationCoverage, periodicStatus, positive, publicationQuality, references, setupName, technicalMetrics } from "./exitScanSummary";
 
 const unknown = "Not yet verified";
 const countText = (value: number | null | undefined) => count(value) ?? unknown;
@@ -44,6 +45,8 @@ export function ExitScanSummaryTiles({data, market, failure, loading}: {data?: E
   const receipt = periodic?.receipt?.trigger === "periodic" ? periodic.receipt : null;
   const publication = periodic?.last_publication?.trigger === "periodic" ? periodic.last_publication : null;
   const quality = publicationQuality(publication);
+  const news = newsPublicationCoverage(publication);
+  const newsOnly = publication?.assessment_type === NEWS_ASSESSMENT;
   const operational = monitorStatus(technical, data?.capture_valid);
   const periodicState = periodicStatus(receipt, threat?.status);
   const liveRequest = receipt && ["queued","running","awaiting_publication"].includes(receipt.status);
@@ -92,24 +95,31 @@ export function ExitScanSummaryTiles({data, market, failure, loading}: {data?: E
           <Metric name="Requested slot" value={displayTime(receipt?.scheduled_for)}/>
           <Metric name="Actual start" value={displayTime(receipt?.claimed_at)}/>
           <Metric name={liveRequest ? "Elapsed at receipt read" : "Recorded duration"} value={duration(receipt, liveRequest ? periodic?.observed_at : undefined)}/>
-          <Metric name="Evidence checkpoints" value={fraction(receipt?.evidence_rows,receipt?.expected)}/>
-          <Metric name="Research checkpoints" value={fraction(receipt?.research_rows,receipt?.expected)}/>
+          {receipt?.assessment_type !== NEWS_ASSESSMENT && <Metric name="Evidence checkpoints" value={fraction(receipt?.evidence_rows,receipt?.expected)}/>}
+          <Metric name={receipt?.assessment_type === NEWS_ASSESSMENT ? "News research checkpoints" : "Research checkpoints"} value={fraction(receipt?.research_rows,receipt?.expected)}/>
           <Metric name="Next three-hour slot" value={displayTime(periodic?.next_scheduled_run)}/>
         </dl>
+        {receipt?.assessment_type === NEWS_ASSESSMENT && !receipt.published_at && <NewsCoverageSummary receipt={receipt}/>}
         <p className="text-xs break-words">{receipt?.detail ?? periodic?.detail ?? (receipt ? "Canonical periodic receipt; checkpoints are not published assessments." : threat?.blocker ?? missing)}</p>
       </div>
       <div className="space-y-2 border-t border-border pt-2">
         <p className="text-xs font-semibold">Last verified periodic publication · {publication ? periodicStatus(publication) : "Unavailable"}</p>
         <p className="text-xs">{displayTime(publication?.published_at)}{publication && <span> · {periodic?.publication_matches_capture ? "Exact saved capture" : "Historical capture — not current holdings clearance"}</span>}</p>
-        <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+        {newsOnly ? <><dl className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+          <Metric name="Holdings fully news-reviewed" value={fraction(news?.reviewed,news?.total)}/>
+          <Metric name="Partial news coverage" value={countText(news?.partial)}/>
+          <Metric name="News unavailable / unassessed" value={countText(news?.unavailable)}/>
+          <Metric name="Published research checkpoints" value={fraction(publication?.research_rows,publication?.expected)}/>
+        </dl><NewsCoverageSummary receipt={publication}/></> : <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3">
           <Metric name="Holdings assessed / report total" value={fraction(quality?.assessed,quality?.total)}/>
           <Metric name="Complete evidence" value={countText(quality?.complete)}/>
           <Metric name="Provisional evidence" value={countText(quality?.provisional)}/>
           <Metric name="Unassessed" value={countText(quality?.unassessed)}/>
           <Metric name="Urgent report holdings" value={countText(quality ? periodic?.publication_urgent_holdings : null)}/>
           <Metric name="Published evidence checkpoints" value={fraction(publication?.evidence_rows,publication?.expected)}/>
-        </dl>
-        <p className="text-xs text-muted-foreground">Publication counts describe the frozen report, not live progress. Provisional or unassessed evidence cannot establish no risk. The rebalance Stage 3 receipt remains in its separate report below.</p>
+        </dl>}
+        <ThreatRecommendationSummary receipt={publication}/>
+        <p className="text-xs text-muted-foreground">Publication counts describe the frozen report, not live progress. Partial, provisional or unassessed coverage cannot establish no risk. The rebalance Stage 3 receipt remains in its separate report below.</p>
         {publication?.scheduler_identity && <p className="text-xs">Publisher: {publication.scheduler_identity}</p>}
       </div>
     </Tile>

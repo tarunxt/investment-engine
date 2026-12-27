@@ -11,6 +11,7 @@ import { getStageLedgerTone, stageTileBorder, type StageInfo } from "./WorkflowS
 import { WorkflowTileHeader } from "./WorkflowTileMenu";
 import type { CoverageIndex, QualificationDiagnostics } from "@/lib/nativeThreatCoverageChecklist";
 import { ThreatCoverageChecklist } from "./ThreatCoverageChecklist";
+import { NEWS_ASSESSMENT, NEWS_LIMITATION, NewsCoverageSummary, NewsResearchDetails, ThreatRecommendation, ThreatRecommendationSummary, type NewsCoverage, type NewsReview, type RecommendationCounts } from "./ThreatRecommendation";
 
 const labels = {
   waiting: "Awaiting Stage 2",
@@ -53,6 +54,8 @@ export function ThreatEvidenceContext({records, checks}: {records?: ThreatContex
 
 export type NativeThreatAssessment = {
   row_id: string;
+  assessment_type?: string; news_status?: string; news_limitation?: string; news_score?: number | null; news_severity?: string | null;
+  event?: string | null; event_status?: string; likelihood?: number | null; impact?: number | null; news_reviews?: NewsReview[];
   listing: string;
   identity: string | null;
   held: boolean;
@@ -75,7 +78,7 @@ export type NativeThreatAssessment = {
   horizon?: string;
   changes?: string | null;
   sources: {
-    url: string | null; published_at: string; checked_at: string; fact: string; archive_match: boolean; rejection?: string; excerpt?: string | null; document_sha256?: string; document_checked_at?: string | null;
+    url: string | null; published_at: string | null; publication_date_text?: string | null; source_quality?: string | null; checked_at: string; fact: string; archive_match: boolean; rejection?: string; excerpt?: string | null; document_sha256?: string; document_checked_at?: string | null;
   }[];
 };
 
@@ -84,7 +87,6 @@ export type NativeThreatReceipt = {
   trigger?: "stage2" | "periodic";
   market?: Market;
   captured_at?: string | null;
-  research_rows?: number;
   detail?: string | null;
   request_id?: string;
   sequence: number | null;
@@ -102,6 +104,12 @@ export type NativeThreatReceipt = {
   result_digest?: string | null;
   universe_quality?: HoldingsQuality | null;
   evidence_rows?: number;
+  research_rows?: number;
+  assessment_type?: string | null;
+  news_coverage?: NewsCoverage | null;
+  holdings_news_coverage?: NewsCoverage | null;
+  recommendation_counts?: RecommendationCounts | null;
+  holdings_recommendation_counts?: RecommendationCounts | null;
   evidence_digest?: string | null;
   is_evidence_correction?: boolean;
   rows?: NativeThreatAssessment[];
@@ -141,6 +149,15 @@ function useReceipt(market: Market, sequence?: number | null, details = false, r
 
 function verifiedStatus(receipt: NativeThreatReceipt): Status {
   if (receipt.status !== "completed") return receipt.status;
+  if (receipt.assessment_type === NEWS_ASSESSMENT) {
+    const coverage = receipt.news_coverage;
+    const held = receipt.holdings_news_coverage;
+    const full = (items: NewsCoverage | null | undefined, total: number | null | undefined) => Boolean(items && total != null && total > 0 &&
+      (items["News reviewed — material adverse news found"] ?? 0) + (items["News reviewed — no material adverse news found"] ?? 0) === total &&
+      Object.values(items).reduce((a, b) => a + b, 0) === total);
+    return parseApiTimestamp(receipt.published_at) && receipt.result_digest && full(coverage, receipt.expected) &&
+      full(held, receipt.holdings_expected) ? "completed" : "unverified";
+  }
   const expected = receipt.holdings_expected;
   const quality = receipt.holdings_quality;
   return parseApiTimestamp(receipt.published_at) && receipt.result_digest && expected && quality?.complete === expected &&
@@ -167,10 +184,13 @@ export function NativeThreatStage({market, sequence}: {market: Market; sequence?
   const start = queued ? receipt?.requested_at : receipt?.claimed_at;
   const startTime = parseApiTimestamp(start);
   const live = queued || status === "running" || status === "awaiting_publication";
+  const newsOnly = receipt?.assessment_type === NEWS_ASSESSMENT;
   const quality = receipt?.holdings_quality;
   const total = receipt?.holdings_expected;
   const qualityMatches = quality && total != null && quality.complete + quality.provisional + quality.unassessed === total;
-  const analyzed = publicationTime && receipt?.result_digest && qualityMatches ? quality.complete + quality.provisional : null;
+  const analyzed = newsOnly ? (publicationTime && receipt?.result_digest && receipt.holdings_news_coverage && total != null
+    ? total - (receipt.holdings_news_coverage["News unavailable / unassessed"] ?? total) : null)
+    : publicationTime && receipt?.result_digest && qualityMatches ? quality.complete + quality.provisional : null;
   const portfolio = market === "india" ? "zerodha" : "indmoney-us";
   const query = new URLSearchParams();
   if (sequence) query.set("threat_run", String(sequence));
@@ -189,19 +209,21 @@ export function NativeThreatStage({market, sequence}: {market: Market; sequence?
       ["LLM Used", receipt?.scheduler_identity],
       ["Holdings Analyzed", total ? `${analyzed ?? "—"}/${total}` : null],
       ["Frozen Universe", receipt?.expected != null && publicationTime ? `${receipt.assessed ?? 0}/${receipt.expected} assessed (holdings + contenders)` : null],
-      ["Universe Quality", receipt?.universe_quality ? `${receipt.universe_quality.complete} complete · ${receipt.universe_quality.provisional} provisional · ${receipt.universe_quality.unassessed} unassessed` : null],
-      ["Evidence Checkpoints", receipt?.evidence_rows == null ? null : `${receipt.evidence_rows}/${receipt.expected ?? "—"}`],
-      ["Score Quality", qualityMatches ? `${quality.complete} complete · ${quality.provisional} provisional · ${quality.unassessed} unassessed` : null],
+      ["Universe Quality", !newsOnly && receipt?.universe_quality ? `${receipt.universe_quality.complete} complete · ${receipt.universe_quality.provisional} provisional · ${receipt.universe_quality.unassessed} unassessed` : null],
+      [newsOnly ? "News checkpoints" : "Evidence Checkpoints", newsOnly ? `${receipt?.research_rows ?? 0}/${receipt?.expected ?? "—"}` : receipt?.evidence_rows == null ? null : `${receipt.evidence_rows}/${receipt.expected ?? "—"}`],
+      ["Score Quality", !newsOnly && qualityMatches ? `${quality.complete} complete · ${quality.provisional} provisional · ${quality.unassessed} unassessed` : null],
       ["Duration", startTime ? <RuleTileDuration startedAt={start} finishedAt={receipt?.published_at ?? receipt?.finished_at} live={live}/> : null],
     ]}/>
+    <NewsCoverageSummary receipt={receipt}/>
+    <ThreatRecommendationSummary receipt={receipt}/>
     <div id={controls} hidden={!expanded}>
-      {expanded && <TileMetrics rows={[
+      {expanded && <><ThreatRecommendationSummary receipt={receipt} universe/><NewsCoverageSummary receipt={receipt} universe/><TileMetrics rows={[
         ["Workflow run", sequence ? `#${sequence}` : null],
         ["Stage 2 revision", receipt?.revision_id ? `#${receipt.revision_id}` : null],
         ["Request", receipt?.request_id],
         ["Evidence Digest", receipt?.evidence_digest],
         ["Correction", receipt?.is_evidence_correction ? "Original receipt preserved" : null],
-      ]}/>}
+      ]}/></>}
     </div>
   </article>;
 }
@@ -221,7 +243,8 @@ export function NativeThreatRun({market}: {market: Market}) {
       {receipt?.revision_id && ` · Stage 2 revision #${receipt.revision_id}`}
       {receipt?.published_at && ` · Published ${formatApiTimestamp(receipt.published_at)}`}</p>
     {receipt?.detail && <p className="text-sm">{receipt.detail}</p>}
-    {receipt?.published_at && <p className="text-sm">{receipt.assessed ?? 0}/{receipt.expected ?? "—"} frozen rows assessed · {receipt.holdings_quality ? `${receipt.holdings_quality.complete + receipt.holdings_quality.provisional}/${receipt.holdings_expected} holdings` : "Holding coverage unavailable"} · {receipt.evidence_rows ?? 0} evidence checkpoints</p>}
+    {receipt?.published_at && <p className="text-sm">{receipt.assessed ?? 0}/{receipt.expected ?? "—"} frozen rows assessed · {receipt.assessment_type === NEWS_ASSESSMENT && receipt.holdings_news_coverage && receipt.holdings_expected != null ? `${receipt.holdings_expected - (receipt.holdings_news_coverage["News unavailable / unassessed"] ?? receipt.holdings_expected)}/${receipt.holdings_expected} holdings` : receipt.holdings_quality ? `${receipt.holdings_quality.complete + receipt.holdings_quality.provisional}/${receipt.holdings_expected} holdings` : "Holding coverage unavailable"} · {receipt.assessment_type === NEWS_ASSESSMENT ? `${receipt.research_rows ?? 0} news checkpoints` : `${receipt.evidence_rows ?? 0} evidence checkpoints`}</p>}
+    <NewsCoverageSummary receipt={receipt} universe/><ThreatRecommendationSummary receipt={receipt} universe/>
     {!!rows?.length && <NativeThreatRows rows={rows} market={market}/>}
   </section>;
 }
@@ -237,21 +260,22 @@ export function NativeThreatRows({rows, market}: {rows: NativeThreatAssessment[]
           {row.identity_proof && <details className="text-xs font-normal"><summary>SEC identity proof</summary>{row.identity_proof.directory_url?.startsWith("https://") && <p><a className="underline" href={row.identity_proof.directory_url} target="_blank" rel="noreferrer">Exchange directory</a> · {formatApiTimestamp(row.identity_proof.directory_checked_at)}</p>}
             {row.identity_proof.issuer_url?.startsWith("https://") && <p><a className="underline" href={row.identity_proof.issuer_url} target="_blank" rel="noreferrer">Issuer submissions</a> · {formatApiTimestamp(row.identity_proof.issuer_checked_at)}</p>}</details>}
         </th>
-        <td className="whitespace-nowrap p-2">{row.score == null ? "Unavailable" : `${row.score}/100`}
+        <td className="whitespace-nowrap p-2">{row.assessment_type === NEWS_ASSESSMENT ? (row.news_score == null ? "Unavailable" : `${row.news_score}/100 (news)`) : row.score == null ? "Unavailable" : `${row.score}/100`}
           {row.confidence && <p className="text-xs">{row.confidence} confidence</p>}
         </td>
-        <td className="p-2">{row.recommendation}{row.quality && <p className="text-xs capitalize">{row.quality}</p>}{row.horizon && <p className="text-xs">{row.horizon}</p>}</td>
-        <td className="p-2"><p>{row.analysis}</p>{row.coverage_note && <p className="text-xs">{row.coverage_note}</p>}{row.coverage_gap && <p className="text-xs">{row.coverage_gap}</p>}
+        <td className="p-2"><ThreatRecommendation value={row.recommendation}/>{row.assessment_type === NEWS_ASSESSMENT && <p className="text-xs">{row.news_status}</p>}{row.assessment_type !== NEWS_ASSESSMENT && row.quality && <p className="text-xs capitalize">{row.quality}</p>}{row.horizon && <p className="text-xs">{row.horizon}</p>}</td>
+        <td className="p-2">{row.assessment_type === NEWS_ASSESSMENT && <><p className="text-xs font-semibold">{NEWS_ASSESSMENT}</p><p className="text-xs">{NEWS_LIMITATION}</p>{row.event && <p>{row.event} · {row.event_status}</p>}<p className="text-xs">{row.news_severity && `Severity: ${row.news_severity} · `}{row.likelihood != null && `Likelihood: ${row.likelihood}/5 · `}{row.impact != null && `Impact: ${row.impact}/5`}</p></>}<p>{row.analysis}</p>{row.coverage_note && <p className="text-xs">{row.coverage_note}</p>}{row.coverage_gap && <p className="text-xs">{row.coverage_gap}</p>}
           {!!row.coverage_indices?.length && <details><summary>Official index coverage</summary>{row.coverage_indices.map((index, i) => <p className="text-xs" key={i}>{index.channel} · {index.complete && index.documents_complete ? "Covered" : "Limited"} · {index.reason} · Checked {formatApiTimestamp(index.checked_at)} {index.source_url?.startsWith("https://") && <a className="underline" href={index.source_url} target="_blank" rel="noreferrer">Index</a>}</p>)}</details>}{row.changes && <p className="text-xs">{row.changes}</p>}
           <ThreatEvidenceContext records={row.coverage_context} checks={row.coverage_context_checks}/>
-          <ThreatCoverageChecklist market={market} row={row}/>
+          {row.assessment_type === NEWS_ASSESSMENT && <NewsResearchDetails reviews={row.news_reviews}/>}
+          {row.assessment_type !== NEWS_ASSESSMENT && <ThreatCoverageChecklist market={market} row={row}/>}
           {!!row.sources.length && <details>
             <summary className="cursor-pointer underline">{row.sources.length} {row.sources.length === 1 ? "source" : "sources"}</summary>
             <ul className="space-y-2 py-2 text-xs">{row.sources.map((source, index) =>
               <li key={`${source.url}:${index}`}>{source.fact}
                 {source.excerpt && <p>{source.excerpt}</p>}
-                <p>Published {formatApiTimestamp(source.published_at)} · Checked {formatApiTimestamp(source.checked_at)}</p>
-                {source.url?.startsWith("https://") && <a href={source.url} target="_blank" rel="noreferrer" className="underline">{source.archive_match ? "Archived source match" : "Unqualified research source"}</a>}{source.rejection && <p>{source.rejection}</p>}
+                <p>Published {source.published_at ? formatApiTimestamp(source.published_at) : source.publication_date_text ?? "Unverified date"} · Checked {formatApiTimestamp(source.checked_at)}</p>
+                {source.url?.startsWith("https://") && <a href={source.url} target="_blank" rel="noreferrer" className="underline">{source.archive_match ? "Archived source match" : source.source_quality ?? "Unqualified research source"}</a>}{source.rejection && <p>{source.rejection}</p>}
               </li>)}</ul>
           </details>}
         </td>

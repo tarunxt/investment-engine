@@ -68,3 +68,16 @@ async def test_archive_reference_gap_preserves_existing_saved_proposals(monkeypa
     assert result["rows"][0]["reference_gap"] == "Latest session missing"
     assert result["rows"][0]["active_level"] is None
     assert "archive_references" not in row
+
+@pytest.mark.parametrize("market", ["india", "us"])
+def test_unassessed_news_report_is_latest_publication_not_legacy_clearance(monkeypatch, market):
+    old = request("periodic", "completed", published=NOW-timedelta(hours=3))
+    current = request("periodic", "unverified", published=NOW)
+    current.result["assessment_type"] = "News-based LLM assessment"
+    monkeypatch.setattr(native_threat_read.relay, "receipt", lambda row, now: {
+        "trigger":row.trigger, "status":row.status, "market":market, "holdings_quality":None,
+        "assessment_type":row.result.get("assessment_type")})
+    result = native_threat_read.periodic_summary([current], [old,current], "current", NOW, NOW+timedelta(hours=3))
+    assert result["last_publication"]["status"] == "unverified"
+    assert result["last_publication"]["assessment_type"] == "News-based LLM assessment"
+    assert result["publication_matches_capture"]

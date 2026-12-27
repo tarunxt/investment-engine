@@ -23,6 +23,9 @@ window.renderFixture = (market, mode, scenario) => {
   const last={trigger:"periodic",status:scenario==="partial"?"partial":"completed",published_at:"2026-12-28T05:00:00Z",claimed_at:"2026-12-28T04:30:00Z",result_digest:"proof",
     holdings_expected:1,holdings_quality:{complete:scenario==="partial"?0:1,provisional:scenario==="partial"?1:0,unassessed:0},
     expected:1,evidence_rows:1,research_rows:1};
+  if(scenario==="news") Object.assign(last,{assessment_type:"News-based LLM assessment",evidence_rows:0,holdings_quality:{complete:0,provisional:1,unassessed:0},
+    holdings_news_coverage:{"News reviewed — material adverse news found":1,"News reviewed — no material adverse news found":0,"Partial news coverage":0,"News unavailable / unassessed":0},
+    holdings_recommendation_counts:{"No Exit Signal":0,"Monitor":0,"Urgent Exit Review":1,"Unverified":0}});
   const running={trigger:"periodic",status:"running",claimed_at:"2026-12-28T05:50:00Z",expected:1,evidence_rows:0,research_rows:1};
   const technical={observed_at:now,status:"Blocked",worker_enabled:true,recovery_contained:scenario==="blocked",
     blocker:"Fixture only: worker not qualified",current_reviewed_levels:0,fresh_observations:0,session_reference:{state:"Market Closed",source:"Fixture saved calendar"}};
@@ -42,7 +45,7 @@ try {
   await page.addScriptTag({content:bundle.outputFiles[0].text});
   for(const market of ["india","us"]) for(const theme of ["light","dark"]) for(const width of [390,1440]) {
     await page.setViewportSize({width,height:900});
-    for(const scenario of ["blocked","running","partial","active","unavailable"]) {
+    for(const scenario of ["blocked","running","partial","active","unavailable","news"]) {
       await page.evaluate(([m,t,s])=>window.renderFixture(m,t,s),[market,theme,scenario]);
       await page.locator(`main[data-scenario="${scenario}"][data-market="${market}"][data-theme="${theme}"]`).waitFor();
       const technical=page.getByRole("article",{name:"Live Technical Stop-Loss Monitor"});
@@ -57,11 +60,18 @@ try {
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),"no page overflow");
       if(scenario!=="unavailable") assert.ok((await technical.innerText()).includes("verified-fixture-revision"));
       if(scenario==="running") assert.ok((await threat.innerText()).includes("Last verified periodic publication · Published"));
+      if(scenario==="news") {
+        const counts=threat.getByLabel("Holding recommendation counts");
+        await counts.waitFor();
+        for (const label of ["No Exit Signal","Monitor","Urgent Exit Review","Unverified"]) await counts.getByText(label,{exact:false}).waitFor();
+        assert.ok((await threat.innerText()).includes("News-based LLM assessment"));
+        assert.ok(!(await threat.innerText()).includes("Complete evidence"));
+      }
       if(scenario==="blocked") {
         await technical.getByRole("button",{name:"View detailed evidence"}).click();
         assert.ok(await page.locator("#exit-technical-detail").isVisible());
       }
     }
-    console.log(market,theme,width,"5 scenarios passed");
+    console.log(market,theme,width,"6 scenarios passed");
   }
 } finally {await browser.close()}

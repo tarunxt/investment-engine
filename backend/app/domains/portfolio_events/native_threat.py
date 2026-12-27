@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 import logging
+import json
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -19,6 +20,7 @@ from app.domains.scorecards import market_archive as archive, storage
 from app.domains.scorecards.universe import digest
 
 from .native_threat_evidence import LOOKBACK, PRIMARY, SCORE_VERSION, coverage_counts, host_group
+from . import native_threat_news as news
 from .native_threat_model import NativeThreatRequest as Request
 from .risk_models import PortfolioRiskSnapshot
 from .risk_service import CAPTURE_MODELS, capture_key, valid_capture
@@ -37,6 +39,11 @@ WAKE_GRACE = timedelta(minutes=12)
 PROOF_GRACE = timedelta(minutes=20)
 RELAY_HISTORY = "relay_attempt_history"
 MAX_ROSTER = 1500
+NEW_REQUEST_VERSION = news.VERSION
+
+
+def request_version(request):
+    return (request.result or {}).get("score_version", SCORE_VERSION)
 TERMINAL = {"completed", "partial", "unverified", "failed", "superseded"}
 FAILURES = {
     "plan_limit": "ChatGPT reported that plan or usage limits prevented this assessment.",
@@ -143,10 +150,10 @@ async def enqueue(db, *, owner, market, trigger, key, now, rows, capture, workfl
     if problem:
         from .native_threat_evidence import unverified
 
-        result = {"rows": [unverified(row, problem) for row in rows], "assessed": 0,
-                  "expected": len(rows), "score_version": SCORE_VERSION}
+        result = {"rows": [(news.blank if NEW_REQUEST_VERSION == news.VERSION else unverified)(row, problem) for row in rows], "assessed": 0,
+                  "expected": len(rows), "score_version": NEW_REQUEST_VERSION}
     else:
-        result = None
+        result = {"score_version": news.VERSION} if NEW_REQUEST_VERSION == news.VERSION else None
     insert = sqlite_insert if db.bind.dialect.name == "sqlite" else pg_insert
     statement = insert(Request).values(
         id=str(uuid4()), user_id=owner, market=market, trigger=trigger, request_key=key,
@@ -225,13 +232,37 @@ async def enqueue_from_scorecard(db, workflow, revision):
         return None
 
 
-async def periodic_rows(db, owner, market, capture, now):
+async def periodic_rows(db, owner, market, capture, now, *, version=None):
     from .exit_read import saved_roster
 
+    version = version or NEW_REQUEST_VERSION
     rows, identity_proofs, identity_diagnostics = [], {}, {}
     if capture and valid_capture(capture, market):
         holdings, gaps, records = await saved_roster(db, owner, market, capture)
-        if market == "us" and gaps:
+        if market == "us" and gaps and version == news.VERSION:
+            # Only reuse already admitted exact-capture identities. No external
+            # exchange or regulatory identity lookup in the news-only path.
+            from .exit_read import saved_us_registry
+            from .risk_evidence import snapshot_holdings_with_gaps
+            registry = await saved_us_registry(db, owner, capture, records)
+            previous = (await db.scalars(select(Request).where(Request.user_id == owner,
+                Request.market == market, Request.capture_id == capture.id,
+                Request.capture_digest == capture_fingerprint(capture, market),
+                Request.published_at.is_not(None)).order_by(Request.requested_at.desc()).limit(10))).all()
+            for prior in previous:
+                if digest(prior.roster) != prior.roster_digest:
+                    continue
+                for item in prior.roster:
+                    listing, identity = item["listing"], item["identity"]
+                    if not item["held"] or not archive.identity_matches(market, listing, identity) or not identity.startswith("us:"):
+                        continue
+                    security, mic, share_class = json.loads(identity[3:])
+                    entry = {"instrument": listing, "symbol": listing.split(":", 1)[1],
+                             "security_id": security, "listing_mic": mic, "share_class": share_class}
+                    if entry not in registry:
+                        registry.append(entry)
+            holdings, gaps = snapshot_holdings_with_gaps(capture, market, registry)
+        elif market == "us" and gaps:
             # Only the existing exact official directory admission path;
             # never infer security IDs from a symbol or change a frozen
             # request after it has been queued.
@@ -334,7 +365,7 @@ async def enqueue_evidence_replay(db, original_id, now):
     rows = original.roster
     if original.trigger == "periodic":
         capture = await load_capture(db, owner, original.market, original.capture_id)
-        refreshed = await periodic_rows(db, owner, original.market, capture, now)
+        refreshed = await periodic_rows(db, owner, original.market, capture, now, version=request_version(original))
         if (len(refreshed) == len(rows) == original.holdings_expected and
                 sum(bool(row["identity"]) for row in refreshed) > sum(bool(row["identity"]) for row in rows)):
             rows = [{"row_id": str(index), **row} for index, row in enumerate(refreshed, 1)]
@@ -344,7 +375,8 @@ async def enqueue_evidence_replay(db, original_id, now):
                          captured_at=original.captured_at, capture_digest=original.capture_digest,
                          holdings_expected=original.holdings_expected, roster=rows,
                          roster_digest=digest(rows), requested_at=original.requested_at,
-                         expires_at=now + REQUEST_TIME, status="queued", wake_after=now)
+                         expires_at=now + REQUEST_TIME, status="queued", wake_after=now,
+                         result={"score_version": news.VERSION} if request_version(original) == news.VERSION else None)
     db.add(correction)
     await db.flush()
     return correction.id
@@ -405,7 +437,7 @@ def receipt(request, now):
             "published_at": archive.utc_stamp(request.published_at) if request.published_at else None,
             "finished_at": finished, "holdings_expected": holdings_expected, "holdings_quality": holdings_quality,
             "scheduler_identity": result.get("scheduler_identity"),
-            "score_version": SCORE_VERSION, "status": status, "detail": detail, "attempts": request.attempts,
+            "score_version": request_version(request), "status": status, "detail": detail, "attempts": request.attempts,
             "wake_status": request.wake_status, "wake_attempts": request.wake_attempts,
             "lease_until": archive.utc_stamp(request.lease_until) if request.lease_until else None,
             "relay_attempt_history": result.get(RELAY_HISTORY, {}),
@@ -414,6 +446,11 @@ def receipt(request, now):
             "universe_quality": coverage_counts(result["rows"]) if request.published_at and "rows" in result else None,
             "evidence_rows": len(result.get("evidence_packet", {})),
             "research_rows": len(result.get("research_packet", {})),
+            "assessment_type": news.LABEL if request_version(request) == news.VERSION else None,
+            "news_coverage": news.counts(result["rows"]) if request_version(request) == news.VERSION and "rows" in result else None,
+            "holdings_news_coverage": news.counts(held_rows) if request_version(request) == news.VERSION and len(held_rows) == holdings_expected else None,
+            "recommendation_counts": news.recommendation_counts(result["rows"]) if "rows" in result else None,
+            "holdings_recommendation_counts": news.recommendation_counts(held_rows) if len(held_rows) == holdings_expected else None,
             "evidence_digest": digest(result["evidence_packet"]) if result.get("evidence_packet") else None,
             "is_evidence_correction": request.request_key.endswith(":evidence-v2")}
 

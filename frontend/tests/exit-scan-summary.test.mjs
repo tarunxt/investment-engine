@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {count, monitorStatus, periodicStatus, publicationQuality, references, technicalMetrics, duration} from "../app/console/_components/broker/exitScanSummary.ts";
+import {count, monitorStatus, periodicStatus, publicationQuality, newsPublicationCoverage, references, technicalMetrics, duration} from "../app/console/_components/broker/exitScanSummary.ts";
 
 const now = "2026-12-28T06:00:00Z";
 const bar = "2026-12-24T10:00:00Z";
@@ -63,4 +63,15 @@ test("both summaries precede every detailed table and use same read, no new time
   assert.equal((source.match(/setTimeout\(read, 60_000\)/g)||[]).length,1);
   const summary=readFileSync(new URL("../app/console/_components/broker/ExitScanSummaryTiles.tsx",import.meta.url),"utf8");
   assert.doesNotMatch(summary,/apiService|setTimeout|setInterval|fetch\(/);
+});
+
+test("news-only publication uses its own complete coverage, never official evidence",()=> {
+  const news={...receipt,assessment_type:"News-based LLM assessment",holdings_quality:{complete:0,provisional:2,unassessed:0},
+    holdings_news_coverage:{"News reviewed — material adverse news found":1,"News reviewed — no material adverse news found":1,"Partial news coverage":0,"News unavailable / unassessed":0}};
+  assert.equal(publicationQuality(news),null);
+  assert.equal(newsPublicationCoverage(news).reviewed,2); assert.equal(periodicStatus(news),"Published");
+  const partial={...news,holdings_news_coverage:{...news.holdings_news_coverage,"News reviewed — no material adverse news found":0,"News unavailable / unassessed":1}};
+  assert.equal(periodicStatus(partial),"Partial"); assert.equal(newsPublicationCoverage(partial).unavailable,1);
+  assert.equal(newsPublicationCoverage({...news,holdings_expected:3}),null);
+  assert.equal(periodicStatus({...news,status:"unverified"}),"Unverified");
 });
