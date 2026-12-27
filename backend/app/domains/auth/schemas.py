@@ -77,6 +77,7 @@ class UpdateProfileRequest(BaseModel):
 class ProfilePreferencesResponse(UpdateProfileRequest):
     """Read-only capability metadata; never accepted as a profile update."""
     preferences_writable: bool
+    theme_writable: bool = False
 
 
 class ForgotPasswordRequest(BaseModel):

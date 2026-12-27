@@ -137,6 +137,7 @@ export interface IApiService {
     updatePassword(data: UpdatePasswordRequest, token?: string): Promise<void>;
     getProfile(token?: string): Promise<UpdateProfileRequest>;
     updateProfile(data: UpdateProfileRequest, token?: string): Promise<void>;
+    updateThemePreference(theme: import("@/lib/theme").ThemePreference): Promise<{ theme_preference: import("@/lib/theme").ThemePreference }>;
     forgotPassword(data: { email: string }): Promise<{ message: string }>;
     resetPassword(data: { token: string; new_password: string; confirm_password: string }): Promise<{ message: string }>;
     
