@@ -24,8 +24,13 @@ const { AutoRebalanceAuditSession, assertAutoRebalanceRunMetadata, autoRebalance
 const planSource = readFileSync(new URL("../lib/rebalanceStageInputs.ts", import.meta.url), "utf8");
 const planAst = ts.createSourceFile("inputs.ts", planSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 const planExports = {};
-new Function("exports", compile(planAst.statements.find(node => node.name?.getText(planAst) === "technicalInputPlanIssue").getText(planAst)))(planExports);
-const { technicalInputPlanIssue } = planExports;
+const extractedPlanHelpers = ["validId", "technicalInputPlanIssue", "canRecoverSavedStage2"].map(name => {
+  const node = planAst.statements.find(node => node.name?.getText(planAst) === name);
+  assert.ok(node, `use the real ${name} helper in the extracted workflow`);
+  return node.getText(planAst);
+}).join("\n");
+new Function("exports", compile(extractedPlanHelpers))(planExports);
+const { technicalInputPlanIssue, canRecoverSavedStage2 } = planExports;
 const boardExports = {};
 new Function("exports","require",compile(readFileSync(new URL("../lib/scorecardBoard.ts", import.meta.url),"utf8")))(boardExports,()=>({}));
 const preflightExports = {};
@@ -444,7 +449,7 @@ test("workflow card retains pending status and omits the failed-history banner",
       indiaScreeners:{library:{assigned:{og:["swing"]}},remove:()=>{}},indiaScorecardRemoval:{remove:()=>{}},
       TileRunSelection:{Provider:({children})=>children},CustomBoardTiles:()=>null,
       cards:["rebalance","technical","threats","pairwise"],
-      isCard:stage=>["rebalance","technical","threats","pairwise"].includes(stage),exports: {}, technicalInputPlanIssue, selectedInputs: { zerodha: { technical: new Set(["technical:next"]) } },
+      isCard:stage=>["rebalance","technical","threats","pairwise"].includes(stage),exports: {}, technicalInputPlanIssue, canRecoverSavedStage2, selectedInputs: { zerodha: { technical: new Set(["technical:next"]) } },
       require: (name) => { assert.equal(name, "react/jsx-runtime"); return jsxRuntime; },
       scoreRevision: null, zerodhaBasketOrders: [], latestIndiaWorkflow: null, indiaHistoryReady:true, preparedSwing: null, actionablesRecovery: null, RunSideEffectPolicyNotice: () => null,
       auditStates: { zerodha: { key: "india:42", label: "India 42", status, message: "History not acknowledged" } },
