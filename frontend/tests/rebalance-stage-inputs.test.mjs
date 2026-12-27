@@ -781,3 +781,28 @@ test("partial mandatory US rule receipt stops a new paid Swing", async () => {
   assert.deepEqual(result.degradedRequests,[100]);
   assert.match(result.errors[0].error,/Paid Swing not launched/);
 });
+
+test("terminal saved Stage 2 recovery is available for interrupted and failed exact-market parents only", () => {
+  for (const portfolio of ["india", "indmoney_us"]) {
+    const parent = { portfolio, sequence: 194, status: "interrupted", completed_at: timestamp };
+    const allowed = (p = parent, seq = 194, existing = false, busy = false) =>
+      inputs.canRecoverSavedStage2(p, portfolio, seq, existing, busy);
+    assert.equal(allowed(), true);
+    assert.equal(allowed({ ...parent, status: "failed" }), true);
+    for (const status of ["cancelled", "completed", "queued", "processing", "partial", "running", "pending", "unknown"]) {
+      assert.equal(allowed({ ...parent, status }), false, status);
+    }
+    for (const completed_at of [null, undefined, "", "invalid"]) {
+      assert.equal(allowed({ ...parent, completed_at }), false);
+    }
+    assert.equal(allowed({ ...parent, portfolio: portfolio === "india" ? "indmoney_us" : "india" }), false);
+    assert.equal(allowed(parent, 193), false);
+    assert.equal(allowed(parent, null), false);
+    assert.equal(allowed(parent, 0), false);
+    assert.equal(allowed(parent, 194, true), false);
+    assert.equal(allowed(parent, 194, false, true), false);
+    assert.equal(allowed(null), false);
+  }
+  const dashboard = read("../app/console/dashboard/_components/RebalanceWorkflowSections.tsx");
+  assert.match(dashboard, /recoverPartial=\{displayedWorkflowSequence != null && canRecoverSavedStage2\(latestWorkflow, broker, displayedWorkflowSequence,[\s\S]*?Boolean\(isBusy \|\| hasActiveStage \|\| savedActive\)\) \? async \(\) => \{\s*const partial = await scorecardApi\(apiService, broker\)\.degradedMerge\(displayedWorkflowSequence\)/);
+});
