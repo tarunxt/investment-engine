@@ -350,6 +350,15 @@ try {
 
   assert.equal(await section.getByRole("rowheader",{name:/^NASDAQ:B/}).locator("xpath=..").getByText("Unclassified",{exact:true}).count(),1);
   await reviewPage.getByRole("rowheader",{name:"Explicit unknown",exact:true}).locator("xpath=..").getByText("Unclassified",{exact:true}).waitFor();
+  assert.equal(await section.getByText("Fixture material-risk uncertainty",{exact:false}).count(),2);
+  const routineSummaries = await section.getByText("Routine disclosures retained for audit (1)",{exact:true}).all();
+  assert.equal(routineSummaries.length,2);
+  assert.equal(await section.getByText("Fixture routine no-impact filing",{exact:true}).filter({visible:true}).count(),0);
+  for(const summary of routineSummaries) await summary.click();
+  assert.equal(await section.getByText("Fixture routine no-impact filing",{exact:true}).filter({visible:true}).count(),2);
+  assert.equal(await section.locator('a[href="https://example.com/routine"]').filter({visible:true}).count(),2);
+  for(const summary of routineSummaries) await summary.click();
+  assert.equal(await section.getByText("Fixture routine no-impact filing",{exact:true}).filter({visible:true}).count(),0);
   assert.equal(await section.getByText(/1 fully checked \/ 4 holdings · 1 partially checked · 1 reconciled without recorded coverage checks · 1 unresolved identities/).count(),2);
   for(const summary of await section.getByText("Holdings and source coverage (4 holdings; 3 reconciled)",{exact:true}).all()) await summary.click();
   assert.equal(await section.getByText("Issuer IR unavailable",{exact:false}).count(),2);
