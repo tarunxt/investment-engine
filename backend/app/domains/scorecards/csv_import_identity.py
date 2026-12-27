@@ -81,8 +81,24 @@ async def directory_for(market, owner, now):
     warnings = []
     try:
         async with asyncio.timeout(20), httpx.AsyncClient(timeout=8, headers=REQUEST_HEADERS) as client, redis_client() as cache:
-            directory, issuers = await asyncio.gather(us_directory(client, cache, today), sec_directory(client, cache, today))
-            listings = us_rows(directory, issuers, today)
+            # Preserve the wider legacy identity path (including class syntax);
+            # a slow/unavailable JSON feed must not cancel verified text evidence.
+            from .us_official_identity import official_identity_rows
+
+            async def legacy():
+                try:
+                    async with asyncio.timeout(18):
+                        directory, issuers = await asyncio.gather(us_directory(client, cache, today), sec_directory(client, cache, today))
+                        return us_rows(directory, issuers, today)
+                except (httpx.HTTPError, RedisError, OSError, ValueError, TimeoutError, RuntimeError):
+                    logger.warning("Legacy US identity directory unavailable", exc_info=True)
+                    return []
+
+            listings, official = await asyncio.gather(legacy(), official_identity_rows(client, cache, now))
+            # Do not override legacy or configured identities, and do not
+            # introduce a second security for an already observed ticker.
+            observed_symbols = {us_ticker(row["symbol"]) for row in listings}
+            listings.extend(row for row in official if us_ticker(row["symbol"]) not in observed_symbols)
     except (httpx.HTTPError, RedisError, OSError, ValueError, TimeoutError, RuntimeError):
         logger.warning("CSV US instrument directories unavailable", exc_info=True)
         listings = []
@@ -90,7 +106,11 @@ async def directory_for(market, owner, now):
         for row in listings:
             key = row["identity"]["instrument"]
             if key in by_key:
-                row = {**row, "identity": by_key[key]["identity"]}
+                # Do not credit an official source for an owner-confirmed ID
+                # that differs from the source's security ID.
+                row = {**row, "identity": by_key[key]["identity"],
+                       "directory": by_key[key]["directory"]}
+                row.pop("identity_proof", None)
             by_key[key] = row
     else:
         warnings.append("The wider US listing directories are unavailable. Reapply the mapping to retry verification.")
