@@ -762,7 +762,8 @@ test("failed enabled OG rule requests a separate partial analysis and stops norm
   assert.deepEqual(result.degradedRequests,[100]);
   assert.equal(result.publications.length,0);
   assert.equal(result.results.length,0);
-  assert.deepEqual(result.created.map(item=>item.stage),["swing"]);
+  assert.deepEqual(result.created.map(item=>item.stage),[]);
+  assert.match(result.errors[0].error,/Paid Swing not launched/);
   assert.match(result.errors[0].error,/PARTIAL \/ ANALYSIS-ONLY/);
   assert.match(result.errors[0].error,/directory timeout/);
 });
@@ -772,4 +773,11 @@ test("all-failed or unverified holdings block analysis-only publication and down
   assert.equal(result.publications.length,0);
   assert.equal(result.results.length,0);
   assert.match(result.errors[0].error,/All screeners failed or exact holdings unavailable/);
+});
+
+test("partial mandatory US rule receipt stops a new paid Swing", async () => {
+  const result = await executeWorkflow({ruleScreenStatus:"partial",partialRecovery:true});
+  assert.deepEqual(result.created.map(item=>item.stage),[]);
+  assert.deepEqual(result.degradedRequests,[100]);
+  assert.match(result.errors[0].error,/Paid Swing not launched/);
 });

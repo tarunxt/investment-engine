@@ -1009,6 +1009,30 @@ async def update_auto_rebalance_stage(
     if not workflow:
         raise HTTPException(404, detail="Auto-rebalance run not found")
     stage_record = next((item for item in workflow.stages if item.stage == stage), None)
+    # A browser's disappearance is not evidence that a detached worker has
+    # stopped. Reject premature interruption before modifying any audit row.
+    # Manual cancellation remains available via the dedicated cancel route.
+    if body.status == "interrupted" and workflow.status in AUTO_REBALANCE_ACTIVE_STATUSES:
+        from app.domains.scorecards.screener_runs import ACTIVE_ACTIONS
+
+        live_screen = await db.scalar(select(ActivityLog.id).where(
+            ActivityLog.user_id == current_user.id, ActivityLog.resource_id == workflow.id,
+            ActivityLog.action.in_(ACTIVE_ACTIONS),
+        ).limit(1))
+        live_run = await db.scalar(select(Run.id).where(
+            Run.user_id == current_user.id, Run.auto_rebalance_portfolio == portfolio,
+            Run.auto_rebalance_sequence == sequence, Run.status.in_(JobStatus.active()),
+        ).limit(1))
+        live_job = await db.scalar(select(Job.id).where(
+            Job.user_id == current_user.id, Job.status.in_(JobStatus.active()),
+            ((Job.auto_rebalance_portfolio == portfolio) & (Job.auto_rebalance_sequence == sequence))
+            | Job.id.in_(select(RunJob.job_id).join(Run, Run.id == RunJob.run_id).where(
+                Run.user_id == current_user.id, Run.auto_rebalance_portfolio == portfolio,
+                Run.auto_rebalance_sequence == sequence,
+            )),
+        ).limit(1))
+        if any(child is not None for child in (live_screen, live_run, live_job)):
+            raise HTTPException(409, detail="Workflow has active worker receipts; browser interruption is not a terminal result.")
     previous_stage = workflow_events.stage_facts(stage_record) if stage_record is not None else {}
     previous_workflow = (workflow.status, workflow.current_stage)
     existing_status = stage_record.status.lower() if stage_record else "queued"
@@ -1368,12 +1392,15 @@ async def create_run(
     db: AsyncSession = Depends(get_async_db),
     current_user: User = Depends(get_current_user),
 ):
+    if body.workflow_screen_ids is not None and not body.workflow_swing:
+        raise HTTPException(422, detail="Workflow screener admission requires a reserved Swing workflow.")
     if body.workflow_swing:
-        if body.auto_rebalance_portfolio != "india" or not body.auto_rebalance_sequence:
-            raise HTTPException(422, detail="Workflow Swing requires a reserved India sequence.")
+        portfolio = body.auto_rebalance_portfolio
+        if portfolio not in {"india", "indmoney_us"} or not body.auto_rebalance_sequence:
+            raise HTTPException(422, detail="Workflow Swing requires a reserved market sequence.")
         parent = await db.scalar(select(AutoRebalanceWorkflow).where(
             AutoRebalanceWorkflow.user_id == current_user.id,
-            AutoRebalanceWorkflow.portfolio == "india",
+            AutoRebalanceWorkflow.portfolio == portfolio,
             AutoRebalanceWorkflow.sequence == body.auto_rebalance_sequence,
         ).with_for_update())
         if not parent:
@@ -1381,13 +1408,17 @@ async def create_run(
         if body.auto_rebalance_label != f"{parent.label} (Swing Scan)":
             raise HTTPException(409, detail="Swing label does not match the reserved workflow.")
         prior = await db.scalar(select(Run.id).where(
-            Run.user_id == current_user.id, Run.auto_rebalance_portfolio == "india",
+            Run.user_id == current_user.id, Run.auto_rebalance_portfolio == portfolio,
             Run.auto_rebalance_sequence == parent.sequence, Run.auto_rebalance_label == body.auto_rebalance_label,
         ).order_by(Run.id))
         if prior:
             return await PostgresRunRepository(db).get(prior)
         if parent.status in AUTO_REBALANCE_TERMINAL_STATUSES:
             raise HTTPException(409, detail="This workflow has already ended.")
+        if body.workflow_screen_ids is not None:
+            from app.domains.scorecards.workflow_screeners import ensure_swing_screeners_ready
+
+            await ensure_swing_screeners_ready(db, current_user.id, parent.id, portfolio, body.workflow_screen_ids)
     for t in body.targets:
         if not ProviderFactory.supports(t.provider):
             raise HTTPException(400, detail=f"Unsupported provider: '{t.provider}'")
