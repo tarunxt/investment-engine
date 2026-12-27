@@ -7,6 +7,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl, Strin
 
 IST = ZoneInfo("Asia/Kolkata")
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=600)]
+Impact = Literal["Bullish", "Bearish", "Neutral", "Mixed", "Unclassified"]
 SECTORS = ("Banks", "NBFCs", "IT", "Pharma", "FMCG", "Auto", "Metals", "Oil & Gas", "Power",
            "Capital Goods", "Defence", "Infra", "Realty", "Chemicals", "Telecom", "Renewables", "Sugar", "Travel")
 RATINGS = {"Strong Positive", "Positive", "Neutral", "Cautious", "Negative"}
@@ -42,11 +43,13 @@ class Evidence(StrictModel):
 
 
 class Row(StrictModel):
+    impact: Impact | None = None
     cells: list[Text] = Field(min_length=2, max_length=6)
     sources: list[Annotated[int, Field(ge=1)]] = Field(max_length=12)
 
 
 class Breadth(StrictModel):
+    impact: Impact | None = None
     scope: Text
     advances: int | None = Field(ge=0)
     declines: int | None = Field(ge=0)
@@ -65,6 +68,8 @@ class Edition(StrictModel):
     expectation: Text
     inference: Text
     breadth: Breadth
+    headline_impacts: dict[Literal["character", "participation", "fact", "expectation", "inference"], Impact] = Field(default_factory=dict)
+    section_impacts: dict[str, Impact] = Field(default_factory=dict)
     sources: list[Evidence] = Field(min_length=1, max_length=100)
     sections: dict[str, list[Row]]
 
@@ -72,6 +77,8 @@ class Edition(StrictModel):
     def check_edition(self):
         if self.cutoff.astimezone(IST).date() != self.date or self.session > self.date:
             raise ValueError("Cutoff and cash session must match the edition's IST timeline")
+        if not self.section_impacts.keys() <= COLUMNS.keys():
+            raise ValueError("Impact labels must reference existing sections")
         if self.sections.keys() != COLUMNS.keys():
             raise ValueError("Provide every section listed in COLUMNS exactly once")
         refs = list(self.breadth.sources)

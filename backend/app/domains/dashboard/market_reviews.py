@@ -138,7 +138,7 @@ async def save(request, db, *, day=None, requested_slot=None, owner_id=None, pre
     # Pre-published events have no job, dispatch state or worker side effects.
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     statement = insert(Publication).values(
-        id=edition_id(edition.date, slot), topic=TOPICS[slot], payload={**edition.model_dump(mode="json"), "sha256": digest, **({"owner_id": owner_id} if owner_id else {})},
+        id=edition_id(edition.date, slot), topic=TOPICS[slot], payload={**edition.model_dump(mode="json", exclude_unset=True), "sha256": digest, **({"owner_id": owner_id} if owner_id else {})},
         created_at=now, published_at=now, attempts=0)
     await db.execute(statement.on_conflict_do_nothing(index_elements=[Publication.id]))
     await db.commit()
@@ -166,7 +166,9 @@ async def verify_archived_inputs(db, owner_id, edition):
                 value = value.model_dump()
             if value != actual[key]:
                 raise HTTPException(409, "Owner inputs differ from the retained edition; check its cutoff context")
-        if any(PortfolioItem.model_validate(item) not in submitted.items for item in actual["items"]):
+        # The editorial impact is a separate inference; preserve all original observed fields.
+        original_items = [item.model_dump(exclude={"impact"}) for item in submitted.items]
+        if any(PortfolioItem.model_validate(item).model_dump(exclude={"impact"}) not in original_items for item in actual["items"]):
             raise HTTPException(409, "Edition omits recorded portfolio observations")
 
 
