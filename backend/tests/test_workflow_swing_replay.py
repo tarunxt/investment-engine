@@ -50,12 +50,26 @@ async def test_new_swing_admission_rejects_before_any_provider_dispatch(monkeypa
     body = request(portfolio, workflow_screen_ids=["tight-base"])
     db = AsyncMock()
     db.scalar.side_effect = [SimpleNamespace(id=7001, sequence=37,
-        label=body.auto_rebalance_label.removesuffix(" (Swing Scan)"), status="processing"), None]
-    admit = AsyncMock(side_effect=HTTPException(409, "incomplete selected source"))
+        label=body.auto_rebalance_label.removesuffix(" (Swing Scan)"), status="processing"), None, 7001]
+    admit = AsyncMock(side_effect=HTTPException(409, "different frozen selection"))
     supports = Mock(side_effect=AssertionError("Provider must not be reached"))
-    monkeypatch.setattr(workflow_screeners, "ensure_swing_screeners_ready", admit)
+    monkeypatch.setattr(workflow_screeners, "validate_swing_screener_selection", admit)
     monkeypatch.setattr(router.ProviderFactory, "supports", supports)
-    with pytest.raises(HTTPException, match="incomplete selected source"):
+    with pytest.raises(HTTPException, match="different frozen selection"):
         await router.create_run(body, db, SimpleNamespace(id=12))
     admit.assert_awaited_once_with(db, 12, 7001, portfolio, ["tight-base"])
+    supports.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
+async def test_superseded_swing_rejected_before_provider_dispatch(monkeypatch, portfolio):
+    body = request(portfolio, workflow_screen_ids=["tight-base"])
+    db = AsyncMock()
+    db.scalar.side_effect = [SimpleNamespace(id=7001, sequence=37,
+        label=body.auto_rebalance_label.removesuffix(" (Swing Scan)"), status="processing"), None, 7002]
+    supports = Mock(side_effect=AssertionError("Provider must not be reached"))
+    monkeypatch.setattr(router.ProviderFactory, "supports", supports)
+    with pytest.raises(HTTPException, match="superseded"):
+        await router.create_run(body, db, SimpleNamespace(id=12))
     supports.assert_not_called()

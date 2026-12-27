@@ -22,6 +22,7 @@ from . import fresh_scan, screener_queries, tight_base_refresh, us_rule_screener
 from .og_advice_sources import india_tight_base_error
 
 BATCH = "screeners.workflow.v1"
+SWING_SELECTION = "screeners.workflow.swing_selection.v1"
 
 
 class ScreenSelection(BaseModel):
@@ -52,6 +53,7 @@ async def outputs(db, owner, key):
             continue
         data = json.loads(record.details)
         if record.action == BATCH:
+            result.update(data.get("capture_failures", {}))
             scans = dict(data.get("csv_scans", {}))
             if csv := data.get("csv_import"):
                 scans[CSV_SCREENER] = csv
@@ -117,27 +119,34 @@ async def outputs(db, owner, key):
     return result
 
 
-async def ensure_swing_screeners_ready(db, owner, key, portfolio, selected):
-    """Fail closed before new model dispatch; never substitute another run's inputs."""
+async def validate_swing_screener_selection(db, owner, key, portfolio, selected):
+    """Freeze selection identity, not rule completion, under the parent row lock.
+
+    The rule batch may not exist yet (including while India awaits fresh CSVs).
+    Keep the exact selection contract in both launch orders without reading or
+    waiting for any rule output. The intent commits atomically with the Swing.
+    """
+    chosen = set(selected)
+    if len(chosen) != len(selected):
+        raise HTTPException(409, "Duplicate workflow screener selection.")
     marker = await db.scalar(select(ActivityLog).where(
         ActivityLog.user_id == owner, ActivityLog.resource_id == key,
         ActivityLog.action == BATCH,
     ))
-    chosen = set(selected)
-    if len(chosen) != len(selected):
-        raise HTTPException(409, "Duplicate workflow screener selection.")
-    if marker is None:
-        if chosen:
-            raise HTTPException(409, "Selected screeners have no frozen workflow batch; Swing has not started.")
+    if marker is not None:
+        if chosen != set(json.loads(marker.details).get("screen_ids", [])):
+            raise HTTPException(409, "Swing screener selection does not match the frozen workflow batch.")
         return
-    if chosen != set(json.loads(marker.details).get("screen_ids", [])):
-        raise HTTPException(409, "Swing screener selection does not match the frozen workflow batch.")
-    results = await outputs(db, owner, key)
-    # Existing US optional bottom-fishing branches are explicitly non-blocking.
-    mandatory = chosen - {"bottom", BULK_SCREENER} if portfolio == "indmoney_us" else chosen
-    blocked = sorted(scan for scan in mandatory if results.get(scan, {}).get("status") != "completed")
-    if blocked:
-        raise HTTPException(409, "Swing has not started: missing, incomplete or failed selected screeners: " + ", ".join(blocked))
+    if portfolio == "india":
+        for scan in screener_queries.NAMES:
+            request = await fresh_scan.request_for(db, key, scan)
+            if request and chosen != set(request.data.get("selected", selected)):
+                raise HTTPException(409, "Swing screener selection does not match the frozen capture requests.")
+    _, library = await (read_us_library if portfolio == "indmoney_us" else read_library)(db, owner)
+    if not chosen <= (set(library["assigned"]["og"]) - {"swing"}):
+        raise HTTPException(409, "Screener selection changed. Refresh the board.")
+    db.add(ActivityLog(user_id=owner, resource_id=key, action=SWING_SELECTION,
+                       details=json.dumps({"screen_ids": sorted(chosen)})))
 
 
 @router.get("/workflow/{sequence}")
@@ -178,6 +187,12 @@ async def start_workflow_runs(sequence, request, db, user, body, portfolio):
         if selected is not None and not selected <= assigned:
             raise HTTPException(409, "Screener selection changed. Refresh the board.")
         chosen = sorted(assigned - {BULK_SCREENER} if selected is None else selected)
+        # The parent lock serializes this check with new Swing creation.
+        intent = await db.scalar(select(ActivityLog).where(
+            ActivityLog.user_id == user.id, ActivityLog.resource_id == key,
+            ActivityLog.action == SWING_SELECTION))
+        if intent is not None and set(chosen) != set(json.loads(intent.details)["screen_ids"]):
+            raise HTTPException(409, "Screener selection does not match the frozen Swing selection.")
         batch = {"screen_ids": chosen}
         market = "us" if portfolio == "indmoney_us" else "india"
         native_us = market == "us" and bool(body and body.us_rule_capture)
@@ -185,7 +200,9 @@ async def start_workflow_runs(sequence, request, db, user, body, portfolio):
             batch["us_og_rule_capture"] = True
         captures = await fresh_scan.resolve(db, user, key, chosen) if market == "india" else {}
         now = datetime.now(timezone.utc)
-        if any(upload is None or tight_base_refresh.wait_for_charts(upload, now) for _, upload in captures.values()):
+        if any(not fresh_scan.capture_expired(item, now) and
+               (upload is None or tight_base_refresh.wait_for_charts(upload, now))
+               for item, upload in captures.values()):
             response = fresh_scan.workflow_progress(captures)
             await db.commit()
             return response
@@ -193,6 +210,16 @@ async def start_workflow_runs(sequence, request, db, user, body, portfolio):
             from .csv_imports import current, freeze_portfolio_csv
 
             for scan, (item, upload) in captures.items():
+                if upload is None:
+                    # A terminal timeout freezes this exact missing receipt;
+                    # never substitute a prior capture or erase valid siblings.
+                    item.row.summary_json = {**item.data, "capture_closed_at": now.isoformat()}
+                    batch.setdefault("capture_failures", {})[scan] = {
+                        "id": item.id, "status": "failed", "count": None,
+                        "error": "Same-run Screener.in capture timed out after 30 minutes.",
+                        "started_at": item.data["requested_at"], "finished_at": now.isoformat(),
+                    }
+                    continue
                 if scan != CSV_SCREENER:
                     upload = await tight_base_refresh.pin_progress(db, user.id, upload)
                 receipt = await freeze_portfolio_csv(db, user.id, market, "og", source=upload, scan=scan)

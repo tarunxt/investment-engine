@@ -1057,7 +1057,7 @@ test("an installed custom scorecard and only enabled built-ins reach the final",
   assert.equal(h.finals.at(-1).policy.weights[id],40);
 });
 
-test("OG completes the selected screens before paid Swing and merges after both finish", async () => {
+test("OG dispatches Swing and selected screens concurrently and merges after both finish", async () => {
   const swing = deferred();
   const screens = deferred();
   const launches = [];
@@ -1067,17 +1067,38 @@ test("OG completes the selected screens before paid Swing and merges after both 
     startScreens: url => { launches.push(url); return screens.promise; },
   });
   const workflow = h.runWorkflow("zerodha");
-  await until(() => launches.length === 1);
+  await until(() => launches.length === 1 && h.modelCalls.length === 1);
   assert.match(launches[0], /\/workflow\/42$/);
-  assert.equal(h.modelCalls.length, 0);
-  assert.equal(h.publications.length, 0);
-  screens.resolve({ bottom: { status: "completed" } });
-  await until(() => h.modelCalls.length === 1);
   assert.equal(h.publications.length, 0);
   swing.resolve({ id: 29 });
+  await until(() => h.view.states.zerodha.swing.state === "completed");
+  assert.equal(h.publications.length, 0);
+  screens.resolve({ bottom: { status: "completed" } });
   await workflow;
   assert.equal(h.publications.length, 1);
   assert.equal(h.publications[0].workflow_swing_id, 29);
+});
+
+
+test("Swing admission rejection is visible while an already-started rule source settles", async () => {
+  const screens = deferred();
+  const h = harness({
+    selection: ["swing"],
+    extraScreens: ["bottom"],
+    createSwing: async () => { throw Error("Workflow spend ceiling exceeded"); },
+    startScreens: () => screens.promise,
+  });
+  const workflow = h.runWorkflow("zerodha");
+  await until(() => h.view.states.zerodha.swing.state === "failed");
+  assert.match(h.view.states.zerodha.swing.error, /spend ceiling exceeded/);
+  assert.equal(h.modelCalls.length, 1);
+  assert.equal(h.publications.length, 0);
+  assert.equal(h.auditWrites.filter(x=>x.payload.status==="failed").length, 0);
+  screens.resolve({bottom:{status:"completed"}});
+  await workflow;
+  assert.equal(h.modelCalls.length, 1);
+  assert.equal(h.publications.length, 0);
+  assert.match(h.durable.get("india:42:swing").error_message, /spend ceiling exceeded/);
 });
 
 

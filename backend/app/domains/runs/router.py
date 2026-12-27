@@ -1420,10 +1420,16 @@ async def create_run(
             return await PostgresRunRepository(db).get(prior)
         if parent.status in AUTO_REBALANCE_TERMINAL_STATUSES:
             raise HTTPException(409, detail="This workflow has already ended.")
+        newest = await db.scalar(select(AutoRebalanceWorkflow.id).where(
+            AutoRebalanceWorkflow.user_id == current_user.id,
+            AutoRebalanceWorkflow.portfolio == portfolio,
+        ).order_by(AutoRebalanceWorkflow.sequence.desc()).limit(1))
+        if newest != parent.id:
+            raise HTTPException(409, detail="This workflow has been superseded.")
         if body.workflow_screen_ids is not None:
-            from app.domains.scorecards.workflow_screeners import ensure_swing_screeners_ready
+            from app.domains.scorecards.workflow_screeners import validate_swing_screener_selection
 
-            await ensure_swing_screeners_ready(db, current_user.id, parent.id, portfolio, body.workflow_screen_ids)
+            await validate_swing_screener_selection(db, current_user.id, parent.id, portfolio, body.workflow_screen_ids)
     for t in body.targets:
         if not ProviderFactory.supports(t.provider):
             raise HTTPException(400, detail=f"Unsupported provider: '{t.provider}'")
