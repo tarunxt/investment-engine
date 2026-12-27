@@ -5,6 +5,7 @@ from unittest.mock import patch, AsyncMock
 from contextlib import asynccontextmanager
 
 from app.domains.scorecards import us_official_identity as mod
+from app.domains.scorecards import us_sec_cover_identity as cover
 from app.domains.scorecards.us_merge_identity import admit_verified_inputs
 
 NOW = datetime(2026, 12, 27, 12, tzinfo=timezone.utc)
@@ -25,6 +26,7 @@ def fixtures():
     ]
     other = [
         ["BBB", "Beta Common Stock", "N", "BBB", "N", "100", "N", "BBB"],
+        ["V", "Visa Inc.", "N", "V", "N", "40", "N", "V"],
         ["CCC", "Gamma Ordinary Shares", "A", "CCC", "N", "100", "N", "CCC"],
         ["DUP", "Duplicate ETF", "P", "DUP", "Y", "100", "N", "DUP"],
         ["DR", "Depositary Shares Common Stock", "N", "DR", "N", "100", "N", "DR"],
@@ -33,7 +35,7 @@ def fixtures():
         [1, "AAA", "Nasdaq"], [2, "BBB", "NYSE"], [3, "CCC", "NYSE"],
         [4, "ETF", "Nasdaq"], [5, "DUP", "Nasdaq"], [6, "BAD", "Nasdaq"],
         [7, "TEST", "Nasdaq"], [8, "CON", "Nasdaq"], [9, "CON", "Nasdaq"],
-        [10, "DR", "NYSE"],
+        [10, "DR", "NYSE"], [1403161, "V", "NYSE"],
     ]}
     return file(mod.NASDAQ_FIELDS, nasdaq), file(mod.OTHERLISTED_FIELDS, other), sec
 
@@ -149,3 +151,81 @@ class OfficialIdentityAcquisitionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await mod.official_identity_rows(None, cache, NOW), [])
             self.assertEqual(download.await_count, calls)
         self.assertEqual(cache.values[mod.CACHE], mod.canonical({"payload": {}, "sha256": "0" * 64}))
+
+def cover_html(symbol="V", title="Class A Common Stock", exchange="New York Stock Exchange", context="c-2"):
+    return (f'<html><body><ix:nonNumeric name="dei:Security12bTitle" contextRef="{context}">{title}</ix:nonNumeric>'
+            f'<ix:nonNumeric name="dei:TradingSymbol" contextRef="{context}">{symbol}</ix:nonNumeric>'
+            f'<ix:nonNumeric name="dei:SecurityExchangeName" contextRef="{context}">{exchange}</ix:nonNumeric>'
+            '<ix:nonNumeric name="dei:Security12bTitle" contextRef="c-3">2.250% Senior Notes due 2028</ix:nonNumeric>'
+            '<ix:nonNumeric name="dei:TradingSymbol" contextRef="c-3">V28</ix:nonNumeric>'
+            '<ix:nonNumeric name="dei:SecurityExchangeName" contextRef="c-3">New York Stock Exchange</ix:nonNumeric>'
+            '</body></html>').encode()
+
+def filing():
+    return {"cik": "0001403161", "tickers": ["V"], "filings": {"recent": {
+        "form": ["10-K"], "filingDate": ["2026-11-05"],
+        "accessionNumber": ["0001403161-26-000134"], "primaryDocument": ["v-20260930.htm"]}}}
+
+class CoverEvidenceTests(unittest.TestCase):
+    def test_exact_filing_context_separates_common_from_debt(self):
+        proof = cover.cover_security(cover_html(), "V", "NYSE")
+        self.assertEqual(proof["security_title"], "Class A Common Stock")
+        self.assertEqual(proof["context"], "c-2")
+        for raw, symbol, venue in [(cover_html(), "V28", "NYSE"), (cover_html(), "V", "NASDAQ"),
+                                  (cover_html(title="Senior Notes due 2028"), "V", "NYSE"),
+                                  (cover_html().replace(b'contextRef="c-2">New York', b'contextRef="c-4">New York'), "V", "NYSE"),
+                                  (cover_html().replace(b'V28</', b'V</'), "V", "NYSE")]:
+            with self.assertRaises(ValueError):
+                cover.cover_security(raw, symbol, venue)
+
+    def test_filing_ref_rejects_path_or_mismatched_issuer_and_stale_filing(self):
+        ref = cover.filing_ref(filing(), 1403161, "V", NOW)
+        self.assertTrue(ref["document_url"].endswith("/000140316126000134/v-20260930.htm"))
+        for changes in [{"primaryDocument": ["../another.htm"]}, {"filingDate": ["2026-01-01"]},
+                        {"filingDate": ["2026-12-28"]}]:
+            data = filing()
+            data["filings"]["recent"].update(changes)
+            with self.assertRaises(ValueError):
+                cover.filing_ref(data, 1403161, "V", NOW)
+        with self.assertRaises(ValueError):
+            cover.filing_ref(filing(), 999, "V", NOW)
+
+class RequestedCoverTests(unittest.IsolatedAsyncioTestCase):
+    setUp = OfficialIdentityAcquisitionTests.setUp
+    async def test_generic_symbol_only_admits_after_requested_filing_proof_and_caches(self):
+        payload = mod.build_snapshot(*fixtures(), NOW, DAY)
+        self.assertEqual([r["symbol"] for r in payload["pending"]], ["V"])
+        for receipt in payload["files"]:
+            receipt["raw_rows"] = 100
+        cache = Cache({mod.CACHE: mod.canonical({"payload": payload, "sha256": mod.digest(payload)})})
+        proof = {**cover.filing_ref(filing(), 1403161, "V", NOW),
+                 **cover.cover_security(cover_html(), "V", "NYSE"),
+                 "document_sha256": "a"*64, "verified_at": NOW.isoformat()}
+        with patch.object(mod, "datetime", Clock), patch.object(mod, "fetch_cover", new_callable=AsyncMock) as fetch:
+            fetch.return_value = proof
+            ordinary = await mod.official_identity_rows(None, cache, NOW)
+            self.assertNotIn("V", {r["symbol"] for r in ordinary})
+            fetch.assert_not_awaited()
+            enriched = await mod.official_identity_rows(None, cache, NOW, {"V", "UNOBSERVED"})
+            self.assertIn("V", {r["symbol"] for r in enriched})
+            self.assertNotIn("UNOBSERVED", {r["symbol"] for r in enriched})
+            registry = []
+            sources = admit_verified_inputs(registry, {("US", "V")}, enriched, mod.SOURCE)
+            self.assertEqual(registry[0]["security_id"], "SEC:1403161:V")
+            self.assertIn(proof["document_url"], sources["NYSE:V"])
+            self.assertIn(proof["document_sha256"], sources["NYSE:V"])
+            self.assertNotIn("cap", next(r for r in enriched if r["symbol"] == "V"))
+            self.assertEqual(enriched, await mod.official_identity_rows(None, cache, NOW, {"V"}))
+            fetch.assert_awaited_once()
+
+    async def test_unknown_or_conflicting_class_preserves_other_rows(self):
+        payload = mod.build_snapshot(*fixtures(), NOW, DAY)
+        for receipt in payload["files"]:
+            receipt["raw_rows"] = 100
+        cache = Cache({mod.CACHE: mod.canonical({"payload": payload, "sha256": mod.digest(payload)})})
+        with patch.object(mod, "datetime", Clock), patch.object(mod, "fetch_cover", new_callable=AsyncMock) as fetch:
+            fetch.side_effect = ValueError("unverified share class")
+            rows = await mod.official_identity_rows(None, cache, NOW, {"V"})
+            self.assertEqual({r["symbol"] for r in rows}, {"AAA", "BBB", "CCC"})
+            self.assertEqual(rows, await mod.official_identity_rows(None, cache, NOW, {"V"}))
+            fetch.assert_awaited_once()

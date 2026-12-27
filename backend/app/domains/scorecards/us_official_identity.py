@@ -18,13 +18,15 @@ from app.domains.dashboard.distribution_reference import us_ticker
 from app.domains.dashboard.distribution_us import common_equity, sec_download
 from .research import NEW_YORK, SEC_NAMES, download
 from .us_market_sessions import completed_sessions
+from .us_sec_cover_identity import fetch_cover, valid_cover
 from .us_rule_directory import (
     MAX_AGE_DAYS, MIN_ROWS, MIN_MATCHED, OTHERLISTED, OTHERLISTED_FIELDS,
     canonical, digest, parse_official_american, parse_sec, snapshot_payload,
 )
 
 LOG = logging.getLogger(__name__)
-CACHE = "screeners:us:official-identity:v1"
+CACHE = "screeners:us:official-identity:v2"
+MAX_COVER_TARGETS = 4
 NASDAQLISTED = "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt"
 NASDAQ_FIELDS = ("Symbol", "Security Name", "Market Category", "Test Issue",
                  "Financial Status", "Round Lot Size", "ETF", "NextShares")
@@ -75,10 +77,10 @@ def parse_file(raw, url, observed, earliest):
         counts[venue] += 1
         # Include every alias in collision detection, even excluded securities.
         keys = {us_ticker(alias) for alias in aliases if SYMBOL.fullmatch(alias)}
-        qualified = (venue in VENUES and SIMPLE.fullmatch(symbol) and keys == {symbol}
-                     and test == etf == "N" and not non_equity and COMMON.search(name)
+        candidate = (venue in VENUES and SIMPLE.fullmatch(symbol) and keys == {symbol}
+                     and test == etf == "N" and not non_equity
                      and common_equity({"name": name}, require_cap=False))
-        rows.append((keys, venue, symbol, name, bool(qualified)))
+        rows.append((keys, venue, symbol, name, bool(candidate), bool(candidate and COMMON.search(name))))
     expected = {"NASDAQ"} if url == NASDAQLISTED else {"NYSE", "NYSEAMERICAN"}
     if any(counts[v] < MIN_ROWS[v] for v in expected):
         raise ValueError("Incomplete official identity directory")
@@ -98,22 +100,22 @@ def build_snapshot(nasdaq, other, sec, observed, earliest):
     for row in first + second:
         for alias in row[0]:
             by_symbol[alias].append(row)
-    rows = []
-    for aliases, venue, symbol, name, qualified in first + second:
-        if not qualified or any(len(by_symbol[alias]) != 1 for alias in aliases):
+    rows, pending = [], []
+    for aliases, venue, symbol, name, candidate, qualified in first + second:
+        if not candidate or any(len(by_symbol[alias]) != 1 for alias in aliases):
             continue
         key = f"{venue}:{symbol}"
         cik = issuers.get(key)
         if not cik or any(f"{other_venue}:{symbol}" in issuers for other_venue in VENUES if other_venue != venue):
             continue
-        rows.append({"exchange": venue, "symbol": symbol, "name": name, "directory": SOURCE,
+        (rows if qualified else pending).append({"exchange": venue, "symbol": symbol, "name": name, "directory": SOURCE,
                      "identity": {"instrument": key, "symbol": symbol, "listing_mic": VENUES[venue],
                                   "security_id": f"SEC:{cik}:{symbol}", "share_class": symbol}})
     counts = Counter(r["exchange"] for r in rows)
     if any(counts[v] < MIN_MATCHED[v] for v in VENUES):
         raise ValueError("Insufficient official identity intersection")
     return {"observed_at": observed.isoformat(), "files": [nr, other_receipt],
-            "sec_sha256": digest(sec), "counts": dict(counts), "rows": rows}
+            "sec_sha256": digest(sec), "counts": dict(counts), "rows": rows, "pending": pending}
 
 
 def validated(payload, now, earliest):
@@ -140,10 +142,10 @@ def validated(payload, now, earliest):
     receipt = {"observed_at": payload["observed_at"], "files": files,
                "sec_sha256": payload["sec_sha256"], "snapshot_sha256": digest(payload)}
     verified = []
-    for row in rows:
+    for row, qualified in [(r, True) for r in rows] + [(r, False) for r in payload["pending"]]:
         venue, symbol, identity = row["exchange"], row["symbol"], row["identity"]
         if (venue not in VENUES or not SIMPLE.fullmatch(symbol) or symbol in symbols
-                or row["directory"] != SOURCE or not COMMON.search(row["name"])
+                or row["directory"] != SOURCE or bool(COMMON.search(row["name"])) != qualified
                 or not common_equity(row, require_cap=False)
                 or identity != {"instrument": f"{venue}:{symbol}", "symbol": symbol,
                                 "listing_mic": VENUES[venue], "security_id": identity.get("security_id"),
@@ -151,50 +153,93 @@ def validated(payload, now, earliest):
                 or not re.fullmatch(r"SEC:[1-9][0-9]*:" + symbol, identity.get("security_id", ""))):
             raise ValueError("Invalid official identity cache row")
         symbols.add(symbol)
-        counts[venue] += 1
-        verified.append({**row, "identity_proof": receipt})
+        if qualified:
+            counts[venue] += 1
+            verified.append({**row, "identity_proof": receipt})
     if dict(counts) != payload["counts"] or any(counts[v] < MIN_MATCHED[v] for v in VENUES):
         raise ValueError("Incomplete official identity cache")
     return verified
 
 
-async def official_identity_rows(client, cache, now):
+async def supplement_requested(client, cache, payload, rows, now, requested):
+    """Only exact requested candidates; never harvest the entire generic roster."""
+    if not requested:
+        return rows
+    requested = set(requested)
+    candidates = [r for r in payload["pending"] if r["symbol"] in requested]
+    if not candidates:
+        return rows
+    candidates.sort(key=lambda r: r["symbol"])
+    receipt = rows[0]["identity_proof"]
+    # A request may include arbitrary model/broker symbols, but only independently
+    # observed exact exchange + SEC matches reach this bounded source.
+    async def one(row):
+        key = CACHE + ":cover:" + digest(row["identity"])
+        try:
+            try:
+                proof = valid_cover(snapshot_payload(await cache.get(key)), row, now)
+            except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+                if not await cache.set(key + ":attempt", "1", nx=True, ex=120):
+                    return None
+                async with asyncio.timeout(8):
+                    proof = valid_cover(await fetch_cover(client, cache, row, now), row, now)
+                await cache.set(key, canonical({"payload": proof, "sha256": digest(proof)}), ex=86400)
+            return {**row, "identity_proof": {**receipt, "filing_cover": proof}}
+        except (httpx.HTTPError, RedisError, OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, TimeoutError, RuntimeError):
+            LOG.warning("SEC filing cover could not verify requested exact listing %s", row["symbol"], exc_info=True)
+            return None
+    # Preserve explicit rows when a supplementary source times out.
+    tasks = [asyncio.create_task(one(row)) for row in candidates[:MAX_COVER_TARGETS]]
+    try:
+        done, _ = await asyncio.wait(tasks, timeout=8)
+        return rows + [task.result() for task in tasks if task in done and task.result() is not None]
+    finally:
+        pending = [task for task in tasks if not task.done()]
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+
+async def official_identity_rows(client, cache, now, requested=()):
     """Bounded fleet-shared reference snapshot, distinct from the rule cache."""
     if now.astimezone(NEW_YORK).date() != datetime.now(timezone.utc).astimezone(NEW_YORK).date():
-        return []  # This current reference path cannot backdate a historical capture.
+        return []
     earliest = completed_sessions(now, 1)[0][-1]
     async def read():
         try:
-            return validated(snapshot_payload(await cache.get(CACHE)), now, earliest)
+            payload = snapshot_payload(await cache.get(CACHE))
+            return payload, validated(payload, now, earliest)
         except (ValueError, TypeError, KeyError, IndexError, AttributeError):
             return None
 
     try:
-        if rows := await read():
-            return rows
-        async with cache.lock(CACHE + ":lock", timeout=24, blocking_timeout=2):
-            if rows := await read():
-                return rows
-            if not await cache.set(CACHE + ":attempt", "1", nx=True, ex=60):
-                return []
-            async with asyncio.timeout(9):
-                # Plain text is required by these official exchange files.
-                headers = {"Accept": "text/plain, */*;q=0.1"}
-                responses = await asyncio.gather(
-                    download(client, NASDAQLISTED, 2_500_000, headers=headers, timeout=7),
-                    download(client, OTHERLISTED, 2_500_000, headers=headers, timeout=7),
-                    sec_download(client, cache, SEC_NAMES, 4_000_000),
-                    return_exceptions=True,
-                )
-                if any(isinstance(r, BaseException) for r in responses):
-                    raise ValueError("One or more official identity sources unavailable")
-                nasdaq, other, sec = responses
-            seen = datetime.now(timezone.utc)
-            payload = build_snapshot(nasdaq, other, sec, seen, earliest)
-            rows = validated(payload, seen, earliest)
-            await cache.set(CACHE, canonical({"payload": payload, "sha256": digest(payload)}), ex=4 * 86400)
-            LOG.info("Official identity-only snapshot verified: counts=%s sha256=%s", payload["counts"], digest(payload))
-            return rows
+        saved = await read()
+        if not saved:
+            async with cache.lock(CACHE + ":lock", timeout=24, blocking_timeout=2):
+                saved = await read()
+                if not saved:
+                    if not await cache.set(CACHE + ":attempt", "1", nx=True, ex=60):
+                        return []
+                    async with asyncio.timeout(9):
+                        headers = {"Accept": "text/plain, */*;q=0.1"}
+                        responses = await asyncio.gather(
+                            download(client, NASDAQLISTED, 2_500_000, headers=headers, timeout=7),
+                            download(client, OTHERLISTED, 2_500_000, headers=headers, timeout=7),
+                            sec_download(client, cache, SEC_NAMES, 4_000_000),
+                            return_exceptions=True,
+                        )
+                        if any(isinstance(r, BaseException) for r in responses):
+                            raise ValueError("One or more official identity sources unavailable")
+                        nasdaq, other, sec = responses
+                    seen = datetime.now(timezone.utc)
+                    payload = build_snapshot(nasdaq, other, sec, seen, earliest)
+                    rows = validated(payload, seen, earliest)
+                    await cache.set(CACHE, canonical({"payload": payload, "sha256": digest(payload)}), ex=4 * 86400)
+                    LOG.info("Official identity-only snapshot verified: counts=%s sha256=%s", payload["counts"], digest(payload))
+                    saved = payload, rows
+        payload, rows = saved
+        return await supplement_requested(client, cache, payload, rows, datetime.now(timezone.utc), requested)
     except (httpx.HTTPError, RedisError, OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, TimeoutError, RuntimeError):
         LOG.warning("Official identity-only directory unavailable; no identity evidence admitted", exc_info=True)
         return []

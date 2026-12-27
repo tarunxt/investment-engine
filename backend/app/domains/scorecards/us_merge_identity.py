@@ -51,8 +51,14 @@ def admit_verified_inputs(registry, requested, rows, source):
         proof = row.get("identity_proof") or {}
         if (re.fullmatch(r"[0-9a-f]{64}", str(proof.get("snapshot_sha256", "")))
                 and isinstance(proof.get("observed_at"), str)):
+            cover = proof.get("filing_cover") or {}
+            cover_note = ""
+            if (re.fullmatch(r"[0-9a-f]{64}", str(cover.get("document_sha256", "")))
+                    and isinstance(cover.get("document_url"), str)
+                    and cover["document_url"].startswith("https://www.sec.gov/Archives/edgar/data/")):
+                cover_note = f"; SEC filing {cover['document_url']}, SHA-256 {cover['document_sha256']}"
             proofs.setdefault((key, choices), set()).add(
-                (proof["snapshot_sha256"], proof["observed_at"]))
+                (proof["snapshot_sha256"], proof["observed_at"], cover_note))
     sources = {}
     for key, choices in candidates.items():
         if len(choices) != 1:
@@ -61,8 +67,8 @@ def admit_verified_inputs(registry, requested, rows, source):
         registry.append(dict(zip(SOURCE_FIELDS, choice)))
         receipts = proofs.get((key, choice), set())
         if len(receipts) == 1:
-            sha, at = next(iter(receipts))
-            sources[key] = f"{source} (official identity-only snapshot {sha}, observed {at})"
+            sha, at, cover_note = next(iter(receipts))
+            sources[key] = f"{source} (official identity-only snapshot {sha}, observed {at}{cover_note})"
         else:
             sources[key] = source
     return sources

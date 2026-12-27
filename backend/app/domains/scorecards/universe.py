@@ -91,7 +91,7 @@ async def add_us_input_directory(owner, requested, registry, now, *, frozen_rost
                                     "Frozen Nasdaq and SEC rule roster")
     missing = missing_symbols(registry, requested)
     if missing:
-        directory, _ = await directory_for("us", owner, now)
+        directory, _ = await directory_for("us", owner, now, requested_symbols=missing)
         sources.update(admit_verified_inputs(
             registry, requested,
             [row for row in directory if row["directory"] == "Nasdaq and SEC equity directories"],
@@ -287,4 +287,5 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
             "funds": {"type": "available_margin" if india else "wallet_balance", "value": snap.available_margin if india else None if research_only else snap.wallet_balance,"captured_at":captured.isoformat()},
             **({"spendable_cash": cash} if cash else {}),
             "stocks": sorted(listings.values(), key=lambda row: row["listing"]), "evidence": evidence, "unresolved": unresolved}
+
 

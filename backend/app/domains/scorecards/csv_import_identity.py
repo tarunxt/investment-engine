@@ -63,7 +63,7 @@ def us_rows(directory, issuers, today):
     return rows
 
 
-async def directory_for(market, owner, now):
+async def directory_for(market, owner, now, *, requested_symbols=()):
     if market == "india":
         try:
             async with asyncio.timeout(18), httpx.AsyncClient(timeout=8) as client:
@@ -80,7 +80,7 @@ async def directory_for(market, owner, now):
     today = now.astimezone(ZoneInfo(MARKETS[market]["timezone"])).date()
     warnings = []
     try:
-        async with asyncio.timeout(20), httpx.AsyncClient(timeout=8, headers=REQUEST_HEADERS) as client, redis_client() as cache:
+        async with asyncio.timeout(22), httpx.AsyncClient(timeout=8, headers=REQUEST_HEADERS) as client, redis_client() as cache:
             # Preserve the wider legacy identity path (including class syntax);
             # a slow/unavailable JSON feed must not cancel verified text evidence.
             from .us_official_identity import official_identity_rows
@@ -94,7 +94,7 @@ async def directory_for(market, owner, now):
                     logger.warning("Legacy US identity directory unavailable", exc_info=True)
                     return []
 
-            listings, official = await asyncio.gather(legacy(), official_identity_rows(client, cache, now))
+            listings, official = await asyncio.gather(legacy(), official_identity_rows(client, cache, now, requested_symbols))
             # Do not override legacy or configured identities, and do not
             # introduce a second security for an already observed ticker.
             observed_symbols = {us_ticker(row["symbol"]) for row in listings}
@@ -115,6 +115,20 @@ async def directory_for(market, owner, now):
     else:
         warnings.append("The wider US listing directories are unavailable. Reapply the mapping to retry verification.")
     return list(by_key.values()), warnings
+
+
+def requested_csv_symbols(columns, rows):
+    """Exact supplied US symbols only; company-name guesses never trigger a source call."""
+    indexes = [column["index"] for column in columns if column["kind"] == "identity" and column["field"] == "symbol"]
+    result = set()
+    for _, cells in rows:
+        for idx in indexes:
+            if idx >= len(cells):
+                continue
+            symbol = str(cells[idx]).strip().upper().split(":")[-1]
+            if re.fullmatch(r"[A-Z0-9]{1,24}", symbol):
+                result.add(symbol)
+    return result
 
 
 def identity_key(row):
