@@ -53,6 +53,10 @@ BERKSHIRE = [
     ("BRK.A", "Class A Common Stock", "NYSE", "gaap:CommonClassAMember", 480_476, "INF"),
     ("BRK.B", "Class B Common Stock", "NYSE", "gaap:CommonClassBMember", 1_403_805_594, "INF"),
 ]
+FLYX = [
+    ("FLYX", "Class A Common Stock", "NYSEAMER", "gaap:CommonClassAMember", 54_228_914, "INF"),
+    ("", "Class B Common Stock", "", "gaap:CommonClassBMember", 49_930_000, "INF"),
+]
 SINGLE = [("AAA", "Common Stock", "NYSEAMER", None, 2000, "INF")]
 
 
@@ -89,6 +93,45 @@ class ReportedSharesTests(unittest.TestCase):
         self.assertEqual(self.parse(raw, symbol="AAA", mic="XASE").shares_as_reported, 2000)
         with self.assertRaises(ValueError):
             self.parse(raw, symbol="AAA", mic="XNYS")
+
+    def test_observed_sec_share_context_shapes_default_namespace_measure(self):
+        # Minimal reconstructions of the public facts printed by the raw
+        # 27-Dec probe, not full original instances. The probe did not
+        # print measure lexical values or namespace declarations.
+        cases = [
+            (1652044, ALPHABET, "2026-10-21", "0001652044-26-000084",
+             "2026-10-28T20:29:06-04:00", "XNAS", {"GOOGL": 5_888_000_000, "GOOG": 5_579_000_000}),
+            (1067983, BERKSHIRE, "2026-10-28", "0001193125-26-452412",
+             "2026-11-09T06:01:15-05:00", "XNYS", {"BRK.A": 480_476, "BRK.B": 1_403_805_594}),
+            (1843973, FLYX, "2026-10-31", "0001193125-26-456915",
+             "2026-11-12T07:15:06-05:00", "XASE", {"FLYX": 54_228_914}),
+        ]
+        for cik, rows, day, acc, accepted, mic, expected in cases:
+            raw = fixture(cik, rows, day=day).replace(
+                b'<x:xbrl ', b'<x:xbrl xmlns="http://www.xbrl.org/2003/instance" ', 1
+            ).replace(b'x:shares</x:measure>', b'shares</x:measure>')
+            for symbol, count in expected.items():
+                with self.subTest(symbol=symbol):
+                    p = self.parse(raw, cik=cik, accession=acc, symbol=symbol, mic=mic,
+                                   accepted_at=datetime.fromisoformat(accepted))
+                    self.assertEqual(p.shares_as_reported, count)
+                    self.assertEqual(p.reported_on, date.fromisoformat(day))
+            if cik == 1652044:
+                with self.assertRaisesRegex(ValueError, "Not the exact common equity"):
+                    self.parse(raw, symbol="GOOGM")
+
+    def test_unprefixed_qname_must_resolve_to_correct_namespace(self):
+        raw = fixture(1652044, ALPHABET).replace(b'x:shares</x:measure>', b'shares</x:measure>')
+        for default in (None, "http://example.test/not-xbrli"):
+            candidate = raw if not default else raw.replace(b'<x:xbrl ', f'<x:xbrl xmlns="{default}" '.encode())
+            with self.subTest(default=default), self.assertRaises(ValueError):
+                self.parse(candidate)
+        # Local namespace declaration overrides the inherited namespace.
+        scoped = raw.replace(b'<x:measure>', b'<x:measure xmlns="http://www.xbrl.org/2003/instance">')
+        self.assertEqual(self.parse(scoped).shares_as_reported, 5_888_000_000)
+        bad = scoped.replace(b'>shares</x:measure>', b'>:shares</x:measure>')
+        with self.assertRaises(ValueError):
+            self.parse(bad)
 
     def test_issuer_total_not_used_for_multiclass(self):
         rows = [(s, t, e, m, None, d) for s, t, e, m, _, d in ALPHABET]
