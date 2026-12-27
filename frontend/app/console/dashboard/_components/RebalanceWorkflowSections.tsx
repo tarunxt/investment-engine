@@ -199,6 +199,7 @@ import {
 import {
   technicalInputPlanIssue,
   canRecoverSavedStage2,
+  canResumeSavedPartialNative,
   deduplicateStageRunInputs,
   getSelectedStageRunIds,
   selectStageRunInputs,
@@ -10150,6 +10151,13 @@ ${zerodhaExecutionMode === "direct_market"
             updateStage(section.portfolio, "actionables", {workflowSequence:displayedWorkflowSequence, stage2Partial:partial.coverage,
               partialNotice:partial.coverage.reason, recommendedStocks:0});
             await loadLatestIdleStageInfo();
+          } : undefined}
+          resumePartialThreat={displayedWorkflowSequence != null && canResumeSavedPartialNative(latestWorkflow, broker, displayedWorkflowSequence,
+            states[section.portfolio].swing.sourceRevision, states[section.portfolio].swing.workflowSequence,
+            states[section.portfolio].swing.stage2Partial?.status, Boolean(isBusy || hasActiveStage || savedActive)) ? async revisionId => {
+            const receipt = await scorecardApi(apiService, broker).resumePartialNative(displayedWorkflowSequence, revisionId);
+            await loadLatestIdleStageInfo();
+            return "Native Threat receipt " + receipt.native_request_id + " · " + receipt.native_status + " · saved analysis only";
           } : undefined}
           swingAssigned={swingAssigned} swingRemoval={swingAssigned ? {onSelect: () => void screenerSettings.remove("swing", "og"), disabled: isBusy || Boolean(savedActive) || screenerSettings.removing} : undefined}
           scorecardRemoval={id => ({onSelect: () => void scorecards.remove(id), disabled: !board || isBusy || Boolean(savedActive) || scorecards.removing})}

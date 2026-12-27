@@ -39,6 +39,20 @@ export function canRecoverSavedStage2(
     !hasSourceRevision && !busy);
 }
 
+/** Existing partial revision: only the native receipt may be resumed, not the merge. */
+export function canResumeSavedPartialNative(
+  parent: Parameters<typeof canRecoverSavedStage2>[0],
+  portfolio: AutoRebalanceHistoryItemResponse["portfolio"],
+  sequence: number | null | undefined,
+  revision: number | null | undefined,
+  sourceSequence: number | null | undefined,
+  partialStatus: string | null | undefined,
+  busy: boolean,
+): boolean {
+  return revision != null && validId(revision) && sequence === sourceSequence && partialStatus === "partial" &&
+    canRecoverSavedStage2(parent, portfolio, sequence, false, busy);
+}
+
 function sourceKey(identity: RunJobIdentity | ThreatJobIdentity) {
   return identity.kind === "run-job"
     ? `${identity.market}:${identity.stage}:run:${identity.runId}:job:${identity.jobId}`
