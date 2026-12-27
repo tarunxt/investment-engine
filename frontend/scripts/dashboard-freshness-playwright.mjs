@@ -308,19 +308,22 @@ try {
   await bull.waitFor(); await bear.waitFor();
   assert.notEqual(await bull.getAttribute("class"), await bear.getAttribute("class"));
 
-  // Real computed CSS (not merely class names), including absent dark-only variables in light mode.
+  await reviewPage.getByRole("button",{name:"Charts",exact:true}).click();
+  await reviewPage.locator("#review-sectors summary").filter({hasText:"Fixture negative sector"}).waitFor();
+  // Real computed CSS in the legend, sector cards and stock catalyst (not merely class names).
   for (const [theme, width] of [["light",1280],["dark",1280],["light",390],["dark",390]]) {
     await reviewPage.setViewportSize({width,height:900});
     await reviewPage.evaluate(theme=>{
       document.documentElement.classList.toggle("dark",theme==="dark");
       document.documentElement.style.colorScheme=theme;
     },theme);
-    const palette = await reviewPage.evaluate(()=>{
+    const {palette,sectorTags,stockTags} = await reviewPage.evaluate(()=>{
       const canvas=document.createElement("canvas");canvas.width=canvas.height=1;
       const ctx=canvas.getContext("2d");
       function rgb(value){ctx.clearRect(0,0,1,1);ctx.fillStyle=value;ctx.fillRect(0,0,1,1);return [...ctx.getImageData(0,0,1,1).data];}
       const legend=[...document.querySelectorAll('[title="Editorial directional inference, not a trade instruction"]')].slice(0,5);
-      return Object.fromEntries(legend.map(el=>{const c=getComputedStyle(el);return [el.textContent.trim(),{fg:rgb(c.color),bg:rgb(c.backgroundColor)}]}));
+      const collect=elements=>Object.fromEntries([...elements].map(el=>{const c=getComputedStyle(el);return [el.textContent.trim(),{fg:rgb(c.color),bg:rgb(c.backgroundColor)}]}));
+      return {palette:collect(legend),sectorTags:collect(document.querySelectorAll("#review-sectors summary span")),stockTags:[...document.querySelectorAll("#review-stocks tbody span")].filter(el=>el.textContent.trim()==="Mixed").map(el=>{const c=getComputedStyle(el);return {fg:rgb(c.color),bg:rgb(c.backgroundColor)};})};
     });
     const lum=rgb=>rgb.slice(0,3).map(v=>{const n=v/255;return n<=.04045?n/12.92:((n+.055)/1.055)**2.4;}).reduce((n,v,i)=>n+v*[.2126,.7152,.0722][i],0);
     for(const label of ["Bullish","Bearish","Neutral","Mixed","Unclassified"]){
@@ -335,6 +338,12 @@ try {
     assert.ok(Mixed.fg[0]>Mixed.fg[2] && Mixed.fg[1]>Mixed.fg[2],theme+" amber mixed");
     assert.notDeepEqual(Bullish.bg,Bearish.bg);
     assert.notDeepEqual(Mixed.bg,Neutral.bg);
+    for(const [rating,signal] of [["Positive","Bullish"],["Negative","Bearish"],["Cautious","Mixed"],["Neutral","Neutral"]]){
+      assert.deepEqual(sectorTags[rating],palette[signal],theme+" sector rating "+rating);
+      assert.deepEqual(sectorTags[signal],palette[signal],theme+" sector signal "+signal);
+    }
+    assert.equal(stockTags.length,2,theme+" stock bias and impact tags");
+    for(const tag of stockTags)assert.deepEqual(tag,palette.Mixed,theme+" amber stock bias and impact");
   }
   await reviewPage.setViewportSize({width:1280,height:900});
   await reviewPage.evaluate(()=>{document.documentElement.classList.remove("dark");document.documentElement.style.colorScheme="light";});
@@ -356,6 +365,13 @@ try {
   assert.equal(await reviewPage.getByRole("row",{name:/US fixture stocks/}).getByText("Bearish",{exact:true}).count(),1);
   await reviewPage.getByRole("button",{name:"Tables",exact:true}).click();
   assert.ok(await reviewPage.locator("#review-macro").getByRole("columnheader",{name:"Impact · inference",exact:true}).isVisible());
+  const sectorTable=reviewPage.locator("#review-sector-details");
+  for(const [sector,rating,signal] of [["positive","Positive","Bullish"],["negative","Negative","Bearish"],["cautious","Cautious","Mixed"]]){
+    const row=sectorTable.getByRole("rowheader",{name:"Fixture "+sector+" sector",exact:true}).locator("xpath=..");
+    const ratingTag=row.getByText(rating,{exact:true}),signalTag=row.getByText(signal,{exact:true});
+    await signalTag.waitFor();
+    assert.equal(await ratingTag.getAttribute("class"),await signalTag.getAttribute("class"),"matching table sector badge for "+rating);
+  }
   await reviewPage.getByRole("button",{name:"Events",exact:true}).click();
   assert.ok(await reviewPage.getByRole("heading",{name:/Events that can change the view/}).isVisible());
   await reviewPage.getByRole("button",{name:"Previous",exact:true}).click();

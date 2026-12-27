@@ -85,7 +85,7 @@ const tone = (value: string) =>
     ? styles.positive
     : /^(Negative|Bearish)$/i.test(value)
       ? styles.negative
-      : value === "Cautious"
+      : /^(Cautious|Mixed)$/i.test(value)
         ? styles.caution
         : styles.neutral;
 function Sources({ ids }: { ids: number[] }) {
@@ -138,7 +138,7 @@ function Table({
                     </th>
                   ) : (
                     <td key={j}>
-                      {(name === "sectors" && j === 1) ||
+                      {((name === "sectors" || name === "sector-details") && j === 1) ||
                       (name === "stocks" && j === 3) ||
                       (name === "watchlist" && j === 2) ? (
                         <span className={tone(v)}>{v}</span>

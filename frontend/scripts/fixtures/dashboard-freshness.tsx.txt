@@ -144,7 +144,13 @@ window.readDashboard=async url=>{
     const date = old ? yesterday : today, cutoff = date+"T06:00:00+05:30";
     const sections = Object.fromEntries(keys.map(k=>[k,[{cells:["Fixture "+k,"Value","Evidence","Neutral","Context"],sources:[1],impact:"Mixed"}]]));
     sections.indices = [{cells:["Fixture index up","100","+1.2%"],sources:[1]},{cells:["Fixture index down","100","−1.2%"],sources:[1]}];
-    sections.sectors = [{cells:["Fixture sector","Positive","Catalyst","Risk","Tickers"],sources:[1]}];
+    sections.sectors = [
+      {cells:["Fixture positive sector","Positive","Catalyst","Risk","Tickers"],sources:[1]},
+      {cells:["Fixture negative sector","Negative","Catalyst","Risk","Tickers"],sources:[1]},
+      {cells:["Fixture cautious sector","Cautious","Catalyst","Risk","Tickers"],sources:[1]},
+      {cells:["Fixture neutral sector","Neutral","Catalyst","Risk","Tickers"],sources:[1]},
+    ];
+    sections.stocks = [{cells:["Fixture mixed catalyst","Value","Evidence","Mixed","Context"],sources:[1],impact:"Mixed"}];
     sections.events = [{cells:["Fixture date","Fixture event","Context","Fact"],sources:[1],impact:"Mixed"}];
     sections.dashboard = ["Nifty level","Bank Nifty level","Macro variable"].map(x=>({cells:[x,"100"],sources:[1],impact:"Neutral"}));
     if(!old) sections.macro = [{cells:["Explicit unknown","Value","Expectation","Higher yields pressure bank treasury marks."],sources:[1],impact:"Unclassified"}];

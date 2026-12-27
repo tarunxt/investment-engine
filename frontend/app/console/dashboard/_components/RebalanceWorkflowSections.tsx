@@ -89,8 +89,9 @@ import { BasketChurnSettings } from "@/components/BasketChurnSettings";
 import { reconcileRawExits } from "@/lib/basketExitReconciliation";
 import { BasketColumnTable, BasketColumnPicker, BasketColumnRename } from "@/components/BasketColumnPicker";
 import { BuyHistoryTools, buyHistoryCells, buyHistoryColumns, buyHistoryHeaders, buyHistoryTransactionRows, useBasketBuyHistory } from "@/components/BasketBuyHistory";
-import { basketBuyHistory, basketBuyHoldings, basketBrokerBuyCoverage, recoverSavedUsBuyHoldings, selectBasketBuyHistorySnapshot, brokerReconciliationSnapshot } from "@/lib/basketBuyHistory";
+import { basketBuyHistory, basketBuyHoldings, basketBrokerBuyCoverage, recoverSavedUsBuyHoldings, selectBasketBuyHistorySnapshot, brokerReconciliationSnapshot, partialUsBuyHistoryReceipt, type PartialUsBuyHistoryReceipt } from "@/lib/basketBuyHistory";
 import {PortfolioTradeReconciliation} from "@/components/PortfolioTradeReconciliation";
+import {PartialUsBuyHistory} from "@/components/PartialUsBuyHistory";
 import { FreezeBasketButton, type ApprovalRow } from "@/components/BasketExecutionTracker";
 import type { BasketUnitsTrace } from "@/lib/basketUnitsExplanation";
 import { useWorkflowConfiguration } from "@/app/console/_components/WorkflowConfiguration";
@@ -2947,7 +2948,7 @@ function BasketThreats({source, rows}: {source: NonNullable<CardFinal["threats"]
   </details>;
 }
 
-type BasketDetailsData = StockDetailsData & {buyHistorySnapshot?: StockDetailsData["portfolioSnapshot"]};
+type BasketDetailsData = StockDetailsData & {buyHistorySnapshot?: StockDetailsData["portfolioSnapshot"]; partialBuyHistory?: PartialUsBuyHistoryReceipt | null};
 
 function ScopedZerodhaBasketPreviewDialog({
   open,
@@ -4177,7 +4178,12 @@ function ScopedZerodhaBasketPreviewDialog({
                   key={String(widthOwner) + ":" + currentBrokerReceiptSnapshot.id + ":" + currentBrokerReceiptSnapshot.captured_at}
                   market="us" expectedSnapshot={currentBrokerReceiptSnapshot} />}
                 {!loading && !currentBrokerReceiptSnapshot && <p role="status" className="mb-2 text-xs text-amber-800">Current broker ledger: holdings snapshot unavailable; reconciliation not verified.</p>}
-                {!loading && !buyHistorySnapshot && <p role="status" className="mb-2 text-xs text-amber-800">
+                {!loading && detailsData.partialBuyHistory !== undefined && (detailsData.partialBuyHistory
+                  ? open && widthOwner != null && <PartialUsBuyHistory
+                    key={String(widthOwner) + ":" + detailsData.partialBuyHistory.finalId + ":" + detailsData.partialBuyHistory.snapshot.id}
+                    receipt={detailsData.partialBuyHistory} />
+                  : <p role="status" className="mb-2 text-xs text-amber-800">Saved partial holdings acquisition history not assessed: exact frozen receipt unavailable.</p>)}
+                {!loading && detailsData.partialBuyHistory === undefined && !buyHistorySnapshot && <p role="status" className="mb-2 text-xs text-amber-800">
                   Basket buy history and purchase-time score coverage not assessed: no eligible saved basket holdings snapshot.
                   The broker ledger is independent; no purchase evidence has been inferred.
                 </p>}
@@ -6501,7 +6507,14 @@ export function RebalanceWorkflowSections({
         return;
       }
       if (final.analysis_only) {
-        setIndmoneyBasketDetailsData({ portfolioSnapshot: null, buyHistorySnapshot: stockFlow.portfolioSnapshot, eventsAnalysis: null, threatsAnalysis: null, error: null });
+        // The exact archived snapshot is for acquisition evidence ONLY; leave
+        // the execution snapshot, allocation universe and score revision empty.
+        const savedSnapshot = final.snapshot_id
+          ? await apiService.indmoneyUsPortfolioSnapshot(final.snapshot_id).catch(() => null) : null;
+        if (generation !== indmoneyPreparation.current) return;
+        setIndmoneyBasketDetailsData({ portfolioSnapshot: null, buyHistorySnapshot: stockFlow.portfolioSnapshot,
+          partialBuyHistory: partialUsBuyHistoryReceipt(final, savedSnapshot, sequence && !previous ? sequence : undefined),
+          eventsAnalysis: null, threatsAnalysis: null, error: null });
         setIndmoneyBasketError(final.stage2_coverage?.reason ?? "PARTIAL / ANALYSIS-ONLY — no executable orders");
         return;
       }
