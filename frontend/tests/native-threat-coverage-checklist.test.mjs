@@ -50,3 +50,11 @@ test('both current and frozen report routes use the same checklist component',()
   assert.match(scans,/<ThreatCoverageChecklist market=\{market\} row=\{\{\.\.\.row\.threat_assessment, identity: row\.identity\}\}/);
   assert.match(scans,/<NativeThreatRows rows=\{data\.threat\.frozen_rows\} market=\{market\}/);
 });
+for(const market of ['india','us']) test(market+' explicit genuine coverage gaps cannot be hidden by declarations or scores',()=>{
+  const checks=nativeThreatCoverageChecklist(market,{identity:'fixture',quality:'provisional',qualification_diagnostics:{
+    declared_reviewed_channels:['issuer_ir','regulators','independent_news'],recorded_review_channels:['issuer_ir'],
+    genuine_gaps:['native_review:regulators','native_review:independent_news'],submitted_likelihood:2,submitted_impact:3,submitted_confidence:'medium'}});
+  assert.equal(find(checks,'Issuer investor relations').state,'Recorded');
+  assert.equal(find(checks,'Independent news').state,'Incomplete');
+  assert.equal(find(checks,'Genuine evidence coverage').state,'Incomplete');
+});
