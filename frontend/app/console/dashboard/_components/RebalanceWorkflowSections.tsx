@@ -89,7 +89,8 @@ import { BasketChurnSettings } from "@/components/BasketChurnSettings";
 import { reconcileRawExits } from "@/lib/basketExitReconciliation";
 import { BasketColumnTable, BasketColumnPicker, BasketColumnRename } from "@/components/BasketColumnPicker";
 import { BuyHistoryTools, buyHistoryCells, buyHistoryColumns, buyHistoryHeaders, buyHistoryTransactionRows, useBasketBuyHistory } from "@/components/BasketBuyHistory";
-import { basketBuyHistory, basketBuyHoldings, basketBrokerBuyCoverage, recoverSavedUsBuyHoldings } from "@/lib/basketBuyHistory";
+import { basketBuyHistory, basketBuyHoldings, basketBrokerBuyCoverage, recoverSavedUsBuyHoldings, selectBasketBuyHistorySnapshot, brokerReconciliationSnapshot } from "@/lib/basketBuyHistory";
+import {PortfolioTradeReconciliation} from "@/components/PortfolioTradeReconciliation";
 import { FreezeBasketButton, type ApprovalRow } from "@/components/BasketExecutionTracker";
 import type { BasketUnitsTrace } from "@/lib/basketUnitsExplanation";
 import { useWorkflowConfiguration } from "@/app/console/_components/WorkflowConfiguration";
@@ -3505,7 +3506,10 @@ function ScopedZerodhaBasketPreviewDialog({
     .filter(row => !editableListings.has(row.listing));
   const displayedChurnKeys = new Set([...editableListings, ...reviewRows.map(row => row.listing)]);
   const additionalChurnReviews = Object.entries(churnRows).filter(([listing]) => !displayedChurnKeys.has(listing));
-  const buyHistorySnapshot = detailsData.buyHistorySnapshot ?? detailsData.portfolioSnapshot;
+  const buyHistorySnapshot = selectBasketBuyHistorySnapshot(tradingViewMarket, detailsData.portfolioSnapshot,
+    detailsData.buyHistorySnapshot, Boolean(scoreRevision?.finalRows));
+  const currentBrokerReceiptSnapshot = tradingViewMarket === "us"
+    ? brokerReconciliationSnapshot(detailsData.buyHistorySnapshot) : null;
   const buyCandidates = [
     ...basketRows.map(order => ({
       symbol: order.symbol, exchange: order.exchange,
@@ -4168,13 +4172,29 @@ function ScopedZerodhaBasketPreviewDialog({
               <h3 data-basket-v2-section="orders blocked" className="sticky left-5 mb-2 text-lg font-bold text-slate-900">Order Basket</h3>
               <ExitRiskBanner state={exitCoverage} market={exitMarket} />
               {pilot.error && <p role="alert" className="sticky left-5 mb-3 text-sm text-red-700">{pilot.error}</p>}
+              {!savedSwingRun && tradingViewMarket === "us" && <div data-basket-v2-section="orders blocked" className="sticky left-5">
+                {open && widthOwner != null && currentBrokerReceiptSnapshot && <PortfolioTradeReconciliation
+                  key={String(widthOwner) + ":" + currentBrokerReceiptSnapshot.id + ":" + currentBrokerReceiptSnapshot.captured_at}
+                  market="us" expectedSnapshot={currentBrokerReceiptSnapshot} />}
+                {!loading && !currentBrokerReceiptSnapshot && <p role="status" className="mb-2 text-xs text-amber-800">Current broker ledger: holdings snapshot unavailable; reconciliation not verified.</p>}
+                {!loading && !buyHistorySnapshot && <p role="status" className="mb-2 text-xs text-amber-800">
+                  Basket buy history and purchase-time score coverage not assessed: no eligible saved basket holdings snapshot.
+                  The broker ledger is independent; no purchase evidence has been inferred.
+                </p>}
+                {buyHistorySnapshot && <p className="mb-2 text-xs text-slate-600">Basket buy-history holdings capture: <time
+                  dateTime={buyHistorySnapshot.captured_at}>{formatCompactQuoteTime(buyHistorySnapshot.captured_at)}</time>.
+                  Coverage below is for this saved basket, not a later broker capture.</p>}
+                {buyHistorySnapshot && buyHistory.loading && <p role="status" className="mb-2 text-xs text-slate-600">Checking saved basket acquisition history…</p>}
+                {buyHistorySnapshot && buyHistory.error && <p role="alert" className="mb-2 text-xs text-red-700">Basket acquisition history unavailable. <button type="button" className="underline" onClick={buyHistory.retry}>Retry</button></p>}
+              </div>}
               {!savedSwingRun && buyCoverage && <p role="status" className={`sticky left-5 mb-2 text-xs ${buyCoverage.reconciled === buyCoverage.total && !buyCoverage.identityGaps.length ? "text-emerald-700" : "text-amber-800"}`}>
                 Buy history: {buyCoverage.reconciled}/{buyCoverage.total} holdings reconciled · {buyCoverage.scored}/{buyCoverage.total} with purchase scores.
+                {buyCoverage.identityGaps.length > 0 && <> Unresolved holdings identity: {buyCoverage.identityGaps.join(", ")}.</>}
                 {buyCoverage.missing.length > 0 && <> Missing execution records: {buyCoverage.missing.join(", ")}.</>}
                 {buyCoverage.unreconciled.length > 0 && <> Quantity/cost or earlier FIFO discrepancy: {buyCoverage.unreconciled.join(", ")}.</>}
                 {buyCoverage.reconciled < buyCoverage.total && <> <button type="button" className="underline font-semibold" onClick={() => buyHistory.setShown(true)}>Review/import trades</button> · <button type="button" className="underline" onClick={buyHistory.retry}>Retry</button></>}
               </p>}
-              {buyHistory.shown && <BuyHistoryTools market={tradingViewMarket} loading={buyHistory.loading}
+              {buyHistory.shown && (tradingViewMarket !== "us" || buyHistorySnapshot) && <BuyHistoryTools market={tradingViewMarket} loading={buyHistory.loading}
                 hasTrades={Object.values(buyHistory.rows).some(rows => rows.length > 0)} error={buyHistory.error} onReload={buyHistory.retry} />}
               {!savedSwingRun && <div role="status" className={`mb-3 rounded-lg border p-3 text-sm ${scoreRevision?.preview || loading || displayCalculations.loading || quoteRead.loading || (churnEnabled && churn.loading) ? "border-slate-300 bg-slate-50 text-slate-700" : selectableRows.length > 0 ? "border-emerald-300 bg-emerald-50 text-emerald-900" : "border-amber-300 bg-amber-50 text-amber-900"}`}>
                 <strong>Order preview readiness:</strong>{" "}
@@ -6472,7 +6492,7 @@ export function RebalanceWorkflowSections({
         if (sequence && !previous) recordWorkflowObservation(runtimeOwner, "indmoney_us", sequence, {
           kind: "basket", stage: "basket", status: "waiting",
         });
-        setIndmoneyBasketDetailsData({ portfolioSnapshot: stockFlow.portfolioSnapshot, eventsAnalysis: null, threatsAnalysis: null, error: null });
+        setIndmoneyBasketDetailsData({ portfolioSnapshot: stockFlow.portfolioSnapshot, buyHistorySnapshot: stockFlow.portfolioSnapshot, eventsAnalysis: null, threatsAnalysis: null, error: null });
         setIndmoneyBasketError(sequence && !previous
           ? latestUsWorkflow?.sequence === sequence && !activeExecution(latestUsWorkflow.status)
             ? `Workflow #${sequence} ended (${latestUsWorkflow.status}) without an eligible saved basket. Open Stock Flow or view the last published basket.`
@@ -6481,6 +6501,7 @@ export function RebalanceWorkflowSections({
         return;
       }
       if (final.analysis_only) {
+        setIndmoneyBasketDetailsData({ portfolioSnapshot: null, buyHistorySnapshot: stockFlow.portfolioSnapshot, eventsAnalysis: null, threatsAnalysis: null, error: null });
         setIndmoneyBasketError(final.stage2_coverage?.reason ?? "PARTIAL / ANALYSIS-ONLY — no executable orders");
         return;
       }
@@ -6496,7 +6517,8 @@ export function RebalanceWorkflowSections({
         Promise.all(listingRequests),
       ]);
       if (generation !== indmoneyPreparation.current) return;
-      const snapshot = savedSnapshot && (!final.snapshot_at || Date.parse(savedSnapshot.captured_at) === Date.parse(final.snapshot_at)) ? savedSnapshot : null;
+      const snapshot = savedSnapshot && savedSnapshot.id === final.snapshot_id && final.snapshot_at &&
+        Number.isFinite(Date.parse(final.snapshot_at)) && Date.parse(savedSnapshot.captured_at) === Date.parse(final.snapshot_at) ? savedSnapshot : null;
       if (!snapshot) {
         setIndmoneyBasketError(`Workflow #${final.sequence} has no matching saved IndMoney snapshot. Quantities are unavailable.`);
       }
