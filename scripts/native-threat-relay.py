@@ -150,7 +150,39 @@ def collect(request_id, attempt, state, report_path, *, held_only=False):
             "expected": len(indexed), "held_expected": sum(row["held"] for row in indexed.values())}
 
 
-def checkpoint(request_id, attempt, state, rows, path):
+def recover(request_id, attempt, state, report_path, *, held_only=False):
+    """One server-fenced targeted repair, not a new scan or publication."""
+    scope = state.get("claim")
+    if not scope:
+        raise ValueError("Claim the exact request before recovery.")
+    indexed = frozen_rows(scope)
+    packet = private_map(report_path, indexed, valid_packet)
+    body = {key: scope[key] for key in ("market", "revision_id", "lease", "roster_digest")}
+    # Server independently checks transient eligibility, attempt bound and scope.
+    # Read only incomplete checkpoints without a previous recovery lineage.
+    keys = [row["row_id"] for row in sorted(indexed.values(), key=lambda row: not row["held"])
+            if (row["held"] or not held_only) and row["row_id"] in packet
+            and not packet[row["row_id"]].get("recovered_from_digest")
+            and any(not i.get("complete") or not i.get("documents_complete") for i in packet[row["row_id"]].get("indices", []))]
+    repaired = 0
+    for offset in range(0, len(keys), 8):
+        batch = keys[offset:offset + 8]
+        result = relay_call(request_id, attempt, state["token"], f"/requests/{request_id}/ready",
+                             body={**body, "recover_rows": batch}, timeout=90)
+        received = result.get("evidence", {})
+        if result.get("request_id") != str(request_id) or set(received) != set(batch):
+            raise ValueError("Recovery did not match the claimed rows.")
+        for key, value in received.items():
+            if not valid_packet(value) or (value != packet[key] and value.get("recovered_from_digest") != packet[key]["digest"]):
+                raise ValueError("Recovery lineage changed or failed digest validation.")
+        for key, value in received.items():
+            repaired += value != packet[key]
+            packet[key] = value
+        save(report_path, packet)
+    return {"request_id": str(request_id), "checked_rows": len(keys), "recovery_receipts": repaired}
+
+
+def checkpoint(request_id, attempt, state, rows, path, review_path=None):
     scope = state.get("claim")
     if not scope or not isinstance(rows, list):
         raise ValueError("Claim the request and supply a private array of native research rows.")
@@ -166,6 +198,10 @@ def checkpoint(request_id, attempt, state, rows, path):
     # Incremental research batches must not overwrite the prior local digests.
     # The server still revalidates and independently qualifies every submission.
     digests = private_map(path, indexed, valid_digest)
+    def valid_reviews(v):
+        return isinstance(v, dict) and valid_digest(v.get("digest")) and isinstance(v.get("channels"), list) and all(
+            c in {"issuer_ir", "regulators", "independent_news"} for c in v["channels"])
+    reviews = private_map(review_path, indexed, valid_reviews) if review_path else {}
     for offset in range(0, len(rows), 12):
         batch = rows[offset:offset + 12]
         keys = {row["row_id"] for row in batch}
@@ -174,14 +210,28 @@ def checkpoint(request_id, attempt, state, rows, path):
         received = result.get("research_digests", {})
         if result.get("request_id") != str(request_id) or set(received) != keys:
             raise ValueError("Native evidence checkpoint did not match the claimed rows.")
-        merge_checkpoint(digests, received, valid_digest)
+        repairs = {row["row_id"]: row["base_digest"] for row in batch if row.get("base_digest")}
+        for key, value in received.items():
+            if not valid_digest(value) or (key in digests and digests[key] != value and repairs.get(key) != digests[key]):
+                raise ValueError("Research checkpoint changed without an exact repair base digest.")
+        digests.update(received)
         save(path, digests)
+        if review_path:
+            observed = result.get("review_channels", {})
+            if set(observed) != keys:
+                raise ValueError("Native channel receipts did not match the checkpoint batch.")
+            for key, channels in observed.items():
+                value = {"digest": received[key], "channels": channels}
+                if not valid_reviews(value):
+                    raise ValueError("Native channel receipts are invalid.")
+                reviews[key] = value
+            save(review_path, reviews)
     return {"request_id": str(request_id), "research_rows": len(digests),
             "held_research_rows": sum(row["held"] and key in digests for key, row in indexed.items()),
             "expected": len(indexed), "held_expected": sum(row["held"] for row in indexed.values())}
 
 
-def review_plan(state, report, evidence_path, research_path, output_path):
+def review_plan(state, report, evidence_path, research_path, output_path, review_path=None):
     """Local diagnostic only; the server retains exclusive score qualification."""
     scope = state.get("claim")
     if not scope or not isinstance(report.get("rows"), list):
@@ -189,6 +239,8 @@ def review_plan(state, report, evidence_path, research_path, output_path):
     indexed = frozen_rows(scope)
     packets = private_map(evidence_path, indexed, valid_packet)
     digests = private_map(research_path, indexed, valid_digest)
+    review_receipts = private_map(review_path, indexed, lambda v: isinstance(v, dict) and valid_digest(v.get("digest")) and
+                                  isinstance(v.get("channels"), list)) if review_path else {}
     submitted = {}
     for row in report["rows"]:
         key = row["row_id"]
@@ -232,6 +284,12 @@ def review_plan(state, report, evidence_path, research_path, output_path):
             missing_channels = {"issuer_ir", "regulators", "independent_news"} - set(row.get("reviewed_channels", []))
             if missing_channels:
                 gaps.append("Native review not declared: " + ", ".join(sorted(missing_channels)))
+            if review_path:
+                receipt = review_receipts.get(key, {})
+                recorded = set(receipt.get("channels", [])) if receipt.get("digest") == digests.get(key) else set()
+                missing_receipts = {"issuer_ir", "regulators", "independent_news"} - recorded
+                if missing_receipts:
+                    gaps.append("Native review receipt incomplete: " + ", ".join(sorted(missing_receipts)))
             for field in ("likelihood", "impact", "confidence"):
                 if row.get(field) is None:
                     gaps.append("Assessment input unavailable: " + field)
@@ -271,15 +329,15 @@ def publish(request_id, attempt, state, report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["prepare", "claim", "collect", "checkpoint", "review", "publish", "receipt"])
+    parser.add_argument("mode", choices=["prepare", "claim", "collect", "recover", "checkpoint", "review", "publish", "receipt"])
     parser.add_argument("request_id", type=UUID)
     parser.add_argument("--attempt", required=True, type=int, choices=(1, 2, 3))
     parser.add_argument("--work", required=True, type=Path)
     parser.add_argument("--report", type=Path)
     parser.add_argument("--held-only", action="store_true", help="Collect held rows before contenders; collect mode only.")
     args = parser.parse_args()
-    if args.held_only and args.mode != "collect":
-        parser.error("--held-only requires collect")
+    if args.held_only and args.mode not in {"collect", "recover"}:
+        parser.error("--held-only requires collect or recover")
     try:
         path, state = open_state(args.work, args.request_id, args.attempt, create=args.mode == "prepare")
         if args.mode == "prepare":
@@ -291,18 +349,24 @@ def main():
             # Always keep private source evidence next to the request state,
             # not in a repository, email or standard output.
             result = collect(args.request_id, args.attempt, state, args.work / f"{args.request_id}-{args.attempt}-evidence.json", held_only=args.held_only)
+        elif args.mode == "recover":
+            if (state.get("claim") or {}).get("evidence_engine_protocol") != "native-evidence-engine-v1":
+                raise ValueError("The claimed production relay does not advertise the recovery protocol.")
+            result = recover(args.request_id, args.attempt, state, args.work / f"{args.request_id}-{args.attempt}-evidence.json", held_only=args.held_only)
         elif args.mode == "checkpoint":
             if args.report is None:
                 parser.error("checkpoint requires --report with the research-only rows")
             result = checkpoint(args.request_id, args.attempt, state, json.loads(args.report.read_text()),
-                                args.work / f"{args.request_id}-{args.attempt}-research-digests.json")
+                                args.work / f"{args.request_id}-{args.attempt}-research-digests.json",
+                                args.work / f"{args.request_id}-{args.attempt}-research-reviews.json" if (state.get("claim") or {}).get("evidence_engine_protocol") else None)
         elif args.mode == "review":
             if args.report is None:
                 parser.error("review requires --report")
             result = review_plan(state, json.loads(args.report.read_text()),
                                  args.work / f"{args.request_id}-{args.attempt}-evidence.json",
                                  args.work / f"{args.request_id}-{args.attempt}-research-digests.json",
-                                 args.work / f"{args.request_id}-{args.attempt}-review.json")
+                                 args.work / f"{args.request_id}-{args.attempt}-review.json",
+                                 args.work / f"{args.request_id}-{args.attempt}-research-reviews.json" if (state.get("claim") or {}).get("evidence_engine_protocol") else None)
         elif args.mode == "publish":
             if args.report is None:
                 parser.error("publish requires --report")
