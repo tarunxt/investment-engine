@@ -157,8 +157,9 @@ def test_display_listing_fallback_uses_only_unique_exact_equity_rows(monkeypatch
             "security_id": f"SEC:1000:{symbol}", "share_class": symbol,
         }}
 
-    async def directory_for(market, owner, now):
+    async def directory_for(market, owner, now, *, requested_symbols):
         reads.append((market, owner))
+        assert "NEW" in requested_symbols and "ABC" not in requested_symbols
         return [equity(key) for key in ("NASDAQ:NEW", "NASDAQ:MOVED", "NASDAQ:DUAL", "NYSE:DUAL", "NYSE:ABC", "NYSE:CL.A")], []
 
     monkeypatch.setattr(csv_import_identity, "directory_for", directory_for)
@@ -172,3 +173,4 @@ def test_display_listing_fallback_uses_only_unique_exact_equity_rows(monkeypatch
     assert result == {"NASDAQ:ABC": LISTING, "NASDAQ:NEW": {
         **equity("NASDAQ:NEW")["identity"], "vendor_symbol": "NEW", "verified": True, "currency": "USD",
     }}
+

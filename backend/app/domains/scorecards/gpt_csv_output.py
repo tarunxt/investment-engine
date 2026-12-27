@@ -277,7 +277,12 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
     listings, directory_warnings, warnings = [], [], []
     if name_column is not None and rows:
         await db.rollback()
-        listings, directory_warnings = await directory_for(market, owner, datetime.now(timezone.utc))
+        if market == "us":
+            from .csv_import_identity import requested_csv_symbols
+            listings, directory_warnings = await directory_for(market, owner, datetime.now(timezone.utc),
+                                                               requested_symbols=requested_csv_symbols(columns, rows))
+        else:
+            listings, directory_warnings = await directory_for(market, owner, datetime.now(timezone.utc))
     resolutions = await asyncio.to_thread(resolve_rows, columns, rows, listings, market)
     charts = [f"{listing['exchange']}:{listing['symbol']}" if (listing := reported or security) else None
               for security, reported, _ in resolutions]
@@ -365,3 +370,4 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
     result = {**summary, "id": record.id}
     await db.commit()
     return result
+
