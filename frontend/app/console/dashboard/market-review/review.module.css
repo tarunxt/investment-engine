@@ -259,3 +259,8 @@
 .reviewSection summary { cursor: pointer; }
 .reviewSection td a { text-decoration: underline; overflow-wrap: anywhere; }
 .severity { display: block; font-weight: 600; }
+
+/* Direction chips are textual as well as color-coded; allow chart labels to wrap. */
+.move strong { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .25rem; }
+.move { grid-template-columns: minmax(5rem, 6.5rem) minmax(2rem, 1fr) minmax(5rem, 8.5rem); }
+.reviewSection details a { text-decoration: underline; overflow-wrap: anywhere; }
