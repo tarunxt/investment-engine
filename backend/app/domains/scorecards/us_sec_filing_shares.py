@@ -3,6 +3,8 @@
 This module has no acquisition, scheduler, cache, broker, provider or scoring
 integration. A caller must independently authenticate the official extracted
 instance, issuer, accession and acceptance timestamp before supplying it here.
+A caller must also independently verify public dissemination before its cutoff;
+acceptance alone does not establish actual availability at a historical cutoff.
 Even a successful result is only reported shares on the filing's fact date.
 It must never be treated as same-session shares or market capitalization.
 """
@@ -66,12 +68,21 @@ def _text(element):
 
 
 def _qname(element, value):
-    if not value or value.count(":") != 1:
-        raise ValueError("Unqualified XBRL QName")
-    prefix, local = value.split(":")
+    # XML Schema QName values resolve in the namespace context of the
+    # element carrying the value, including its in-scope default namespace.
+    # Real extracted SEC instances can use an unprefixed "shares" measure.
+    # Never infer a namespace merely from the local spelling or element tag.
+    if not value or value.count(":") > 1:
+        raise ValueError("Invalid XBRL QName")
+    if ":" in value:
+        prefix, local = value.split(":")
+        if not re.fullmatch(r"[A-Za-z_][\w.-]*", prefix):
+            raise ValueError("Invalid XBRL QName prefix")
+    else:
+        prefix, local = None, value
     namespace = element.nsmap.get(prefix)
     if not namespace or not re.fullmatch(r"[A-Za-z_][\w.-]*", local):
-        raise ValueError("Invalid XBRL QName")
+        raise ValueError("Unbound or invalid XBRL QName")
     return namespace, local
 
 
@@ -115,7 +126,8 @@ def reported_shares(raw, *, cik, accession, form, accepted_at, cutoff, symbol, m
 
     ``symbol`` is the exact SEC cover symbol, not a guessed alias. All times
     must be aware; accession/acceptance and hash are from a verified SEC source
-    receipt, not supplied by a market-cap vendor. Multi-class joins use the
+    receipt, not supplied by a market-cap vendor. The caller must verify the
+    instance was publicly available by cutoff. Multi-class joins use the
     expanded axis/member QNames rather than labels, titles, or context IDs.
     """
     if (type(cik) is not int or cik <= 0 or form not in {"10-K", "10-Q", "20-F", "40-F"}
