@@ -212,7 +212,7 @@ def dated_bars(rows):
 archive_url = market_archive.india_bar_url
 
 
-def extract_archive(data, venue, day, close, wanted, url, *, nse_series=("EQ",)):
+def extract_archive(data, venue, day, close, wanted, url, *, nse_series=("EQ",), diagnostics=None):
     found={}
     by_isin={}
     if isinstance(wanted,dict):
@@ -230,7 +230,24 @@ def extract_archive(data, venue, day, close, wanted, url, *, nse_series=("EQ",))
                 raise ValueError("Unexpected exchange archive")
             stream = stack.enter_context(archive.open(files[0]))
         text = stack.enter_context(io.TextIOWrapper(stream, encoding="utf-8-sig"))
-        for row in csv.DictReader(text):
+        reader = csv.DictReader(text)
+        if diagnostics is not None:
+            required = {"TradDt", "ISIN", "OpnPric", "HghPric", "LwPric", "ClsPric", "TtlTradgVol"}
+            if venue == "NSE":
+                required.add("SctySrs")
+            if not required.issubset(reader.fieldnames or ()) or not (
+                    {"TckrSymb", "FinInstrmId"} & set(reader.fieldnames or ())):
+                raise ValueError("Unexpected exchange archive columns")
+            diagnostics.update(session_rows=0, reasons={})
+        for row in reader:
+            if diagnostics is not None and row.get("TradDt") == day:
+                diagnostics["session_rows"] += 1
+                symbol_matches = {f"{venue}:{symbol}" for symbol in (row.get("TckrSymb"), row.get("FinInstrmId"))} & wanted_keys
+                for key in symbol_matches:
+                    if isinstance(wanted, dict) and wanted.get(key) != row.get("ISIN"):
+                        diagnostics["reasons"][key] = "isin_mismatch"
+                    elif venue == "NSE" and row.get("SctySrs") not in nse_series:
+                        diagnostics["reasons"][key] = "unsupported_series"
             if row.get("TradDt") != day or (venue == "NSE" and row.get("SctySrs") not in nse_series):
                 continue
             matches={f"{venue}:{symbol}" for symbol in (row.get("TckrSymb"),row.get("FinInstrmId"))} & wanted_keys
@@ -245,6 +262,10 @@ def extract_archive(data, venue, day, close, wanted, url, *, nse_series=("EQ",))
                 if item:
                     item.update(as_of=close,isin=row.get("ISIN"),basis="venue-raw")
                     found.setdefault(key,[]).append(item)
+                elif diagnostics is not None:
+                    diagnostics["reasons"][key] = "invalid_ohlcv"
+        if diagnostics is not None and not diagnostics["session_rows"]:
+            raise ValueError("Exchange archive did not contain requested session")
     return found
 
 
