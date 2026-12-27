@@ -534,3 +534,44 @@ async def test_automatic_merge_sweep_keeps_recovery_containment(audit_db, monkey
     monkeypatch.setattr(auto, "consume", consume)
     await auto.sweep(audit_db.sessions)
     consume.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_partial_wakeup_retries_exact_pending_receipt_without_duplicates(audit_db, monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+    from sqlalchemy import select
+    from app.domains.auth.models import ActivityLog
+    from app.domains.mails import scorecard_wakeup, service, tasks
+    from app.domains.mails.completion_events import RESOURCE, PENDING_ACTION
+    from app.domains.scorecards import partial_parameter_handoff as partial, screener_parameters_routes as routes
+
+    base = SimpleNamespace(id=202)
+    parent = SimpleNamespace(id=7001)
+    owner = SimpleNamespace(id=7)
+    receipt = SimpleNamespace(id=203)
+    monkeypatch.setattr(routes, "latest_for_source", AsyncMock(return_value=base))
+    monkeypatch.setattr(scorecard_wakeup, "recipient", lambda _: "relay@example.test")
+    monkeypatch.setattr(service, "get_mail_preferences_from_session", lambda *args: {scorecard_wakeup.PREFERENCE: True})
+    dispatch = Mock(side_effect=RuntimeError("isolated transport unavailable"))
+    monkeypatch.setattr(tasks.deliver_scorecard_wakeup, "delay", dispatch)
+
+    async with audit_db.sessions() as db:
+        await partial.queue_wakeup(db, owner, parent, base, receipt)
+        await db.commit()
+        events = list(await db.scalars(select(ActivityLog).where(ActivityLog.resource_type == RESOURCE)))
+        assert len(events) == 1 and events[0].action == PENDING_ACTION
+        event_id = events[0].id
+        dispatch.assert_called_once_with(event_id)
+        dispatch.side_effect = None
+        await partial.queue_wakeup(db, owner, parent, base, receipt)
+        await partial.queue_wakeup(db, owner, parent, base, receipt)
+        await db.commit()
+        assert dispatch.call_count == 2
+        assert dispatch.call_args.args == (event_id,)
+        events = list(await db.scalars(select(ActivityLog).where(ActivityLog.resource_type == RESOURCE)))
+        assert len(events) == 1 and events[0].id == event_id
+        events[0].action = "completion.processed"
+        await db.commit()
+        await partial.queue_wakeup(db, owner, parent, base, receipt)
+        await db.commit()
+        assert dispatch.call_count == 2

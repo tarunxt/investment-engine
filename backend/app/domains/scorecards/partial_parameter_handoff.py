@@ -1,4 +1,5 @@
 """Owner-scoped CSV handoff for the latest drained terminal partial merge."""
+import json
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
@@ -67,15 +68,55 @@ async def validate_initial_final(db, parent, base):
         raise HTTPException(409, "Exact immutable partial final or analysis-only order fence unavailable.")
 
 
+async def queue_wakeup(db, user, parent, base, receipt):
+    """One exact outbox event; retry only a still-pending delivery receipt.
+
+    The existing mail worker locks and uses the original idempotency key.
+    Never create a second event or reset a processed/ambiguous failed delivery.
+    """
+    from app.domains.auth.models import ActivityLog
+    from app.domains.mails import scorecard_wakeup
+    from app.domains.mails.completion_events import add_completion_event, PENDING_ACTION, RESOURCE, SESSION_KEY
+    from app.domains.mails.service import get_mail_preferences_from_session
+    from .screener_parameters_routes import latest_for_source
+
+    if ((await latest_for_source(db, base)).id != base.id or not scorecard_wakeup.recipient(user)
+            or not await db.run_sync(lambda session: get_mail_preferences_from_session(
+                session, user.id)[scorecard_wakeup.PREFERENCE])):
+        return
+    events = await db.scalars(select(ActivityLog).where(ActivityLog.user_id == user.id,
+        ActivityLog.resource_type == RESOURCE, ActivityLog.resource_id == parent.id))
+    matches = []
+    for event in events:
+        try:
+            data = json.loads(event.details or "{}")
+        except (TypeError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get("kind") == scorecard_wakeup.KIND and data.get("base_revision_id") == base.id:
+            matches.append(event)
+    if len(matches) > 1:
+        raise HTTPException(409, "Duplicate delivery receipts require review; no additional wakeup queued.")
+    if matches:
+        event = matches[0]
+        if event.action == PENDING_ACTION:
+            rows = db.sync_session.info.setdefault(SESSION_KEY, [])
+            if event not in rows:
+                rows.append(event)
+                record(db, parent.id, "parameters.wakeup_retry", "parameters",
+                       request_id=receipt.id, revision_id=base.id, analysis_only=True)
+        return
+    add_completion_event(db.sync_session, user_id=user.id, resource_id=parent.id,
+                         payload={"kind": scorecard_wakeup.KIND, "base_revision_id": base.id})
+    record(db, parent.id, "parameters.wakeup_queued", "parameters",
+           request_id=receipt.id, revision_id=base.id, analysis_only=True)
+
+
 async def request(db, user, parent, base):
     """Persist request under the parent lock; no native normal-worker enqueue."""
     if not await current(db, parent, base):
         return None
     from .degraded_stage2 import ensure_terminal_replay_drained
     from .screener_parameters_routes import find_request
-    from app.domains.mails import scorecard_wakeup
-    from app.domains.mails.completion_events import add_completion_event
-    from app.domains.mails.service import get_mail_preferences_from_session
 
     await ensure_terminal_replay_drained(db, parent)
     await validate_initial_final(db, parent, base)
@@ -83,6 +124,7 @@ async def request(db, user, parent, base):
     if existing:
         if existing.data.get("qualified_partial") is not True or existing.data.get("manifest_sha256") != base.digest:
             raise HTTPException(409, "Existing request does not qualify for this immutable partial merge.")
+        await queue_wakeup(db, user, parent, base, existing)
         return existing
     preferences = {card: await csv_scorecard_runs.settings(db, user.id, parent.portfolio, card)
                    for card in RULES}
@@ -92,12 +134,7 @@ async def request(db, user, parent, base):
     record(db, parent.id, "parameters.inputs_ready", "parameters", status="ready",
            base_revision_id=base.id, request_id=receipt.id, manifest_sha256=base.digest,
            listings=len(base.manifest["stocks"]), analysis_only=True)
-    if scorecard_wakeup.recipient(user) and await db.run_sync(
-            lambda session: get_mail_preferences_from_session(session, user.id)[scorecard_wakeup.PREFERENCE]):
-        add_completion_event(db.sync_session, user_id=user.id, resource_id=parent.id,
-                             payload={"kind": scorecard_wakeup.KIND, "base_revision_id": base.id})
-        record(db, parent.id, "parameters.wakeup_queued", "parameters",
-               request_id=receipt.id, revision_id=base.id, analysis_only=True)
+    await queue_wakeup(db, user, parent, base, receipt)
     return receipt
 
 

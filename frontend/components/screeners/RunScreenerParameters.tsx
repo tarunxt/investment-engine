@@ -134,9 +134,9 @@ function ParameterTable({ market, initial, waitingOnly }: {
           onClick={() => fileInput.current?.click()}>Upload CSV</button>
         <button type="button" className={scorecardButton} disabled={busy || !data.rows.length} aria-expanded={pasteOpen}
           onClick={() => { setPasteOpen(open => !open); setIssue(""); }}>Paste CSV</button>
-        {data.analysis_only && !data.upload && !readiness?.requested_at && <button type="button"
+        {data.analysis_only && !data.upload && <button type="button"
           className={scorecardButton} disabled={busy || !data.rows.length}
-          onClick={() => void requestPartialCapture()}>Resume Stage 3 CSV capture (analysis only)</button>}
+          onClick={() => void requestPartialCapture()}>{readiness?.requested_at ? "Retry pending Stage 3 CSV wakeup (analysis only)" : "Resume Stage 3 CSV capture (analysis only)"}</button>}
         {savedRecovery?.available && <button type="button" className={scorecardButton} disabled={busy || retryingSaved}
           onClick={() => void recoverSaved()}>Recover inputs and recalculate scores</button>}
       </div>
