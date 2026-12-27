@@ -3,103 +3,26 @@
 import { useEffect, useState } from "react";
 import { Loader2, Moon, Sun } from "lucide-react";
 
-import {
-  applyThemePreference,
-  getStoredThemePreference,
-  isThemePreference,
-  persistThemePreference,
-  resolveThemePreference,
-  THEME_CHANGED_EVENT,
-  THEME_STORAGE_KEY,
-  type ThemePreference,
-} from "@/lib/theme";
+import { resolveThemePreference } from "@/lib/theme";
 import { cn } from "@/lib/utils";
-import { apiService } from "@/services/api";
-import { useThemeProfileWritable } from "@/providers/ThemeProfileContext";
-
-function getThemeErrorMessage(error: unknown) {
-  if (error instanceof Error && error.message.trim()) {
-    return error.message;
-  }
-
-  return "Could not sync your theme preference right now.";
-}
+import { useThemeProfileSync } from "@/providers/ThemeProfileContext";
 
 export function SidebarThemeToggle() {
-  const profileWritable = useThemeProfileWritable();
-  const [themePreference, setThemePreference] = useState<ThemePreference>(
-    () => getStoredThemePreference() ?? "light",
-  );
+  const { preference: themePreference, writable, saving, error, selectTheme } = useThemeProfileSync();
   const [systemTheme, setSystemTheme] = useState(() => resolveThemePreference("system"));
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const syncThemePreference = () => {
-      setThemePreference(getStoredThemePreference() ?? "light");
-    };
-
-    const handleThemeChanged = (event: Event) => {
-      const preference =
-        event instanceof CustomEvent ? event.detail : getStoredThemePreference();
-
-      if (!isThemePreference(preference)) {
-        syncThemePreference();
-        return;
-      }
-
-      setThemePreference(preference);
-    };
-
-    const handleStorage = (event: StorageEvent) => {
-      if (event.key !== null && event.key !== THEME_STORAGE_KEY) {
-        return;
-      }
-
-      syncThemePreference();
-    };
-
     const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
-    const handleSystemThemeChanged = () => {
-      setSystemTheme(resolveThemePreference("system"));
-    };
-
-    window.addEventListener(THEME_CHANGED_EVENT, handleThemeChanged);
-    window.addEventListener("storage", handleStorage);
+    const handleSystemThemeChanged = () => setSystemTheme(resolveThemePreference("system"));
     mediaQuery.addEventListener("change", handleSystemThemeChanged);
-
-    return () => {
-      window.removeEventListener(THEME_CHANGED_EVENT, handleThemeChanged);
-      window.removeEventListener("storage", handleStorage);
-      mediaQuery.removeEventListener("change", handleSystemThemeChanged);
-    };
+    return () => mediaQuery.removeEventListener("change", handleSystemThemeChanged);
   }, []);
 
-  const resolvedTheme =
-    themePreference === "system"
-      ? systemTheme
-      : themePreference;
+  const resolvedTheme = themePreference === "system" ? systemTheme : themePreference;
 
-  async function handleThemeSelect(nextTheme: "light" | "dark") {
-    if (nextTheme === resolvedTheme && themePreference !== "system") {
-      return;
-    }
-
-    setError(null);
-    setThemePreference(nextTheme);
-    persistThemePreference(nextTheme);
-    applyThemePreference(nextTheme);
-
-    if (profileWritable === false) return;
-    setSaving(true);
-
-    try {
-      await apiService.updateProfile({ theme_preference: nextTheme });
-    } catch (nextError) {
-      setError(`Theme saved on this browser. Account sync failed: ${getThemeErrorMessage(nextError)}`);
-    } finally {
-      setSaving(false);
-    }
+  function handleThemeSelect(nextTheme: "light" | "dark") {
+    if (nextTheme === resolvedTheme && themePreference !== "system" && !error) return;
+    void selectTheme(nextTheme);
   }
 
   return (
@@ -158,8 +81,8 @@ export function SidebarThemeToggle() {
       </div>
 
       <p className="mt-2 text-xs leading-5 text-muted-foreground">
-        {profileWritable === false
-          ? "Theme saved on this browser. Account syncing is unavailable in read-only recovery mode."
+        {writable !== true
+          ? "Theme saved on this browser. Account sync is not currently confirmed."
           : themePreference === "system"
           ? `System mode was active. Current system theme: ${resolvedTheme}.`
           : "Updates the console theme immediately and saves it to your profile."}

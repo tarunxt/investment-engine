@@ -434,6 +434,7 @@ export const URLs = {
     workflowModels: () => `${resolveApiBaseUrl()}/auth/profile/workflow-models`,
     strategyPreferences: (market: "india" | "us") => `${resolveApiBaseUrl()}/auth/profile/strategy-preferences?market=${market}`,
     updateProfile: () => `${resolveApiBaseUrl()}/auth/profile`,
+    updateThemePreference: () => `${resolveApiBaseUrl()}/auth/profile/theme`,
     forgotPassword: () => `${resolveApiBaseUrl()}/auth/forgot-password`,
     resetPassword: () => `${resolveApiBaseUrl()}/auth/reset-password`,
   },

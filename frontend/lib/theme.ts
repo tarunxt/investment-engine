@@ -14,10 +14,16 @@ export function getStoredThemePreference(): ThemePreference | null {
     return null;
   }
 
-  const storedTheme =
-    window.localStorage.getItem(THEME_STORAGE_KEY) ??
-    window.localStorage.getItem(LEGACY_THEME_STORAGE_KEY);
-  return isThemePreference(storedTheme) ? storedTheme : null;
+  try {
+    const storedTheme =
+      window.localStorage.getItem(THEME_STORAGE_KEY) ??
+      window.localStorage.getItem(LEGACY_THEME_STORAGE_KEY);
+    return isThemePreference(storedTheme) ? storedTheme : null;
+  } catch {
+    // Browser privacy policies can disable local storage. Account sync must
+    // still work, with the current session's theme held in React state.
+    return null;
+  }
 }
 
 /** Respect a locally selected theme while profile writes are unavailable, and
@@ -61,7 +67,11 @@ export function persistThemePreference(preference: ThemePreference) {
     return;
   }
 
-  window.localStorage.setItem(THEME_STORAGE_KEY, preference);
-  window.localStorage.removeItem(LEGACY_THEME_STORAGE_KEY);
+  try {
+    window.localStorage.setItem(THEME_STORAGE_KEY, preference);
+    window.localStorage.removeItem(LEGACY_THEME_STORAGE_KEY);
+  } catch {
+    console.warn("Browser theme storage is unavailable.");
+  }
   window.dispatchEvent(new CustomEvent(THEME_CHANGED_EVENT, { detail: preference }));
 }
