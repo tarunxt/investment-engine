@@ -31,6 +31,11 @@ CAPTURE_FRESHNESS = timedelta(days=4)
 LEASE_TIME = timedelta(minutes=25)
 REQUEST_TIME = timedelta(minutes=90)
 MAX_ATTEMPTS = 3
+# A send receipt is not a worker acknowledgement. These bounds leave room for
+# native cloud startup and proof registration without changing the scan slots.
+WAKE_GRACE = timedelta(minutes=12)
+PROOF_GRACE = timedelta(minutes=20)
+RELAY_HISTORY = "relay_attempt_history"
 MAX_ROSTER = 1500
 TERMINAL = {"completed", "partial", "unverified", "failed", "superseded"}
 FAILURES = {
@@ -52,6 +57,24 @@ def admission(owner):
     if (recovery or settings.native_threat_github_receipts_enabled) and not (settings.native_threat_scheduler_identity or "").strip():
         return "The native ChatGPT scheduler identity is unverified."
     return None
+
+
+def attempt_history(request, attempt, **events):
+    """Record bounded, non-secret transport/claim facts under the request lock.
+
+    Existing JSON checkpoints are preserved; no history is inferred for legacy
+    attempts. The actual proof and token never enter this ledger.
+    """
+    result = dict(request.result or {})
+    history = dict(result.get(RELAY_HISTORY, {}))
+    key = str(attempt)
+    history[key] = {**history.get(key, {}), **events}
+    request.result = {**result, RELAY_HISTORY: history}
+    return history[key]
+
+
+def attempt_record(request, attempt):
+    return (request.result or {}).get(RELAY_HISTORY, {}).get(str(attempt), {})
 
 
 async def relay_owner(db, owner):
@@ -361,7 +384,8 @@ def receipt(request, now):
         status, detail = "failed", "The native task did not publish before the request expired."
         finished = expires
     elif status in {"running", "publishing"} and request.lease_until and archive.utc_stamp(request.lease_until) <= now:
-        status, detail = ("failed", "The native task exhausted its claim attempts.") if request.attempts >= MAX_ATTEMPTS else (
+        status, detail = ("failed", "The native task exhausted its claim attempts.") if (request.attempts >= MAX_ATTEMPTS or
+            (settings.native_threat_github_receipts_enabled and request.wake_attempts >= MAX_ATTEMPTS)) else (
             "queued", "The previous ChatGPT claim expired. Waiting for a retry.")
         if status == "failed":
             finished = archive.utc_stamp(request.lease_until)
@@ -382,7 +406,10 @@ def receipt(request, now):
             "finished_at": finished, "holdings_expected": holdings_expected, "holdings_quality": holdings_quality,
             "scheduler_identity": result.get("scheduler_identity"),
             "score_version": SCORE_VERSION, "status": status, "detail": detail, "attempts": request.attempts,
-            "wake_status": request.wake_status, "assessed": result.get("assessed", 0), "expected": len(request.roster),
+            "wake_status": request.wake_status, "wake_attempts": request.wake_attempts,
+            "lease_until": archive.utc_stamp(request.lease_until) if request.lease_until else None,
+            "relay_attempt_history": result.get(RELAY_HISTORY, {}),
+            "assessed": result.get("assessed", 0), "expected": len(request.roster),
             "result_digest": request.result_digest, "external_model_spend_paise": 0,
             "universe_quality": coverage_counts(result["rows"]) if request.published_at and "rows" in result else None,
             "evidence_rows": len(result.get("evidence_packet", {})),

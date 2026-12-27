@@ -44,10 +44,11 @@ class Ready(PublicationScope):
     research_rows: list[NativeResearchRow] | None = Field(default=None, min_length=1, max_length=12)
     recover_rows: list[str] | None = Field(default=None, min_length=1, max_length=8)
     resume_rows: list[str] | None = Field(default=None, min_length=1, max_length=8)
+    heartbeat: bool = False
 
     @model_validator(mode="after")
     def checkpoint_kind(self):
-        if sum(value is not None for value in (self.collect_rows, self.research_rows, self.recover_rows, self.resume_rows)) > 1:
+        if sum(value is not None for value in (self.collect_rows, self.research_rows, self.recover_rows, self.resume_rows)) + self.heartbeat > 1:
             raise ValueError("Use one evidence checkpoint type at a time")
         return self
 
@@ -56,11 +57,14 @@ class Claim(RelayModel):
     trigger: Literal["stage2", "periodic"] | None = None
     request_id: UUID | None = None
     scheduled_for: AwareDatetime | None = None
+    acknowledge_only: bool = False
 
     @model_validator(mode="after")
     def scope_matches_trigger(self):
         if (self.request_id and self.scheduled_for) or (not self.request_id and self.trigger != "periodic"):
             raise ValueError("Use the exact Gmail wake-up request ID or an independent periodic slot.")
+        if self.acknowledge_only and not self.request_id:
+            raise ValueError("Acknowledgment requires the exact wake-up request.")
         return self
 
 
@@ -150,6 +154,8 @@ async def claim(body: Claim, response: Response, access: WorkerAccess = Depends(
     owner = access.owner
     if access.request_id is not None and body.request_id != access.request_id:
         raise credential_required()
+    if body.acknowledge_only and access.attempt is None:
+        raise credential_required()
     now = datetime.now(UTC)
     if body.request_id:
         request = await owned_request(db, access, body.request_id, lock=True)
@@ -167,8 +173,18 @@ async def claim(body: Claim, response: Response, access: WorkerAccess = Depends(
             Request.request_key == "periodic:" + slot.isoformat()).order_by(Request.market).with_for_update())).all()
     packets = []
     for request in requests:
+        now = datetime.now(UTC)
         status = relay.receipt(request, now)["status"]
-        if status in relay.TERMINAL or status in {"running", "awaiting_publication"}:
+        if status in relay.TERMINAL:
+            packets.append(relay.receipt(request, now))
+            continue
+        active = status in {"running", "awaiting_publication"}
+        # In proof mode an expired claim may only be replaced by the outbox's
+        # new fenced wake attempt; the old proof cannot reclaim a stale lease.
+        if access.attempt is not None and not active and request.status in {"running", "publishing"}:
+            packets.append(relay.receipt(request, now))
+            continue
+        if active and access.attempt is None:
             packets.append(relay.receipt(request, now))
             continue
         if not await relay.request_is_current(db, request):
@@ -176,15 +192,25 @@ async def claim(body: Claim, response: Response, access: WorkerAccess = Depends(
             relay.record_stage_event(db, request, "threat.superseded", status="superseded")
             packets.append(relay.receipt(request, now))
             continue
-        request.attempts += 1
-        request.status, request.claimed_at = "running", now
-        request.lease, request.lease_until = str(uuid4()), min(now + relay.LEASE_TIME, utc_stamp(request.expires_at))
-        relay.record_stage_event(db, request, "threat.claimed", status="running", started_at=now.isoformat(),
-                                 listings=len(request.roster), retry=request.attempts > 1)
+        if body.acknowledge_only:
+            if not relay.attempt_record(request, request.wake_attempts).get("worker_ack_at"):
+                relay.attempt_history(request, request.wake_attempts, worker_ack_at=now.isoformat())
+            packets.append(relay.receipt(request, now))
+            continue
+        if not active:
+            request.attempts += 1
+            request.status, request.claimed_at = "running", now
+            request.lease, request.lease_until = str(uuid4()), min(now + relay.LEASE_TIME, utc_stamp(request.expires_at))
+            relay.attempt_history(request, request.wake_attempts, authenticated_claim_at=now.isoformat(),
+                                  claim_number=request.attempts, heartbeat_at=now.isoformat())
+            relay.record_stage_event(db, request, "threat.claimed", status="running", started_at=now.isoformat(),
+                                     listings=len(request.roster), retry=request.attempts > 1)
+        # A repeated claim with the exact authenticated attempt can recover a
+        # lost HTTP response, but cannot rotate or extend the live lease.
         evidence = await relay.archived_evidence(db, request)
         rows = [{**row, "saved_primary_evidence": list(evidence.get((row["listing"], row["identity"]), {}).values())[:10]}
                 for row in request.roster]
-        packets.append({**relay.receipt(request, now), "lease": request.lease, "lease_until": request.lease_until,
+        packets.append({**relay.receipt(request, now), "lease": request.lease, "lease_until": utc_stamp(request.lease_until),
                         "roster_digest": request.roster_digest, "rows": rows, "evidence_engine_protocol": engine.VERSION,
                         "checkpointed_rows": sorted(set((request.result or {}).get("evidence_packet", {})) |
                                                      set((request.result or {}).get("research_packet", {})))})
@@ -204,6 +230,11 @@ async def require_publication_scope(db, request, body, now):
         raise HTTPException(409, request.detail)
 
 
+def heartbeat(request, now):
+    request.lease_until = min(now + relay.LEASE_TIME, utc_stamp(request.expires_at))
+    relay.attempt_history(request, request.wake_attempts, heartbeat_at=now.isoformat())
+
+
 async def prior_documents(db, request, pending):
     """Bounded owner/market history; no other account or old window qualification."""
     cutoff = utc_stamp(request.requested_at)
@@ -218,9 +249,13 @@ async def prior_documents(db, request, pending):
 async def ready(request_id: UUID, body: Ready, response: Response,
                 access: WorkerAccess = Depends(admitted_owner), db=Depends(get_async_db)):
     response.headers["Cache-Control"] = "private, no-store"
-    now = datetime.now(UTC)
     request = await owned_request(db, access, request_id, lock=True)
+    now = datetime.now(UTC)
     await require_publication_scope(db, request, body, now)
+    if body.heartbeat:
+        heartbeat(request, now)
+        await db.commit()
+        return relay.receipt(request, now)
     if body.resume_rows is not None:
         keys = body.resume_rows
         if len(set(keys)) != len(keys) or not set(keys) <= {r["row_id"] for r in request.roster}:
@@ -228,6 +263,8 @@ async def ready(request_id: UUID, body: Ready, response: Response,
         # Read-only recovery on the exact existing private claim. No network,
         # new credential, other-request history, route or source qualification.
         saved = request.result or {}
+        heartbeat(request, now)
+        await db.commit()
         return {"request_id": str(request_id), **{kind: {k: saved.get(kind, {})[k] for k in keys if k in saved.get(kind, {})}
                 for kind in ("evidence_packet", "research_packet")}}
     if body.research_rows is not None:
@@ -302,6 +339,7 @@ async def ready(request_id: UUID, body: Ready, response: Response,
         request.result = {**(request.result or {}), "research_packet": saved, "research_history": history}
         relay.record_stage_event(db, request, "threat.research_checkpoint", status="running",
                                  rows=len(seen), total_rows=len(saved), evidence_hash=digest([saved[key]["digest"] for key in sorted(seen)]))
+        heartbeat(request, now)
         await db.commit()
         return {"request_id": str(request_id), "research_digests": {key: saved[key]["digest"] for key in seen},
                 "review_channels": {key: sorted(r["channel"] for r in saved[key].get("reviews", []) if r.get("coverage_recorded")) for key in seen}}
@@ -340,11 +378,13 @@ async def ready(request_id: UUID, body: Ready, response: Response,
             request.result = {**(request.result or {}), "evidence_packet": saved, "evidence_history": history}
             relay.record_stage_event(db, request, "threat.evidence_checkpoint", status="running",
                                      rows=len(pending), total_rows=len(saved))
+        heartbeat(request, datetime.now(UTC))
         await db.commit()
         return {"request_id": str(request_id), "evidence": {key: saved[key] for key in keys if key in saved}}
     if request.status != "publishing":
         request.status = "publishing"
         relay.record_stage_event(db, request, "threat.publication_ready", status="publishing")
+    heartbeat(request, now)
     await db.commit()
     return relay.receipt(request, now)
 
@@ -353,8 +393,8 @@ async def ready(request_id: UUID, body: Ready, response: Response,
 async def publish(request_id: UUID, body: Publication, response: Response,
                   access: WorkerAccess = Depends(admitted_owner), db=Depends(get_async_db)):
     response.headers["Cache-Control"] = "private, no-store"
-    now = datetime.now(UTC)
     request = await owned_request(db, access, request_id, lock=True)
+    now = datetime.now(UTC)
     result_digest = digest(body.model_dump(mode="json"))
     if request.published_at:
         if request.result_digest == result_digest:
@@ -368,9 +408,14 @@ async def publish(request_id: UUID, body: Publication, response: Response,
                                   research=(request.result or {}).get("research_packet"), genuine=True)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    # The frozen membership, proof fence and lease must still qualify after
+    # reading/evaluating evidence, not just when publication started.
+    now = datetime.now(UTC)
+    await require_publication_scope(db, request, body, now)
     if settings.native_threat_scheduler_identity:
         result["scheduler_identity"] = settings.native_threat_scheduler_identity
-    for key in ("evidence_history", "research_history"):
+    relay.attempt_history(request, request.wake_attempts, published_at=now.isoformat())
+    for key in ("evidence_history", "research_history", relay.RELAY_HISTORY):
         if (request.result or {}).get(key):
             result[key] = request.result[key]
     result["evidence_engine_version"] = engine.VERSION
