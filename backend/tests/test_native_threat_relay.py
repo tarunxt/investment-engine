@@ -960,6 +960,10 @@ async def test_engine_targeted_recovery_preserves_old_checkpoint_and_is_idempote
     assert collector.await_args.kwargs["recovery"]=={key:initial}
     duplicate=(await client.post(route+"/ready",json={**body,"recover_rows":[key]})).json()["evidence"][key]
     assert duplicate==recovered and collector.await_count==2
+    resumed=await client.post(route+"/ready",json={**body,"resume_rows":[key]})
+    assert resumed.status_code==200 and resumed.json()["evidence_packet"][key]==recovered
+    assert collector.await_count==2
+    assert (await client.post(route+"/ready",json={**body,"resume_rows":["not-in-roster"]})).status_code==422
     result=await client.post(route+"/publish",json=publication(packet))
     assert result.status_code==200
     async with sessions() as db:
@@ -998,6 +1002,8 @@ async def test_engine_research_repair_is_digest_fenced_and_keeps_original(native
     assert updated!=original
     retry=await client.post(route+"/ready",json={**body,"research_rows":[repair]})
     assert retry.status_code==200 and retry.json()["research_digests"][key]==updated
+    resumed=await client.post(route+"/ready",json={**body,"resume_rows":[key]})
+    assert resumed.status_code==200 and resumed.json()["research_packet"][key]["digest"]==updated
     assert (await client.post(route+"/publish",json=publication(packet))).status_code==200
     async with sessions() as db:
         saved=await db.get(Request,packet["request_id"])
