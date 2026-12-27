@@ -292,6 +292,46 @@ try {
     await page.close();
   }
 
+
+  // Real market-review component, immutable combined and legacy fixture receipts.
+  const reviewPage = await newDashboardPage();
+  const reviewErrors = [];
+  reviewPage.on("pageerror", e => reviewErrors.push(e.message));
+  await reviewPage.goto(`${origin}/?state=market-review&tab=market-review`);
+  await reviewPage.getByRole("tab",{name:"Today's Market Review",exact:true}).click();
+  await reviewPage.getByRole("heading",{name:"My Portfolio Review",exact:true}).waitFor();
+  const section = reviewPage.getByRole("heading",{name:"My Portfolio Review",exact:true}).locator("xpath=..");
+  const bull = section.getByRole("row",{name:/NSE:A Watch/}).getByText("Bullish",{exact:true});
+  const bear = section.getByRole("row",{name:/NASDAQ:A Watch/}).getByText("Bearish",{exact:true});
+  await bull.waitFor(); await bear.waitFor();
+  assert.notEqual(await bull.getAttribute("class"), await bear.getAttribute("class"));
+  assert.equal(await section.getByRole("row",{name:/NASDAQ:B Watch/}).getByText("Unclassified",{exact:true}).count(),1);
+  assert.equal(await section.getByText(/1 fully checked \/ 4 holdings · 1 partially checked · 1 reconciled without recorded coverage checks · 1 unresolved identities/).count(),2);
+  for(const summary of await section.getByText("Holdings and source coverage (4 holdings; 3 reconciled)",{exact:true}).all()) await summary.click();
+  assert.equal(await section.getByText("Issuer IR unavailable",{exact:false}).count(),2);
+  assert.equal(await section.getByText("Unassessed · no recorded research evidence",{exact:true}).count(),2);
+  for(const summary of await section.getByText("Notifications and Threat Analysis",{exact:true}).all()) await summary.click();
+  assert.equal(await section.getByText("Ledger read only",{exact:true}).count(),2);
+  assert.equal(await section.getByText("Independent evidence incomplete",{exact:false}).count(),2);
+  assert.ok((await section.getByRole("link",{name:"Source 1",exact:true}).first().getAttribute("href")).startsWith("https://example.com/"));
+  const layout = reviewPage.getByRole("button",{name:"Charts",exact:true});
+  await layout.click();
+  assert.ok(await reviewPage.getByText("Bullish · session",{exact:true}).first().isVisible());
+  assert.ok(await reviewPage.getByText("Bearish · session",{exact:true}).first().isVisible());
+  assert.equal(await reviewPage.getByRole("row",{name:/US fixture stocks/}).getByText("Bearish",{exact:true}).count(),1);
+  await reviewPage.getByRole("button",{name:"Tables",exact:true}).click();
+  assert.ok(await reviewPage.locator("#review-macro").getByRole("columnheader",{name:"Impact · inference",exact:true}).isVisible());
+  await reviewPage.getByRole("button",{name:"Events",exact:true}).click();
+  assert.ok(await reviewPage.getByRole("heading",{name:/Events that can change the view/}).isVisible());
+  await reviewPage.getByRole("button",{name:"Previous",exact:true}).click();
+  await reviewPage.getByRole("heading",{name:/Archived market review/}).waitFor();
+  await reviewPage.getByRole("button",{name:"Charts",exact:true}).click();
+  await reviewPage.getByText("Bullish · session",{exact:true}).first().waitFor();
+  assert.ok(await reviewPage.locator("#review-macro").getByText("Unclassified",{exact:true}).first().isVisible());
+  assert.deepEqual(reviewErrors, []);
+  results.push({state:"market-review-impact-and-coverage",passed:true});
+  await reviewPage.close();
+
   const moversPage = await newDashboardPage();
   await moversPage.goto(`${origin}/?state=buy-history`);
   const moverTables = [
