@@ -163,10 +163,19 @@ async def enqueue_stage(db, workflow, revision):
         manifest = revision.manifest
         market = MARKETS[workflow.portfolio]
         if (manifest.get("owner_id") != owner or manifest.get("market") != market
-                or manifest.get("sequence") != workflow.sequence or not manifest.get("snapshot_id")):
+                or manifest.get("sequence") != workflow.sequence):
+            return None
+        # Candidate-only replays may record an explicit UNVERIFIED receipt.
+        # They may never look up a more recent broker capture or queue research.
+        coverage = manifest.get("stage2_coverage") or {}
+        candidate_only = (manifest.get("analysis_only") is True and coverage.get("status") == "partial"
+                          and coverage.get("holdings_available") is False and manifest.get("snapshot_id") is None
+                          and manifest.get("snapshot_at") is None
+                          and workflow.status in {"failed", "interrupted"} and workflow.completed_at is not None)
+        if not manifest.get("snapshot_id") and not candidate_only:
             return None
         async with db.begin_nested():
-            capture = await load_capture(db, owner, market, manifest["snapshot_id"])
+            capture = None if candidate_only else await load_capture(db, owner, market, manifest["snapshot_id"])
             if capture and archive.utc_stamp(capture.captured_at) != archive.timestamp(manifest.get("snapshot_at")):
                 capture = None
             return await enqueue(db, owner=owner, market=market, trigger="stage2", now=datetime.now(UTC),

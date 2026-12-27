@@ -1010,3 +1010,49 @@ async def test_engine_research_repair_is_digest_fenced_and_keeps_original(native
         assert saved.result["research_history"][key]["digest"]==original
         assert saved.result["research_packet"][key]["digest"]==updated
         assert engine.valid_packet(saved.result["research_packet"][key])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
+@pytest.mark.parametrize("source_only", [False, True])
+async def test_terminal_partial_native_threat_preserves_capture_and_containment(native, monkeypatch, portfolio, source_only):
+    approve_contained_native(monkeypatch)
+    sessions, captures, _ = native
+    market = relay.MARKETS[portfolio]
+    capture = captures[market]
+    async with sessions() as db:
+        workflow = await db.scalar(select(storage.Workflow).where(storage.Workflow.portfolio == portfolio))
+        workflow.status = "interrupted"
+        workflow.completed_at = NOW
+        manifest = {"owner_id": 7, "portfolio": portfolio, "market": market, "sequence": workflow.sequence,
+                    "snapshot_id": None if source_only else capture.id,
+                    "snapshot_at": None if source_only else capture.captured_at.isoformat(),
+                    "analysis_only": True,
+                    "stage2_coverage": {"status": "partial", "holdings_available": not source_only},
+                    "stocks": [{"listing": "NSE:ABC" if market == "india" else "NASDAQ:ABC",
+                                "origin": "contender" if source_only else "holding",
+                                "isin": ISIN, "identity": US_IDENTITY}], "unresolved": []}
+        revision = await storage.append(db, workflow.id, "revision", "candidate-only" if source_only else "partial",
+                                        {"digest": "native-test", "manifest": manifest})
+        if source_only:
+            no_capture = AsyncMock(side_effect=AssertionError("candidate-only native receipt must not read latest holdings"))
+            monkeypatch.setattr(relay, "load_capture", no_capture)
+        request_id = await relay.enqueue_stage(db, workflow, revision)
+        assert request_id
+        assert await relay.enqueue_stage(db, workflow, revision) is None
+        await db.commit()
+        saved = await db.get(Request, request_id)
+        assert await db.scalar(select(func.count()).select_from(Request)) == 1
+        assert saved.revision_id == revision.id and saved.workflow_id == workflow.id
+        assert workflow.status == "interrupted"
+        result = await stage3_status(db, 7, market, workflow.sequence)
+        assert result["status"] == ("unverified" if source_only else "queued")
+        if source_only:
+            no_capture.assert_not_awaited()
+            assert saved.capture_id is None and saved.capture_digest is None and saved.wake_after is None
+            assert saved.holdings_expected is None
+            assert not await relay.request_is_current(db, saved)
+        else:
+            assert saved.capture_id == capture.id and saved.capture_digest
+            assert await relay.request_is_current(db, saved)
+        assert (await stage3_status(db, 8, market, workflow.sequence))["status"] == "blocked"

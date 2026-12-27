@@ -184,6 +184,7 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
   const [rebalanceCheck,setRebalanceCheck]=useState<{revision:number;data:Awaited<ReturnType<typeof api.rebalanceReadiness>>}|null>(null);
   async function perform(action:()=>Promise<void>){if(requestGuard.current||!isCurrentWorkflowOwner(owner))return;requestGuard.current=true;setBusy(true);setError("");try{await action();}catch(e){setError(e instanceof Error?e.message:String(e));}finally{requestGuard.current=false;setBusy(false);}}
   async function publish(){
+    if(detail?.manifest.analysis_only)throw Error("Choose a verified full revision before publishing new inputs.");
     const {sequence}=await client.reserveAutoRebalanceRunLabel(broker);
     const p=await api.publish({sequence,request_key:crypto.randomUUID(),swing_job_ids:jobs});
     setId(p.id);onRevision(p.id);setVersion(n=>n+1);
@@ -194,6 +195,7 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
   }
   async function launch(c:CardKey, retry?:number, evidenceOnly=false){
     if(!detail)throw Error("Select a scoring input revision first.");
+    if(detail.manifest.analysis_only)throw Error("PARTIAL / ANALYSIS-ONLY: use existing saved scores; no new model dispatch.");
     const targets=evidenceOnly || (c==="technical" && broker==="indmoney_us" && !retry) ? [] : configuredTargets(c);
     if (c!=="technical" && keys(c).length!==targets.length) throw Error("Choose available models for "+titles[c]);
     if (!targets.length && (c!=="technical" || retry)) throw Error("Choose a model for "+titles[c]);
@@ -219,6 +221,7 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
   }
   async function compute(preview=false){
     if(!detail)return;
+    if(detail.manifest.analysis_only)throw Error("PARTIAL / ANALYSIS-ONLY: use the immutable saved final.");
     const refs:Record<string,number>={};
     for(const c of reviewCards){const ref=detail.attempts.find(a=>a.card===c && a.id===chosen[c]);if(!ref)continue;const output=await api.result(ref.id);if(output.status==="processing")throw Error(nameOf(c)+" is still running.");refs[c]=ref.id;}
     if(preview){setComparison((await api.compare(detail.id,detail.manifest.sequence,refs,policy,previousFormula)).comparison);return;}
@@ -231,6 +234,7 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
   const refreshTechnical = broker === "india" && final && final.policy.weights.technical > 0 && !twentySessionFinal;
   async function refreshSavedFinal(){
     if(!detail || !final || final.revision_id!==detail.id) return;
+    if(detail.manifest.analysis_only)throw Error("PARTIAL / ANALYSIS-ONLY: use the immutable saved final.");
     const next=refreshTechnical ? await api.refreshTechnicalFinal(final.id)
       : await api.finalize(detail.id,final.sequence,final.attempts,final.policy,true);
     const updated=await api.read(detail.id);
@@ -272,27 +276,28 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
       market={portfolio === "zerodha" ? "india" : "us"}/>}
     {stage==="source"&&<section className="space-y-3 py-3"><details open={!id}><summary>Publish holdings and selected screener inputs</summary>
       <div className="my-2 max-h-48 overflow-auto">{swings.flatMap(r=>r.run_jobs.filter(j=>["completed","partial"].includes(j.job?.status??"")).map(j=><label className="block" key={j.job_id}><input type="checkbox" checked={jobs.includes(j.job_id)} onChange={e=>setJobs(old=>e.target.checked?[...old,j.job_id]:old.filter(n=>n!==j.job_id))}/> Run {r.id} · Job {j.job_id} · {j.job?.model}</label>))}</div>
-      <button disabled={busy} className={button} onClick={()=>void perform(publish)}>Publish Stage 2 revision</button></details>
-      {detail&&<><p>{detail.manifest.stocks.length} listings · Decision time {detail.manifest.as_of}</p><Grid rows={detail.manifest.stocks}/>{detail.manifest.unresolved.length>0&&<><h3>Unresolved listings</h3><Grid rows={detail.manifest.unresolved}/>{broker==="indmoney_us"&&<fieldset className="flex flex-wrap items-end gap-2"><legend>Confirm a listing from a broker or exchange record</legend>
+      <button disabled={busy||detail?.manifest.analysis_only} className={button} onClick={()=>void perform(publish)}>Publish Stage 2 revision</button></details>
+      {detail&&<>{detail.manifest.analysis_only&&<p role="status" className="text-amber-800">PARTIAL / ANALYSIS-ONLY · saved input and scorecard review only; no new execution or model dispatch.</p>}<p>{detail.manifest.stocks.length} listings · Decision time {detail.manifest.as_of}</p><Grid rows={detail.manifest.stocks}/>{detail.manifest.unresolved.length>0&&<><h3>Unresolved listings</h3><Grid rows={detail.manifest.unresolved}/>{broker==="indmoney_us"&&!detail.manifest.analysis_only&&<fieldset className="flex flex-wrap items-end gap-2"><legend>Confirm a listing from a broker or exchange record</legend>
         {(["symbol","venue","security_id","share_class","source_url"] as const).map(k=><label key={k} className="grid text-xs">{k.replaceAll("_"," ")}{k==="venue"?<select className={input} value={confirmation.venue} onChange={e=>setConfirmation(f=>({...f,venue:e.target.value}))}>{["NASDAQ","NYSE","NYSEAMERICAN","NYSEARCA"].map(v=><option key={v}>{v}</option>)}</select>:<input className={input} value={confirmation[k]} onChange={e=>setConfirmation(f=>({...f,[k]:k==="symbol"?e.target.value.toUpperCase():e.target.value}))}/>}</label>)}
         <button disabled={busy||Object.values(confirmation).some(v=>!v.trim())} className={button} onClick={()=>void perform(async()=>{
           if(!detail.manifest.unresolved.some(r=>r.symbol===confirmation.symbol))throw Error("Choose a symbol listed as unresolved.");
           const f=detail.manifest;
+          if(f.analysis_only || f.snapshot_id == null || !f.snapshot_at)throw Error("An exact verified holdings snapshot is required for a corrected revision.");
           const next=await api.publish({sequence:f.sequence,request_key:crypto.randomUUID(),snapshot_id:f.snapshot_id,captured_at:f.snapshot_at,swing_job_ids:f.swing_job_ids,verified_listings:[...(f.verified_listings??[]),confirmation],
             ...(f.strategy ? {strategy:f.strategy} : {})});
           setId(next.id);onRevision(next.id);setVersion(v=>v+1);
         })}>Publish corrected revision</button></fieldset>}</>}
-      <button className={button} disabled={busy || (broker==="indmoney_us" && (!board || !board.enabled.length))} onClick={()=>void perform(async()=>{const selected=broker==="indmoney_us" ? reviewCards : cards;const outcomes=await Promise.allSettled(selected.map(c=>isCard(c) ? launch(c) : boardApi(client,broker).start(detail.id,c,detail.manifest.sequence,board!.version)));setVersion(n=>n+1);const failed=outcomes.flatMap((r,i)=>r.status==="rejected"?[nameOf(selected[i])+" · "+String(r.reason)]:[]);if(failed.length)throw Error(failed.join("\n"));})}>{broker==="indmoney_us" ? "Run enabled scorecards on selected revision" : "Run all four scorecards"}</button></>}</section>}
+      <button className={button} disabled={busy || detail.manifest.analysis_only || (broker==="indmoney_us" && (!board || !board.enabled.length))} onClick={()=>void perform(async()=>{const selected=broker==="indmoney_us" ? reviewCards : cards;const outcomes=await Promise.allSettled(selected.map(c=>isCard(c) ? launch(c) : boardApi(client,broker).start(detail.id,c,detail.manifest.sequence,board!.version)));setVersion(n=>n+1);const failed=outcomes.flatMap((r,i)=>r.status==="rejected"?[nameOf(selected[i])+" · "+String(r.reason)]:[]);if(failed.length)throw Error(failed.join("\n"));})}>{broker==="indmoney_us" ? "Run enabled scorecards on selected revision" : "Run all four scorecards"}</button></>}</section>}
     {card&&<section className="space-y-3 py-3"><div className="flex flex-wrap gap-2">{(singleJob ? [keys(card)[0] ?? ""] : keys(card)).map((key,i)=><label key={i}>Model {i+1} <select className={input} value={key} onChange={e=>setModels(old=>({...old,[card]:singleJob?[e.target.value]:keys(card).map((v,n)=>i===n?e.target.value:v)}))}>{[...new Set([key,...providers.map(t=>t.provider+"::"+t.model)])].map(k=><option key={k} value={k} disabled={!k}>{k || "Choose a model"}</option>)}</select></label>)}
       {!singleJob && <><button className={button} disabled={keys(card).length>=8} onClick={()=>setModels(old=>({...old,[card]:[...keys(card),keys(card)[0]??providers.map(t=>t.provider+"::"+t.model)[0]]}))}>Add model slot</button>
       <button className={button} disabled={keys(card).length<2} onClick={()=>setModels(old=>({...old,[card]:keys(card).slice(0,-1)}))}>Remove last slot</button></>}
       <button className={button} disabled={busy || (singleJob && !keys(card).length)} onClick={()=>void perform(async()=>{await client.saveWorkflowModels(card,keys(card));})}>Save models</button></div>
       {card==="rebalance"&&shared(card)&&<label className="block"><input type="checkbox" checked={scoreSupportedFactors} onChange={e=>setScoreSupportedFactors(e.target.checked)}/> Score independently supported factors when evidence is incomplete</label>}
       {card==="pairwise"&&shared(card)&&<div className="flex flex-wrap items-center gap-3"><label>Schedule <select className={input} value={pairMode} onChange={e=>setPairMode(e.target.value as "full"|"balanced")}><option value="full">Full round robin</option><option value="balanced">Balanced trial · up to 8 opponents per listing</option></select></label><label>Judgment planning budget (₹) <input className={input+" w-24"} type="number" min="0.01" step="0.01" value={pairBudget} onChange={e=>setPairBudget(e.target.value)} placeholder="₹0"/></label><span>{pairBudget ? "Ready pairs run automatically within the estimated budget." : "Evidence only · no model charges"}</span></div>}
-      <div className="flex flex-wrap gap-2"><button disabled={busy||!detail||launchMode==="retry"&&(!initialAttempt||card==="pairwise"&&shared(card)&&!pairBudget)} className={button}
+      <div className="flex flex-wrap gap-2"><button disabled={busy||!detail||detail.manifest.analysis_only||launchMode==="retry"&&(!initialAttempt||card==="pairwise"&&shared(card)&&!pairBudget)} className={button}
         onClick={()=>void perform(async()=>{await launch(card,launchMode==="retry"?initialAttempt:undefined);setVersion(n=>n+1);})}>
         {launchMode==="retry"?"Retry Failed Items":launchMode==="run"?"Run This Stage":"Run "+titles[card]}</button>
-      {card==="technical"&&broker==="india"&&<button className={button} disabled={busy||!detail} onClick={()=>void perform(async()=>{await launch(card,undefined,true);setVersion(n=>n+1);})}>Run evidence only · ₹0</button>}
+      {card==="technical"&&broker==="india"&&<button className={button} disabled={busy||!detail||detail.manifest.analysis_only} onClick={()=>void perform(async()=>{await launch(card,undefined,true);setVersion(n=>n+1);})}>Run evidence only · ₹0</button>}
       {card==="rebalance" && shared(card) && id>0 && <>
         <button type="button" className={button} disabled={busy} onClick={()=>void perform(async()=>setRebalanceCheck({revision:id,data:await api.rebalanceReadiness(id)}))}>Check source readiness before scoring</button>
         {rebalanceCheck?.revision===id && <RebalanceSourceCheck data={rebalanceCheck.data}/>}
@@ -352,11 +357,11 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
         {isCard(c)&&policy.factors[c]&&factors[c].map(k=><label className="flex justify-between gap-1 text-xs" key={k}>{k}<input className="w-14 border" type="number" min={0} step="any" value={policy.factors[c]?.[k]??0} onChange={e=>setPolicy(p=>({...p,factors:{...p.factors,[c]:{...p.factors[c],[k]:Number(e.target.value)}}}))}/></label>)}
         </>}
       </fieldset>)}</div>
-      <button className={button} disabled={busy||!detail} onClick={()=>void perform(()=>compute(true))}>Compare formulas on selected outputs</button>
+      <button className={button} disabled={busy||!detail||detail.manifest.analysis_only} onClick={()=>void perform(()=>compute(true))}>Compare formulas on selected outputs</button>
       {comparison.length>0&&<details open><summary>Formula preview · same observed inputs</summary><Grid rows={comparison}/></details>}
-      <button className={button} disabled={busy||!detail} onClick={()=>void perform(()=>compute())}>Recalculate and save</button>
+      <button className={button} disabled={busy||!detail||detail.manifest.analysis_only} onClick={()=>void perform(()=>compute())}>Recalculate and save</button>
       {final?.attempts.technical && <button className={button} disabled={busy} onClick={()=>void perform(previewRecoveredScores)}>Preview recovered Technical scores</button>}
-      {final && <button className={button} disabled={busy || !detail || final.revision_id !== detail.id} onClick={()=>void perform(refreshSavedFinal)}>
+      {final && <button className={button} disabled={busy || !detail || detail.manifest.analysis_only || final.revision_id !== detail.id} onClick={()=>void perform(refreshSavedFinal)}>
         {refreshTechnical ? "Use saved 20-session Technical scores" : `Update final #${final.id} from saved recoveries · ₹0`}
       </button>}
       {final && recoveredPreview?.from===final.id && (recoveredPreview.basket ? <details open>

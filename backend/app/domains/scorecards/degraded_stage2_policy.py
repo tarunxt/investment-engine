@@ -1,10 +1,10 @@
 """Pure fail-closed partial-source admission and order fence."""
-BLOCKER = "PARTIAL / ANALYSIS-ONLY — failed Stage 2 sources; no executable orders"
+BLOCKER = "PARTIAL / ANALYSIS-ONLY — incomplete Stage 1 or Stage 2 evidence; no executable orders"
 SUCCESS = {"completed", "partial"}
 TERMINAL = SUCCESS | {"failed", "cancelled"}
 
 
-def classify(selected, states, swing=None, *, terminal_replay=False, verified_holdings=0):
+def classify(selected, states, swing=None, *, terminal_replay=False, verified_holdings=0, holdings_unavailable=False):
     """Missing receipts are unavailable, never successful zero-row results.
 
     The holdings-only exception is restricted to an authenticated terminal
@@ -31,7 +31,7 @@ def classify(selected, states, swing=None, *, terminal_replay=False, verified_ho
                         "error": (state.get("error") or "")[:400] or None}
     if swing is not None:
         rows["swing"] = swing
-    incomplete = (any(row["status"] != "completed" for row in rows.values()) if terminal_replay
+    incomplete = (holdings_unavailable or any(row["status"] != "completed" for row in rows.values()) if terminal_replay
                   else any(row["status"] == "failed" for key, row in rows.items() if key != "swing"))
     if not incomplete:
         raise ValueError("No enabled rule screener has failed or is incomplete; use the standard verified merge")
