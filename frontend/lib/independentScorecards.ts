@@ -191,6 +191,7 @@ export function scorecardApi(client: Pick<typeof apiService,"get"|"post">, marke
     prepareSwingSource:(sequence:number)=>client.post<{id:number;sequence:number;listings:number;snapshot_id:number;swing_job_ids:number[]}>(base+"/workflows/"+sequence+"/prepare-swing-source?use_latest=true",{}),
     coverage:(sequence:number)=>client.get<WorkflowCoverage>(base+"/workflows/"+sequence+"/coverage",SCORECARD_READ_OPTIONS),
     degradedMerge:(sequence:number)=>client.post<{revision_id:number;final_id:number;coverage:Stage2PartialCoverage}>(base+"/workflows/"+sequence+"/degraded-merge",{},{timeoutMs:65_000}),
+    resumePartialNative:(sequence:number,revision:number)=>client.post<{revision_id:number;final_id:number;coverage:Stage2PartialCoverage;native_request_id:string;native_status:string}>(base+"/workflows/"+sequence+"/degraded-merge?resume_native_revision_id="+revision,{},{timeoutMs:65_000}),
     technicalCoverage:(sequence:number)=>client.get<WorkflowCoverage>(base+"/workflows/"+sequence+"/technical-coverage",SCORECARD_READ_OPTIONS),
     parameterReadiness:(revision:number)=>client.get<ParameterReadiness>(base+"/screener-parameters/ready?revision_id="+revision),
     pendingParameterRuns:()=>client.get<{sequence:number;base_revision_id:number}[]>(base+"/screener-parameters/pending"),

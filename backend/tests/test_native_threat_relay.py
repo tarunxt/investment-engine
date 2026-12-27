@@ -1056,3 +1056,109 @@ async def test_terminal_partial_native_threat_preserves_capture_and_containment(
             assert saved.capture_id == capture.id and saved.capture_digest
             assert await relay.request_is_current(db, saved)
         assert (await stage3_status(db, 8, market, workflow.sequence))["status"] == "blocked"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
+@pytest.mark.parametrize("source_only", [False, True])
+async def test_resume_exact_existing_partial_native_receipt_only(native, monkeypatch, portfolio, source_only):
+    from app.domains.scorecards import degraded_stage2
+    from app.domains.scorecards.universe import digest
+    from app.core.deployment_bridge import DeploymentBridgeMiddleware
+    from app.domains.auth import dependencies as auth
+
+    approve_contained_native(monkeypatch)
+    sessions, captures, _ = native
+    market = relay.MARKETS[portfolio]
+    capture = captures[market]
+    async with sessions() as db:
+        workflow = await db.scalar(select(storage.Workflow).where(storage.Workflow.portfolio == portfolio))
+        workflow.status = "interrupted"
+        workflow.completed_at = NOW
+        coverage = {"status": "partial", "analysis_only": True, "holdings_available": not source_only}
+        manifest = {"owner_id": 7, "portfolio": portfolio, "market": market, "sequence": workflow.sequence,
+                    "snapshot_id": None if source_only else capture.id,
+                    "snapshot_at": None if source_only else capture.captured_at.isoformat(),
+                    "analysis_only": True, "stage2_coverage": coverage,
+                    "stocks": [{"listing": "NSE:ABC" if market == "india" else "NASDAQ:ABC",
+                                "origin": "contender" if source_only else "holding",
+                                "isin": ISIN, "identity": US_IDENTITY}], "unresolved": []}
+        revision = await storage.append(db, workflow.id, "revision", "historical-partial",
+                                        {"digest": digest(manifest), "manifest": manifest})
+        rows = [{"listing": manifest["stocks"][0]["listing"], "analysis_only": True,
+                 "trade_eligible": False, "action": None, "suggested_units": None}]
+        result = {"revision_id": revision.id, "manifest_hash": revision.digest, "analysis_only": True,
+                  "stage2_coverage": coverage, "rows": rows}
+        final = await storage.append(db, workflow.id, "final", "historical-partial",
+                                     {"digest": digest(result), "result": result}, revision_id=revision.id)
+        final.row.status = "partial"
+        await db.commit()
+        revision_id, final_id, workflow_id, sequence = revision.id, final.id, workflow.id, workflow.sequence
+        original_manifest = json.dumps(revision.manifest, sort_keys=True)
+        original_final = json.dumps(final.result_json, sort_keys=True)
+        original_stages = await db.scalar(select(func.count()).select_from(storage.Stage).where(
+            storage.Stage.workflow_id == workflow_id))
+    # Exact native-only route must not reach any new merger, scorer or model.
+    monkeypatch.setattr(degraded_stage2, "recover", AsyncMock(side_effect=AssertionError("must not re-merge")))
+    if source_only:
+        no_capture = AsyncMock(side_effect=AssertionError("must not read latest capture"))
+        monkeypatch.setattr(relay, "load_capture", no_capture)
+    app = FastAPI()
+    app.include_router(scorecards.router)
+    app.add_middleware(RecoveryMiddleware)
+    app.add_middleware(DeploymentBridgeMiddleware)
+    monkeypatch.setenv("CREDX_DEPLOYMENT_BRIDGE", "0")
+    monkeypatch.setattr(auth, "is_auth_disabled", lambda: False)
+
+    async def db_dependency():
+        async with sessions() as db:
+            yield db
+
+    app.dependency_overrides[scorecards.get_async_db] = db_dependency
+    current = SimpleNamespace(id=7)
+    app.dependency_overrides[auth.get_current_user] = lambda: current
+    path = f"/runs/scorecards/{portfolio}/workflows/{sequence}/degraded-merge"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://credx.test") as client:
+        current.id = 8
+        assert (await client.post(path, params={"resume_native_revision_id": revision_id})).status_code == 404
+        current.id = 7
+        assert (await client.post(path, params={"resume_native_revision_id": 0})).status_code == 422
+        assert (await client.post(path, params={"resume_native_revision_id": 999999})).status_code == 404
+        monkeypatch.setenv("CREDX_DEPLOYMENT_BRIDGE", "1")
+        assert (await client.post(path, params={"resume_native_revision_id": revision_id})).status_code == 503
+        monkeypatch.setenv("CREDX_DEPLOYMENT_BRIDGE", "0")
+        monkeypatch.setattr(relay.settings, "native_threat_recovery_enabled", False)
+        refused = await client.post(path, params={"resume_native_revision_id": revision_id})
+        assert refused.status_code == 409 and "containment" in refused.text
+        monkeypatch.setattr(relay.settings, "native_threat_recovery_enabled", True)
+        async with sessions() as db:
+            workflow = await db.get(storage.Workflow, workflow_id)
+            workflow.status = "cancelled"
+            await db.commit()
+        assert (await client.post(path, params={"resume_native_revision_id": revision_id})).status_code == 409
+        async with sessions() as db:
+            workflow = await db.get(storage.Workflow, workflow_id)
+            workflow.status = "interrupted"
+            await db.commit()
+        first = await client.post(path, params={"resume_native_revision_id": revision_id})
+        assert first.status_code == 200, first.text
+        second = await client.post(path, params={"resume_native_revision_id": revision_id})
+        assert second.status_code == 200 and second.json() == first.json()
+        assert first.json()["revision_id"] == revision_id and first.json()["final_id"] == final_id
+        assert first.json()["native_status"] == ("unverified" if source_only else "queued")
+    async with sessions() as db:
+        saved = await db.get(Request, first.json()["native_request_id"])
+        assert saved.workflow_id == workflow_id and saved.revision_id == revision_id
+        assert saved.capture_id == (None if source_only else capture.id)
+        assert await db.scalar(select(func.count()).select_from(Request)) == 1
+        assert await db.scalar(select(func.count()).select_from(storage.Stage).where(
+            storage.Stage.workflow_id == workflow_id)) == original_stages
+        revision = await storage.lookup(db, 7, portfolio, "revision", revision_id)
+        final = await storage.lookup(db, 7, portfolio, "final", final_id)
+        assert json.dumps(revision.manifest, sort_keys=True) == original_manifest
+        assert json.dumps(final.result_json, sort_keys=True) == original_final
+        assert (await db.get(storage.Workflow, workflow_id)).status == "interrupted"
+    degraded_stage2.recover.assert_not_awaited()
+    native_threat_tasks.dispatch.apply_async.assert_not_called()
+    if source_only:
+        no_capture.assert_not_awaited()

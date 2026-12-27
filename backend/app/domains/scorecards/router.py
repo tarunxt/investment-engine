@@ -469,13 +469,18 @@ async def technical_execution_review(observations:list[ExecutionObservation],db:
 
 
 @router.post("/{portfolio}/workflows/{sequence}/degraded-merge")
-async def degraded_merge(portfolio:Portfolio, sequence:int, db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
+async def degraded_merge(portfolio:Portfolio, sequence:int, db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user),
+                         resume_native_revision_id:int | None=None):
     from app.core.recovery import recovery_mode
-    from .degraded_stage2 import recover
+    from .degraded_stage2 import recover, resume_existing_native
 
     parent = await workflow(db, user.id, portfolio, sequence)
     if recovery_mode() and (parent.status not in {"failed", "interrupted"} or parent.completed_at is None):
         raise HTTPException(409, "Analysis-only recovery requires a terminal failed or interrupted workflow")
+    if resume_native_revision_id is not None:
+        if resume_native_revision_id <= 0:
+            raise HTTPException(422, "Positive exact partial revision ID required")
+        return await resume_existing_native(db, user, parent, resume_native_revision_id)
     return await recover(db, user, parent)
 
 
