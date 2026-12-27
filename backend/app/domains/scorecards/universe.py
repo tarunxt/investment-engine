@@ -106,7 +106,7 @@ async def add_us_holding_directory(owner, holdings, registry, now):
     return await add_us_input_directory(owner, {us_holding_key(holding) for holding in holdings}, registry, now)
 
 
-async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify_us_holdings=False, us_identity_roster=(), frozen_only=False):
+async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify_us_holdings=False, us_identity_roster=(), frozen_only=False, allow_retrospective_identity=False):
     india = workflow.portfolio == "india"
     market = "india" if india else "us"
     latest = uses_latest_snapshot(body, workflow.portfolio)
@@ -163,7 +163,7 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
             raise HTTPException(422, f"Swing job {job.id} has no readable recommendations")
         swing_sources.append((run, job, source))
 
-    identity_sources = {}
+    identity_sources, replay_receipts = {}, {}
     if not india:
         from .us_merge_identity import normalized_key
 
@@ -177,6 +177,21 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
 
             identity_sources = admit_verified_inputs(registry, requested, us_identity_roster,
                                                      "Frozen same-run verified roster")
+            # Only the owner-scoped, analysis-only saved-source replay enables
+            # this identity-only corroboration. Never admit new candidates,
+            # override known identities, or refresh providers from this path.
+            missing_held = {key for key in held if resolve_listing(key, registry)[1].startswith("unresolved:")}
+            if allow_retrospective_identity and missing_held and workflow.completed_at:
+                from .us_official_identity import retrospective_identity_rows
+
+                replay_rows = await retrospective_identity_rows(
+                    datetime.now(timezone.utc), utc(workflow.completed_at),
+                    {symbol for _, symbol in missing_held})
+                replay_sources = admit_verified_inputs(registry, missing_held, replay_rows,
+                    "Retrospective official cached identity (not original-run proof)")
+                identity_sources.update(replay_sources)
+                replay_receipts = {row["identity"]["instrument"]: row["identity_proof"]
+                    for row in replay_rows if row["identity"]["instrument"] in replay_sources}
         else:
             identity_sources = await add_us_input_directory(owner, requested, registry, datetime.now(timezone.utc),
                                                            frozen_roster=us_identity_roster, holding_priority=held)
@@ -286,6 +301,9 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
             "verified_listings":corrections, "snapshot_id": snap.id, "snapshot_at": captured.isoformat(), "swing_job_ids": selected,
             **({"snapshot_selection": "latest"} if latest else {}),
             **({"identity_coverage": identity_coverage} if not india else {}),
+            **({"retrospective_identity": {"original_completed_at": utc(workflow.completed_at).isoformat(),
+                "mode": "analysis-only; current identity corroboration, not historical proof",
+                "receipts": replay_receipts}} if replay_receipts else {}),
             **({"holdings_reconciliation": "valuation_only_partial", "holdings_warnings": list(snap.parse_warnings)} if research_only else {}),
             "funds": {"type": "available_margin" if india else "wallet_balance", "value": snap.available_margin if india else None if research_only else snap.wallet_balance,"captured_at":captured.isoformat()},
             **({"spendable_cash": cash} if cash else {}),
