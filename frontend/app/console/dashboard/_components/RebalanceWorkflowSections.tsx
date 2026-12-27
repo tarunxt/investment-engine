@@ -86,6 +86,7 @@ import { WholeShareTrimChoice } from "@/components/WholeShareTrimChoice";
 import { BasketUnitsPopup } from "@/components/BasketUnitsPopup";
 import { type ChurnPolicyDraft, useAntiChurningReview, churnColumns, churnHeaders, churnCells, directionalBlockerReason, AntiChurningRiskControls, AntiChurningReplay } from "@/components/BasketAntiChurning";
 import { BasketChurnSettings } from "@/components/BasketChurnSettings";
+import { reconcileRawExits } from "@/lib/basketExitReconciliation";
 import { BasketColumnTable, BasketColumnPicker, BasketColumnRename } from "@/components/BasketColumnPicker";
 import { BuyHistoryTools, buyHistoryCells, buyHistoryColumns, buyHistoryHeaders, buyHistoryTransactionRows, useBasketBuyHistory } from "@/components/BasketBuyHistory";
 import { basketBuyHistory, basketBuyHoldings, basketBrokerBuyCoverage, recoverSavedUsBuyHoldings } from "@/lib/basketBuyHistory";
@@ -3570,6 +3571,13 @@ function ScopedZerodhaBasketPreviewDialog({
   // Hypothetical basket rows may be displayed and sized, but never selected,
   // frozen for approval, sent to a broker, or captured for calibration.
   const selectableRows = churn.previewActive ? [] : candidateRows;
+  const rawExitListings = new Set(basketRows.filter(row => ["Trim", "Sell All"].includes(rawGroupById.get(row.id) ?? ""))
+    .map(row => stockIdentity(row.symbol, row.exchange)));
+  const rawExitsReady = !scoreRevision?.preview && !displayCalculations.loading && !quoteRead.loading && !loading &&
+    !displayCalculations.error && displayCalculations.historyReady && displayCalculations.indiaBasis !== "scores";
+  const exitReconciliation = churnEnabled && rawExitsReady && !churn.loading && !churn.error && churn.data
+    ? reconcileRawExits(rawExitListings, (churn.previewActive ? candidateRows : selectableRows).map(row =>
+      ({listing: stockIdentity(row.symbol, row.exchange), side: row.side})), churnRows) : null;
   const calculateEntry = (symbol: string, exchange: string, side: "BUY" | "SELL" | null, order?: ZerodhaBasketPreviewOrder, now = entryCheckedAt) => {
     const listing = stockIdentity(symbol, exchange);
     const saved = scoreRevision?.finalRows?.get(listing);
@@ -4172,6 +4180,11 @@ function ScopedZerodhaBasketPreviewDialog({
                 <strong>Order preview readiness:</strong>{" "}
                 {churn.previewActive ? (churn.loading ? "Recalculating unsaved policy preview… Orders disabled." : "Unsaved policy preview — not executable") : scoreRevision?.preview ? "Provisional scores — not executable" : loading || displayCalculations.loading || quoteRead.loading || (churnEnabled && churn.loading) ? "Checking saved inputs and safeguards…" : selectableRows.length > 0 ? `${selectableRows.length} selectable rows; final order checks still required` : "No selectable trades — review the evidence and order blockers below."}
                 <p>Completion of Stage 4 is not authorization or readiness to execute an order.</p>
+                {churnEnabled && (exitReconciliation ? <div aria-label="Raw exit reconciliation" className="mt-2 space-y-1 border-t border-slate-300 pt-2 text-xs">
+                  <p><strong>Raw model sell/trim proposals: {exitReconciliation.raw}</strong> · {churn.previewActive ? "Hypothetical sell candidates" : "Selectable sells"} from raw proposals: {exitReconciliation.matchingSells} · Sells outside raw proposals: {exitReconciliation.outsideRawSells}.</p>
+                  <p>Raw exit outcomes: {exitReconciliation.hold} hold · {exitReconciliation.manualReview} manual review ({exitReconciliation.urgentReview} urgent) · {exitReconciliation.otherNotSelectable} other non-selectable · {exitReconciliation.unavailable} review unavailable.</p>
+                  {exitReconciliation.blockers.length > 0 && <p>Exit checks (overlapping counts): {exitReconciliation.blockers.map(item => item.label + ": " + item.count).join(" · ")}. Raw allocations alone do not authorize exits.</p>}
+                </div> : <p className="mt-2 text-xs">Raw exit reconciliation {scoreRevision?.preview ? "unavailable — provisional scores" : rawExitsReady && !churn.loading ? "unavailable — verified guard review required" : "pending verified inputs"}.</p>)}
               </div>}
               {churnEnabled && <section data-basket-v2-section="blocked audit" aria-label="Anti-churning impact" className="mb-3 rounded-xl border border-violet-200 bg-violet-50 p-3 text-sm text-violet-950">
                 <strong>Anti-Churning Engine</strong> · {churn.loading ? "Checking verified evidence…" : churn.error ? "Review unavailable — orders blocked" : churn.data ? "Policy " + churn.data.policy : "Saved review unavailable"}
@@ -4182,11 +4195,10 @@ function ScopedZerodhaBasketPreviewDialog({
                   loading={churn.loading} reviewError={churn.error} disabled={!widthOwner || Boolean(submission) || placing || usOrderReview} onRefresh={churn.retry}
                   onSaved={() => {setChurnDraft(null); selectionEdited.current = true; onDefaultSelection?.(new Set<string>()); setManualDraftUnits({}); setPriceReviews(new Set()); setUsOrderReview(false); churn.retry();}}
                   sizingReasons={churnSizingReasons} sized={churnSizing} cashTarget={displayCalculations.parameters.cash}
-                  rawSellListings={new Set(basketRows.filter(row=>["Trim","Sell All"].includes(rawGroupById.get(row.id) ?? ""))
-                    .map(row=>stockIdentity(row.symbol,row.exchange)))}
+                  rawSellListings={rawExitsReady ? rawExitListings : undefined}
                   maximumStocks={displayCalculations.parameters.maximumStocks} maxWeight={displayCalculations.parameters.normalised} selectableCount={candidateRows.length}/>
                 {churn.error && <p role="alert">{churn.error} <button type="button" className="underline" onClick={churn.retry}>Retry</button></p>}
-                <p>Raw model sell/trim proposals: {displayCalculations.loading || quoteRead.loading || loading ? "Checking…" : displayCalculations.error || !displayCalculations.historyReady || displayCalculations.indiaBasis === "scores" ? "Unavailable" : [...rawGroupById.values()].filter(a => a === "Sell All" || a === "Trim").length} · {churn.previewActive ? "Preview candidates" : "Final selectable trades"}: {churn.previewActive ? candidateRows.length : selectableRows.length} · Raw allocations are estimates; final quantities follow evidence and portfolio checks.</p>
+                <p>{churn.previewActive ? "All-direction preview candidates" : "All-direction final selectable trades"}: {churn.previewActive ? candidateRows.length : selectableRows.length} · Raw allocations are estimates; final quantities follow evidence and portfolio checks.</p>
                 {churn.data && <p>Evidence checked {new Date(churn.data.checked_at).toLocaleString()} · weekly executed sales {Number(churn.data.weekly_sold).toFixed(2)} · remaining weekly sell budget {Number(churn.data.weekly_sell_budget).toFixed(2)} · {Object.values(churnRows).filter(r => r.decision === "Manual Review").length} manual reviews · {Object.values(churnRows).filter(r => r.decision === "Watchlist").length} watchlist candidates.</p>}
                 {additionalChurnReviews.length > 0 && <details className="mt-2 text-xs"><summary className="cursor-pointer font-medium">{additionalChurnReviews.length} additional guarded listing{additionalChurnReviews.length === 1 ? "" : "s"} outside the displayed allocation rows — no order available</summary><ul className="list-disc pl-5">{additionalChurnReviews.map(([listing, checked]) => <li key={listing}>{listing}: {checked.decision} · {checked.reason}</li>)}</ul></details>}
                 {pairReceipt.receipt && <p>Basket pair #{pairReceipt.receipt.id} saved for calibration · {pairReceipt.receipt.raw_trades} raw / {pairReceipt.receipt.guarded_trades} guarded trades{pairReceipt.receipt.snapshot_issue && ` · ${pairReceipt.receipt.snapshot_issue}`}.</p>}
