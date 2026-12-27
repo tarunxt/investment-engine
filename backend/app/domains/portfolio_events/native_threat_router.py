@@ -43,10 +43,11 @@ class Ready(PublicationScope):
     collect_rows: list[str] | None = Field(default=None, min_length=1, max_length=8)
     research_rows: list[NativeResearchRow] | None = Field(default=None, min_length=1, max_length=12)
     recover_rows: list[str] | None = Field(default=None, min_length=1, max_length=8)
+    resume_rows: list[str] | None = Field(default=None, min_length=1, max_length=8)
 
     @model_validator(mode="after")
     def checkpoint_kind(self):
-        if sum(value is not None for value in (self.collect_rows, self.research_rows, self.recover_rows)) > 1:
+        if sum(value is not None for value in (self.collect_rows, self.research_rows, self.recover_rows, self.resume_rows)) > 1:
             raise ValueError("Use one evidence checkpoint type at a time")
         return self
 
@@ -181,7 +182,9 @@ async def claim(body: Claim, response: Response, access: WorkerAccess = Depends(
         rows = [{**row, "saved_primary_evidence": list(evidence.get((row["listing"], row["identity"]), {}).values())[:10]}
                 for row in request.roster]
         packets.append({**relay.receipt(request, now), "lease": request.lease, "lease_until": request.lease_until,
-                        "roster_digest": request.roster_digest, "rows": rows, "evidence_engine_protocol": engine.VERSION})
+                        "roster_digest": request.roster_digest, "rows": rows, "evidence_engine_protocol": engine.VERSION,
+                        "checkpointed_rows": sorted(set((request.result or {}).get("evidence_packet", {})) |
+                                                     set((request.result or {}).get("research_packet", {})))})
     await db.commit()
     return {"requests": packets}
 
@@ -215,6 +218,15 @@ async def ready(request_id: UUID, body: Ready, response: Response,
     now = datetime.now(UTC)
     request = await owned_request(db, access, request_id, lock=True)
     await require_publication_scope(db, request, body, now)
+    if body.resume_rows is not None:
+        keys = body.resume_rows
+        if len(set(keys)) != len(keys) or not set(keys) <= {r["row_id"] for r in request.roster}:
+            raise HTTPException(422, "Resume rows must match unique frozen rows.")
+        # Read-only recovery on the exact existing private claim. No network,
+        # new credential, other-request history, route or source qualification.
+        saved = request.result or {}
+        return {"request_id": str(request_id), **{kind: {k: saved.get(kind, {})[k] for k in keys if k in saved.get(kind, {})}
+                for kind in ("evidence_packet", "research_packet")}}
     if body.research_rows is not None:
         indexed = {row["row_id"]: row for row in request.roster}
         saved = dict((request.result or {}).get("research_packet", {}))
