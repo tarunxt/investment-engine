@@ -120,9 +120,16 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
     from datetime import datetime, timedelta, timezone
     import json
     from unittest.mock import AsyncMock
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from app.core.deployment_bridge import DeploymentBridgeMiddleware
+    from app.core.recovery import RecoveryMiddleware
+    from app.domains.auth import dependencies as auth
     from app.domains.auth.models import ActivityLog
+    from app.domains.scorecards import router as scorecards
+    from app.infrastructure.database.session import get_async_db
     from app.domains.runs.models import AutoRebalanceWorkflow, AutoRebalanceWorkflowStage
-    from app.domains.scorecards import board, csv_imports, csv_scorecard, degraded_stage2, storage, universe
+    from app.domains.scorecards import board, csv_imports, csv_scorecard, storage, universe
     from app.domains.scorecards.screener_library import CSV_SCREENER, UPSTOX_SCREENER
     from app.domains.scorecards.screener_parameters import measures, units_for
     from app.domains.scorecards.screener_runs import FINISHED
@@ -188,9 +195,51 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         db.add_all([ActivityLog(user_id=7, resource_id=parent.id, action=BATCH, details=json.dumps(batch)), failed])
         await db.commit()
         source_hash = failed.details
-        first = await degraded_stage2.recover(db, SimpleNamespace(id=7), parent)
-        second = await degraded_stage2.recover(db, SimpleNamespace(id=7), parent)
+        # Exercise the actual authenticated HTTP route through both containment
+        # layers instead of calling the implementation directly. Only the owned
+        # exact workflow may reach the saved-source recovery handler.
+        monkeypatch.setenv("CREDX_RECOVERY_MODE", "1")
+        monkeypatch.setenv("CREDX_DEPLOYMENT_BRIDGE", "0")
+        monkeypatch.setattr(auth, "is_auth_disabled", lambda: False)
+        app = FastAPI()
+        app.include_router(scorecards.router)
+        app.add_middleware(RecoveryMiddleware)
+        app.add_middleware(DeploymentBridgeMiddleware)
+
+        async def session():
+            async with audit_db.sessions() as request_db:
+                yield request_db
+
+        app.dependency_overrides[get_async_db] = session
+        path = f"/runs/scorecards/{portfolio}/workflows/99/degraded-merge"
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            assert (await client.post(path)).status_code == 401
+            app.dependency_overrides[auth.get_current_user] = lambda: SimpleNamespace(id=8)
+            assert (await client.post(path)).status_code == 404
+            app.dependency_overrides[auth.get_current_user] = lambda: SimpleNamespace(id=7)
+            other = "indmoney_us" if india else "india"
+            assert (await client.post(f"/runs/scorecards/{other}/workflows/99/degraded-merge")).status_code == 404
+            assert (await client.get(path)).status_code == 405
+            for method, denied_path in [("PUT", path), ("POST", path + "/place-orders"),
+                                        ("POST", "/zerodha/orders")]:
+                denied = await client.request(method, denied_path)
+                assert denied.status_code == 503 and denied.json()["code"] == "RECOVERY_CONTAINMENT"
+
+            monkeypatch.setenv("CREDX_DEPLOYMENT_BRIDGE", "1")
+            blocked = await client.post(path)
+            assert blocked.status_code == 503
+            assert blocked.json()["code"] == "DEPLOYMENT_HANDOFF"
+            monkeypatch.setenv("CREDX_DEPLOYMENT_BRIDGE", "0")
+            response = await client.post(path)
+            assert response.status_code == 200, response.text
+            first = response.json()
+            response = await client.post(path)
+            assert response.status_code == 200, response.text
+            second = response.json()
+
         assert first == second
+        await db.refresh(parent)
+        await db.refresh(failed)
         assert parent.status == "failed" and failed.details == source_hash
         revision = await storage.lookup(db, 7, portfolio, "revision", first["revision_id"])
         final = await storage.lookup(db, 7, portfolio, "final", first["final_id"])
