@@ -1,7 +1,7 @@
 "use client";
 
 import {useEffect, useState} from "react";
-import type {BuyHistoryMarket} from "@/lib/basketBuyHistory";
+import {reconciliationMatchesSnapshot, type BuyHistoryMarket, type ReconciliationSnapshot} from "@/lib/basketBuyHistory";
 import {URLs} from "@/lib/urls";
 import {apiService} from "@/services/api";
 
@@ -11,7 +11,7 @@ type Issue = {
   held_cost: string | null; open_cost: string | null;
 };
 type Status = {
-  checked_at: string; snapshot_at: string | null; holding_count: number; reconciled_count: number;
+  checked_at: string; snapshot_id?: number | null; snapshot_at: string | null; holding_count: number; reconciled_count: number;
   repaired_executions: number; issues: Issue[];
   delivery_netting?: {listing: string; session: string; fifo_average: string; delivery_average: string}[];
 };
@@ -30,8 +30,8 @@ const messages: Record<string, string> = {
   cost_mismatch: "Open FIFO average cost differs from the holdings snapshot.",
 };
 
-export function PortfolioTradeReconciliation({market, summaryOnly = false}: {
-  market: BuyHistoryMarket; summaryOnly?: boolean;
+export function PortfolioTradeReconciliation({market, summaryOnly = false, expectedSnapshot}: {
+  market: BuyHistoryMarket; summaryOnly?: boolean; expectedSnapshot?: ReconciliationSnapshot;
 }) {
   const portfolio = market === "india" ? "india" : "indmoney_us";
   const endpoint = `${URLs.runs.create()}/scorecards/${portfolio}/buy-history/reconciliation`;
@@ -39,6 +39,7 @@ export function PortfolioTradeReconciliation({market, summaryOnly = false}: {
   const [pending, setPending] = useState<{baseline: string | null} | null>(null);
   const [starting, setStarting] = useState(false);
   const [message, setMessage] = useState("");
+  const [readError, setReadError] = useState(false);
   const status = loaded?.endpoint === endpoint ? loaded.status : null;
   const tradesHref = market === "india" ? "/console/zerodha/trades" : "/console/indmoney-us/trades";
 
@@ -49,11 +50,13 @@ export function PortfolioTradeReconciliation({market, summaryOnly = false}: {
         const result = await apiService.get<Status | null>(endpoint, {signal: controller.signal});
         if (controller.signal.aborted) return;
         setLoaded({endpoint, status: result});
+        setReadError(false);
         if (pending && result && (pending.baseline === null || Date.parse(result.checked_at) > Date.parse(pending.baseline))) {
           setPending(null);
           setMessage("");
         }
       } catch (error) {
+        if (!controller.signal.aborted) setReadError(true);
         if (pending && !controller.signal.aborted) {
           setMessage(error instanceof Error ? error.message : "Could not read broker reconciliation.");
         }
@@ -81,6 +84,26 @@ export function PortfolioTradeReconciliation({market, summaryOnly = false}: {
       setStarting(false);
     }
   };
+
+  // In a basket this is an independent, read-only broker receipt. Do not
+  // silently apply a receipt for another holdings capture or imply that
+  // broker FIFO coverage verifies purchase-time score/listing attribution.
+  if (expectedSnapshot) {
+    const matches = !readError && reconciliationMatchesSnapshot(expectedSnapshot, status);
+    return <section aria-label="Current broker trade reconciliation" className="mb-2 rounded border border-slate-200 px-2.5 py-2 text-xs text-slate-700">
+      <div role="status">
+        <strong>Current broker ledger: </strong>
+        {matches && status ? <span className={status.reconciled_count === status.holding_count ? "text-emerald-700" : "text-amber-800"}>
+          {status.reconciled_count}/{status.holding_count} holdings reconciled
+        </span> : readError ? "Reconciliation read unavailable." : !loaded ? "Checking saved reconciliation…" :
+          "No matching reconciliation receipt for this holdings snapshot."}
+        {" · "}Holdings capture <time dateTime={expectedSnapshot.captured_at}>{new Date(expectedSnapshot.captured_at).toLocaleString("en-GB", {timeZone: "Asia/Kolkata"})} IST</time>.
+        {matches && status && <> Checked <time dateTime={status.checked_at}>{new Date(status.checked_at).toLocaleString("en-GB", {timeZone: "Asia/Kolkata"})} IST</time>.</>}
+        {" "}Broker quantities and costs only; purchase-time scores are assessed separately.
+      </div>
+      <a className="font-semibold underline" href={tradesHref}>View executed trades and reconciliation</a>
+    </section>;
+  }
 
   if (summaryOnly) {
     const needsReview = status?.issues.filter(issue => issue.reason !== "holdings_snapshot_pending") ?? [];

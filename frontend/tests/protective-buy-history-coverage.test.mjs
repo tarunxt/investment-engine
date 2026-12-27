@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { basketBuyHoldings, recoverSavedUsBuyHoldings, basketBrokerBuyCoverage } from "../lib/basketBuyHistory.ts";
+import { basketBuyHoldings, recoverSavedUsBuyHoldings, basketBrokerBuyCoverage, selectBasketBuyHistorySnapshot, brokerReconciliationSnapshot, reconciliationMatchesSnapshot } from "../lib/basketBuyHistory.ts";
 
 const stamp = "2026-12-10T21:00:00Z";
 const row = (i) => ({symbol:"TEST"+i, quantity:1, average_price:10, invested_value:10, market_price:11, market_change_percent:0});
@@ -84,4 +84,48 @@ test("a contender-only or unknown role never admits a holding even if quantity m
     assert.equal(coverage.reconciled,24);
     assert.deepEqual(coverage.identityGaps,["TEST4"]);
   }
+});
+
+test("a published basket remains pinned when a newer broker capture arrives",()=>{
+  const newer={...broker,id:51,captured_at:"2026-12-11T21:00:00Z",
+    holdings:broker.holdings.map((h,i)=>i===0?{...h,quantity:2}:h)};
+  const snapshot=selectBasketBuyHistorySnapshot("us",broker,newer,true);
+  assert.equal(snapshot,broker);
+  const candidates=basketBuyHoldings(snapshot,"us",live);
+  const recovered=recoverSavedUsBuyHoldings(snapshot,broker,candidates,live,final);
+  const coverage=basketBrokerBuyCoverage(recovered,fills,snapshot,"us");
+  assert.equal(coverage.reconciled,25);
+  assert.equal(coverage.scored,25);
+  assert.equal(recovered.get(final[0].listing).quantity,1);
+  // The newer capture retains its own reconciliation lineage.
+  assert.equal(brokerReconciliationSnapshot(newer).id,51);
+});
+
+test("failed or analysis-only US workflow cannot report zero basket reconciliation from the broker roster alone",()=>{
+  assert.equal(selectBasketBuyHistorySnapshot("us",broker,broker,false),null);
+  assert.equal(selectBasketBuyHistorySnapshot("us",null,broker,true),null);
+  assert.equal(selectBasketBuyHistorySnapshot("us",null,broker,false),null);
+});
+
+test("broker ledger receipt uses snapshot id, capture time, full roster and checked time",()=>{
+  const expected=brokerReconciliationSnapshot(broker);
+  const valid={snapshot_id:broker.id,snapshot_at:stamp,holding_count:25,reconciled_count:25,
+    checked_at:"2026-12-10T21:05:00Z"};
+  assert.equal(reconciliationMatchesSnapshot(expected,valid),true);
+  assert.equal(reconciliationMatchesSnapshot(expected,{...valid,reconciled_count:4}),true);
+  for(const bad of [null,{...valid,snapshot_id:51},{...valid,snapshot_at:"2026-12-09T21:00:00Z"},
+    {...valid,holding_count:4,reconciled_count:4},{...valid,reconciled_count:26},
+    {...valid,checked_at:"2026-12-10T20:59:00Z"},{...valid,checked_at:"unknown"}])
+    assert.equal(reconciliationMatchesSnapshot(expected,bad),false);
+  const partial=brokerReconciliationSnapshot({...broker,reported_holdings_count:26});
+  assert.equal(partial.holdingCount,26);
+  assert.equal(reconciliationMatchesSnapshot(partial,valid),false);
+});
+
+test("the India selection contract remains unchanged",()=>{
+  const pinned={id:90,captured_at:stamp,holdings_market_value:100,holdings:[]};
+  const current={...pinned,id:91};
+  assert.equal(selectBasketBuyHistorySnapshot("india",pinned,current,true),current);
+  assert.equal(selectBasketBuyHistorySnapshot("india",pinned,null,false),pinned);
+  assert.equal(brokerReconciliationSnapshot(current),null);
 });
