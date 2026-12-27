@@ -51,6 +51,9 @@ this is not a verified capitalization roster.
   coverage before full successful US recovery; no paid provider, order or
   original-run rewrite. No source activation or relaxation of CAP1 by this patch.
 
+- R5 (additional regression): exercise the genuine persisted successful owner-scoped saved-source handler through both RecoveryMiddleware and DeploymentBridgeMiddleware for India and US. The exact POST stays retryably denied during a deployment bridge handoff (503 DEPLOYMENT_HANDOFF, Retry-After 5); GET cannot mutate, cross-market cannot access the workflow (404). Only after bridge drain may the owned terminal saved-source recovery commit. The repeated request returns the identical revision/final; existing no-dispatch/no-usage, immutable original and zero-trade checks still run.
+- 27 Dec #193 confirmed read-only DB receipt (SSM 63e0b677-3a3e-4494-b06d-02bf5e8dac5d at 14:03:06 IST, checkout 8cb6024fd7a6614bb0bcba2b2fb416ccb33f68e6): workflow 424 failed; one exact Stage 1 snapshot #151 captured 26 Dec 13:06:45.429 IST; 25/25 holdings, reported count and known quantities, one frozen batch, parsed; market session unverified (NULL). The configured owner registry contains 20 records, only 4/25 held listings resolve and 21 remain unresolved through that registry. This is distinct from prospective public listing-source verification; do not declare the immutable #193 inputs fully verified or use a later price/cap snapshot. Canonical PG/Redis ready; recovery worker active and normal workers/beat inactive. Verify actual #1989 release and handler response separately.
+
 
 ### 27 Dec 2026 — A18-R6 retrospective held-identity corroboration
 
