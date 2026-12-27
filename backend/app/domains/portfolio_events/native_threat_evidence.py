@@ -2,7 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 import re
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import UUID, NAMESPACE_URL, uuid5
 
@@ -52,6 +52,7 @@ class NativeResearchSource(RelayModel):
     # This is a native researcher observation, not a server-verified archive
     # match. An index URL links the reported dissemination time to its source.
     index_url: str | None = Field(default=None, max_length=1000)
+    review_channel: Literal["issuer_ir", "regulators", "independent_news"] | None = None
 
 
 class NativeResearchRow(RelayModel):
@@ -59,6 +60,21 @@ class NativeResearchRow(RelayModel):
     listing: str = Field(min_length=1, max_length=100)
     identity: str | None = Field(max_length=512)
     sources: list[NativeResearchSource] = Field(max_length=12)
+    reviews: list["NativeReviewReceipt"] = Field(default_factory=list, max_length=3)
+    base_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+
+class NativeReviewReceipt(RelayModel):
+    channel: Literal["issuer_ir", "regulators", "independent_news"]
+    outcome: Literal["complete", "incomplete", "unavailable"]
+    window_start: AwareDatetime
+    window_end: AwareDatetime
+    checked_at: AwareDatetime
+    urls: list[Annotated[str, Field(min_length=12, max_length=1000)]] = Field(max_length=6)
+    notes: str = Field(min_length=30, max_length=800)
+
+
+NativeResearchRow.model_rebuild()
 
 
 class Assessment(RelayModel):
@@ -300,7 +316,7 @@ def critical_result(expected, market, sources, critical):
     return result
 
 
-def evaluate(roster, publication, *, cutoff, now, archived, evidence=None, research=None):
+def evaluate(roster, publication, *, cutoff, now, archived, evidence=None, research=None, genuine=False):
     expected = {row["row_id"]: row for row in roster}
     submissions = {}
     for row in publication.rows:
@@ -351,6 +367,19 @@ def evaluate(roster, publication, *, cutoff, now, archived, evidence=None, resea
                 row["coverage_gap"] = packet["gap"]
         row.setdefault("quality", "unassessed" if row["recommendation"] == "Unverified" else
                        "complete" if row.get("score") is not None else "provisional")
+        if genuine:
+            from .native_threat_engine import VERSION, genuine_gaps
+            gaps, recorded = genuine_gaps(row, submission, row, market=publication.market, cutoff=cutoff, now=now,
+                                           evidence=packet, research=(research or {}).get(row["row_id"]))
+            # Keep individually supported adverse-event scores and verified
+            # critical alerts; never label isolated evidence full-window complete.
+            # A zero/no-exit disposition requires affirmative full coverage.
+            if gaps and row["recommendation"] == "No Exit Signal":
+                row.update(recommendation="Monitor", score=None, severity=None, confidence="low",
+                           analysis="Genuine evidence coverage remains incomplete. " + row["analysis"])
+            quality = "unassessed" if row["recommendation"] == "Unverified" else "provisional" if gaps else "complete"
+            row.update(quality=quality, genuine_quality=quality, evidence_engine_version=VERSION)
+            row.setdefault("qualification_diagnostics", {}).update(genuine_gaps=gaps, recorded_review_channels=recorded)
     quality = coverage_counts(rows)
     assessed = quality["complete"] + quality["provisional"]
     if publication.failure:
@@ -364,6 +393,8 @@ def evaluate(roster, publication, *, cutoff, now, archived, evidence=None, resea
 
 
 def coverage_counts(rows):
-    complete = sum(row.get("score") is not None for row in rows)
+    # Old immutable reports retain their historical semantics. New publications
+    # count independently qualified full evidence, not merely a numeric score.
+    complete = sum(row.get("genuine_quality", "complete" if row.get("score") is not None else "provisional") == "complete" for row in rows)
     unassessed = sum(row["recommendation"] == "Unverified" for row in rows)
     return {"complete": complete, "provisional": len(rows) - complete - unassessed, "unassessed": unassessed}
