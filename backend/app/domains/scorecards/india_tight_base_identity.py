@@ -48,6 +48,12 @@ SPLITS = {
         ("https://nsearchives.nseindia.com/content/circulars/CMPT77284.pdf",
          "https://www.msei.in/markets/equity/get-quotes/default?symbol=GNRL"),
     ),
+    # Clearing confirms the old ISIN and ratio; the listing circular sets the new trading ISIN.
+    "NSE:INTERARCH": Split(
+        "INE00M901018", "INE00M901026", "2026-11-30", 5,
+        ("https://nsearchives.nseindia.com/content/circulars/CMPT77615.pdf",
+         "https://nsearchives.nseindia.com/content/circulars/CML77622.pdf"),
+    ),
     "NSE:JLHL": Split(
         "INE682M01012", "INE682M01020", "2026-07-24", 5,
         ("https://nsearchives.nseindia.com/content/circulars/CML75329.pdf",

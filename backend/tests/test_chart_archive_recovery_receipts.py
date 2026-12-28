@@ -111,6 +111,7 @@ def test_official_nse_exact_identity_fallback_no_conflict_or_broker_token():
 @pytest.mark.parametrize("listing,old,new,effective,ratio", [
     ("NSE:BANSALWIRE", "INE0B9K01025", "INE0B9K01033", "2026-10-16", 5),
     ("NSE:GNRL", "INE207H01018", "INE207H01026", "2026-11-05", 10),
+    ("NSE:INTERARCH", "INE00M901018", "INE00M901026", "2026-11-30", 5),
     ("NSE:JLHL", "INE682M01012", "INE682M01020", "2026-07-24", 5),
     ("NSE:KRISHANA", "INE506W01012", "INE506W01020", "2026-07-03", 5),
     ("NSE:POCL", "INE063E01053", "INE063E01061", "2026-07-21", 2.5),
