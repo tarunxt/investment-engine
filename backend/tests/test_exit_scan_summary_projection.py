@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.domains.portfolio_events import native_threat_read, technical_reference_read
+from app.domains.portfolio_events import exit_read, native_threat_read, technical_reference_read
 
 NOW = datetime(2026, 12, 28, 6, tzinfo=UTC)
 
@@ -68,6 +68,73 @@ async def test_archive_reference_gap_preserves_existing_saved_proposals(monkeypa
     assert result["rows"][0]["reference_gap"] == "Latest session missing"
     assert result["rows"][0]["active_level"] is None
     assert "archive_references" not in row
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("market, listing", [("india", "NSE:TEST"), ("us", "NASDAQ:TEST")])
+async def test_optional_archive_timeout_preserves_required_coverage(monkeypatch, market, listing):
+    snapshot = SimpleNamespace(captured_at=NOW, holdings_count=1)
+    saved = {"proposals": {"csv-scorecard": {"support": 100, "review_only": True}}}
+    row = {"listing": listing, "identity": "exact", "shadow_proposals": saved, "active_level": None}
+    projection = {"technical": {}, "capture_valid": True, "rows": [row]}
+
+    class DB:
+        invalidated = False
+
+        async def scalar(self, _):
+            return snapshot
+
+        @asynccontextmanager
+        async def begin_nested(self):
+            yield
+
+    db = DB()
+
+    async def roster(*args):
+        return [], [], []
+
+    async def shadow(*args, **kwargs):
+        return projection
+
+    async def runtime(db, *, owner, market, projection):
+        assert not db.invalidated
+        projection["technical"]["fresh_observations"] = 0
+        projection["technical"]["observed_at"] = NOW.isoformat()
+        return projection
+
+    async def native(db, owner, market, snapshot, projection):
+        assert not db.invalidated
+        projection["threat"] = {"periodic": {"receipt": "owner-scoped-fixture"}}
+        return projection
+
+    async def history(db, *args, **kwargs):
+        db.invalidated = True
+        raise TimeoutError
+
+    monkeypatch.setattr(exit_read, "capture_key", lambda *args: "exact-capture")
+    monkeypatch.setattr(exit_read, "valid_capture", lambda *args: True)
+    monkeypatch.setattr(exit_read, "saved_roster", roster)
+    monkeypatch.setattr(exit_read, "project_exit_coverage", lambda **kwargs: projection)
+    monkeypatch.setattr(exit_read, "add_current_shadow", shadow)
+    monkeypatch.setattr(exit_read, "add_technical_runtime", runtime)
+    monkeypatch.setattr(native_threat_read, "add_native_assessment", native)
+    monkeypatch.setattr(technical_reference_read.market_archive, "identity_matches", lambda *args: True)
+    monkeypatch.setattr(technical_reference_read, "archive_schedule", lambda *args: {})
+    monkeypatch.setattr(technical_reference_read, "read_history", history)
+
+    async def calendar(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr(technical_reference_read, "read_verified_calendar_events", calendar)
+    result = await exit_read.current_exit_coverage(db, 7, market, technical_references=True)
+    assert db.invalidated
+    assert result["technical"]["reference_archive"]["status"] == "Unavailable"
+    assert result["technical"]["reference_archive"]["observed_at"] == NOW.isoformat()
+    assert result["technical"]["fresh_observations"] == 0
+    assert result["threat"]["periodic"]["receipt"] == "owner-scoped-fixture"
+    assert result["rows"][0]["shadow_proposals"] is saved
+    assert result["rows"][0]["active_level"] is None
+
 
 @pytest.mark.parametrize("market", ["india", "us"])
 def test_unassessed_news_report_is_latest_publication_not_legacy_clearance(monkeypatch, market):
