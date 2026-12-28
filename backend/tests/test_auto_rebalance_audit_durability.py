@@ -4,7 +4,7 @@ External sockets and task dispatch are disabled. PostgreSQL locking has a
 separate, explicitly opted-in integration suite.
 """
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -1115,3 +1115,55 @@ async def test_indmoney_partial_sync_reads_only_exact_owned_snapshot_and_persist
                                            parse_warnings=["ambiguous"], holdings_count=25))
         await db.commit()
         assert enrich(receipt, await read_diagnostics(db, 7, [receipt])) == receipt
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("late_attachment", [False, True])
+async def test_indmoney_sync_cannot_save_capture_ahead_of_completion(audit_db, monkeypatch, late_attachment):
+    from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
+    from app.domains.scorecards.degraded_stage2 import exact_sync_receipt
+
+    now = FINISH
+    captured_at = FINISH + timedelta(milliseconds=456)
+
+    class ServerClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(routes, "datetime", ServerClock)
+    async with audit_db.engine.begin() as connection:
+        await connection.run_sync(IndMoneyUsPortfolioSnapshot.__table__.create, checkfirst=True)
+
+    async with audit_db.sessions() as db:
+        workflow = AutoRebalanceWorkflow(user_id=OWNER.id, portfolio="indmoney_us",
+                                         sequence=42, label="IndMoney US Run #42")
+        db.add(workflow)
+        db.add(IndMoneyUsPortfolioSnapshot(user_id=OWNER.id, captured_at=captured_at,
+                                           snapshot_date=captured_at.date(), raw_text="synthetic fixture",
+                                           holdings_count=25, reported_holdings_count=25))
+        await db.commit()
+        old_status = "completed" if late_attachment else "processing"
+        await routes.update_auto_rebalance_stage(
+            "indmoney_us", 42, "sync", AutoRebalanceStageUpdateRequest(status=old_status), db, OWNER,
+        )
+        original_dispatches = audit_db.dispatch.call_count
+        receipt = AutoRebalanceStageUpdateRequest(status="completed", summary={
+            "portfolio_snapshot_at": captured_at.isoformat(), "portfolio_stock_count": 25,
+        })
+        if late_attachment:
+            now = LATE
+        with pytest.raises(HTTPException, match="capture is later than the sync completion") as pending:
+            await routes.update_auto_rebalance_stage("indmoney_us", 42, "sync", receipt, db, OWNER)
+        assert pending.value.status_code == 409
+        saved = await db.scalar(select(AutoRebalanceWorkflowStage).where(
+            AutoRebalanceWorkflowStage.workflow_id == workflow.id,
+        ))
+        assert saved.status == old_status and "portfolio_snapshot_at" not in saved.summary_json
+        assert audit_db.dispatch.call_count == original_dispatches
+        if not late_attachment:
+            now = LATE
+            stored = await routes.update_auto_rebalance_stage("indmoney_us", 42, "sync", receipt, db, OWNER)
+            assert response_facts(stored)["completed_at"] == LATE
+            assert (await exact_sync_receipt(db, workflow))[:2] == (captured_at, 25)
+            assert audit_db.dispatch.call_count == original_dispatches + 1

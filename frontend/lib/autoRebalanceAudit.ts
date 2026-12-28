@@ -128,6 +128,8 @@ export class AutoRebalanceAuditSession {
       run_id: payload.run_id ?? previous?.run_id ?? null,
       job_id: payload.job_id ?? previous?.job_id ?? null,
     });
+    const indmoneyCapture = stage === "sync" && this.metadata.auto_rebalance_portfolio === "indmoney_us"
+      ? capturedPayload.summary?.portfolio_snapshot_at : undefined;
     this.latest.set(stage, capturedPayload);
     this.revision += 1;
     this.pending += 1;
@@ -141,6 +143,10 @@ export class AutoRebalanceAuditSession {
             const saved = await this.dependencies.persist(stage, capturedPayload);
             if (saved.stage !== stage || saved.status !== capturedPayload.status) {
               throw new Error(`The saved ${stage} status does not match this update.`);
+            }
+            if (typeof indmoneyCapture === "string" && (saved.summary?.portfolio_snapshot_at !== indmoneyCapture ||
+              saved.summary?.portfolio_stock_count !== capturedPayload.summary?.portfolio_stock_count)) {
+              throw new Error("The saved INDmoney sync receipt names a different holdings capture.");
             }
             this.failures.delete(stage);
             return { saved: true };
