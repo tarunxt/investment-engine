@@ -26,7 +26,7 @@ def submission(row=ROW, status=news.ADVERSE, event_status="confirmed", recommend
 
 def packet(row=ROW, complete=True, eligible=True):
     value = {"listing": row["listing"], "identity": row["identity"], "sources": [
-        {"url": URL, "eligible_context": eligible, "verification": "native_news_only", "review_channel": "independent_news"}],
+        {"url": URL, "fact": f"{row['listing']} reported material financial loss.", "eligible_context": eligible, "verification": "native_news_only", "review_channel": "independent_news"}],
         "reviews": [{"channel": "independent_news", "verification": "native_news_review_only",
                      "coverage_recorded": complete, "outcome": "complete" if complete else "incomplete",
                      "window_match": True, "retrieval_match": True, "urls": [URL]}]}
@@ -122,7 +122,7 @@ async def test_news_relay_both_triggers_no_collectors_and_immutable_receipt(nati
     row = claimed["rows"][0]
     research = {k: row[k] for k in ("row_id", "listing", "identity")}
     research.update(sources=[{"url": URL, "published_at": (NOW-timedelta(days=1)).isoformat(),
-        "checked_at": NOW.isoformat(), "fact": "Confirmed material financial loss reported for exact issuer.",
+        "checked_at": NOW.isoformat(), "fact": f"Confirmed material financial loss reported for {row['listing']}.",
         "review_channel": "independent_news"}], reviews=[{"channel": "independent_news", "outcome": "complete",
         "window_start": (NOW-timedelta(days=7)).isoformat(), "window_end": NOW.isoformat(),
         "checked_at": NOW.isoformat(), "urls": [URL], "notes": "Exact listing researched across full frozen review period."}])
@@ -184,3 +184,43 @@ async def test_real_expired_news_lease_retry_preserves_research(native, monkeypa
         request = await db.get(Request,initial["request_id"])
         assert request.result["rows"][0]["news_reviews"][0]["outcome"] == "unavailable"
         assert not request.result["rows"][0].get("alert")
+
+
+
+@pytest.mark.parametrize("listing,identity", [("NSE:ALPHABIO", ISIN), ("NASDAQ:ABIO", US_IDENTITY)])
+def test_wrong_issuer_article_cannot_qualify_even_when_frozen_row_matches(listing, identity):
+    row = {**ROW, "listing": listing, "identity": identity}
+    p = packet(row)
+    # The enclosing packet and submitted row match; the article does not.
+    p["sources"][0]["fact"] = "Beta Bank reported a cyberattack on customers' accounts."
+    p["digest"] = digest({k: v for k, v in p.items() if k != "digest"})
+    result = news.evaluate_row(row, submission(row, research_digest=p["digest"]), p)
+    assert result["news_status"] == news.UNAVAILABLE
+    assert result["recommendation"] == "Unverified" and result["news_score"] is None
+    assert not result["sources"] and "exact frozen issuer" in result["analysis"]
+    assert result["news_reviews"][0]["coverage_recorded"] is False
+    assert p["reviews"][0]["coverage_recorded"] is True
+    clear = submission(row, status=news.CLEAR, recommendation="No Exit Signal", event_status="none",
+                       event=None, impact=0, source_urls=[], research_digest=p["digest"])
+    assert news.evaluate_row(row, clear, p)["recommendation"] == "Unverified"
+
+
+def test_source_subject_binding_requires_actual_attributed_fact_and_review():
+    from app.domains.portfolio_events.native_threat_evidence import NativeResearchSource, NativeReviewReceipt
+    row = {**ROW, "listing": "NSE:ALPHABIO", "name": "Alpha Biotech Limited"}
+    source = NativeResearchSource(url=URL, published_at=NOW-timedelta(days=1), checked_at=NOW,
+        fact="Beta Bank reported unauthorised transactions in customers' accounts.", review_channel="independent_news")
+    rejected = news.checkpoint_source(source, expected=row, cutoff=NOW, claimed_at=NOW, now=NOW)
+    assert rejected["news_subject_match"] is False and rejected["eligible_context"] is False
+    assert rejected["url"] == URL and "issuer attribution" in rejected["rejection"]
+    good = source.model_copy(update={"fact": "Alpha Biotech reported a material financial loss."})
+    accepted = news.checkpoint_source(good, expected=row, cutoff=NOW, claimed_at=NOW, now=NOW)
+    assert accepted["news_subject_match"] is True and accepted["eligible_context"] is True
+    review = NativeReviewReceipt(channel="independent_news", outcome="complete", window_start=NOW-timedelta(days=7),
+        window_end=NOW, checked_at=NOW, urls=[URL], notes="Actual fixture review across the entire frozen window.")
+    assert not news.checkpoint_review(review, sources=[rejected], cutoff=NOW, claimed_at=NOW, now=NOW)["coverage_recorded"]
+    assert news.checkpoint_review(review, sources=[accepted], cutoff=NOW, claimed_at=NOW, now=NOW)["coverage_recorded"]
+    short = {**row, "listing": "NYSE:A", "name": "A"}
+    assert not news.source_identity_match(short, {"fact": "A bank reported a material loss."})
+    assert news.source_identity_match(short, {"fact": "NYSE:A reported a material loss."})
+    assert not news.source_identity_match(row, {"fact": "ALPHABIOX reported a material loss."})
