@@ -224,3 +224,40 @@ def test_source_subject_binding_requires_actual_attributed_fact_and_review():
     assert not news.source_identity_match(short, {"fact": "A bank reported a material loss."})
     assert news.source_identity_match(short, {"fact": "NYSE:A reported a material loss."})
     assert not news.source_identity_match(row, {"fact": "ALPHABIOX reported a material loss."})
+
+
+@pytest.mark.parametrize("listing,identity,name", [
+    ("NSE:ALPHABIO", ISIN, "Alpha Biotech Limited"),
+    ("NASDAQ:ABIO", US_IDENTITY, "Alpha Biotechnology Inc"),
+])
+def test_frozen_row_label_is_not_article_attribution(listing, identity, name):
+    from app.domains.portfolio_events.native_threat_evidence import NativeResearchSource, NativeReviewReceipt
+    row = {**ROW, "listing": listing, "identity": identity, "name": name}
+    symbol = listing.split(":")[1]
+    unrelated = "Independent publisher reported unauthorised transactions at Beta Bank."
+    for prefix in (listing + ": ", "[" + listing + "] ", "Issuer:" + listing + " — ",
+                   "$" + symbol + ": ", symbol + " - ", name + ": "):
+        fact = prefix + unrelated
+        assert not news.source_identity_match(row, {"fact": fact})
+        source = NativeResearchSource(url=URL, published_at=NOW-timedelta(days=1), checked_at=NOW,
+            fact=fact, review_channel="independent_news")
+        rejected = news.checkpoint_source(source, expected=row, cutoff=NOW, claimed_at=NOW, now=NOW)
+        assert not rejected["news_subject_match"] and not rejected["eligible_context"]
+        review = NativeReviewReceipt(channel="independent_news", outcome="complete",
+            window_start=NOW-timedelta(days=7), window_end=NOW, checked_at=NOW, urls=[URL],
+            notes="Fixture attestation does not override an unrelated article.")
+        assert not news.checkpoint_review(review, sources=[rejected], cutoff=NOW, claimed_at=NOW, now=NOW)["coverage_recorded"]
+        # Fence a previously accepted/complete checkpoint on prospective
+        # publication, without changing its immutable contents or digest.
+        p = packet(row)
+        p["sources"][0]["fact"] = fact
+        p["digest"] = digest({k: v for k, v in p.items() if k != "digest"})
+        result = news.evaluate_row(row, submission(row, research_digest=p["digest"]), p)
+        assert result["news_status"] == news.UNAVAILABLE and result["recommendation"] == "Unverified"
+        assert result["news_score"] is None and not result["sources"] and not result["news_reviews"][0]["coverage_recorded"]
+        assert p["reviews"][0]["coverage_recorded"] and p["sources"][0]["fact"] == fact
+        clear = submission(row, status=news.CLEAR, recommendation="No Exit Signal", event_status="none",
+            event=None, impact=0, source_urls=[], research_digest=p["digest"])
+        assert news.evaluate_row(row, clear, p)["recommendation"] == "Unverified"
+    assert news.source_identity_match(row, {"fact": listing + ": " + name + " reported a material loss."})
+    assert news.source_identity_match(row, {"fact": listing + " reported a material loss."})
