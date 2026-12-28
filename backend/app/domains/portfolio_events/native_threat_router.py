@@ -214,6 +214,7 @@ async def claim(body: Claim, response: Response, access: WorkerAccess = Depends(
                 for row in request.roster]
         packets.append({**relay.receipt(request, now), "lease": request.lease, "lease_until": utc_stamp(request.lease_until),
                         "roster_digest": request.roster_digest, "rows": rows, "evidence_engine_protocol": news.VERSION if news_only else engine.VERSION,
+                        **({"news_source_subject_requirement": "Each source fact must identify the actual article issuer using exact frozen venue:ticker, cashtag, ISIN, or saved issuer name; do not append a target identity to unrelated news. Checkpoint review URLs as attributable source observations."} if news_only else {}),
                         "checkpointed_rows": sorted(set((request.result or {}).get("evidence_packet", {})) |
                                                      set((request.result or {}).get("research_packet", {})))})
     await db.commit()
@@ -285,7 +286,7 @@ async def ready(request_id: UUID, body: Ready, response: Response,
             records = []
             for source in row.sources:
                 if news_only:
-                    records.append(news.checkpoint_source(source, identity=row.identity, cutoff=cutoff,
+                    records.append(news.checkpoint_source(source, expected=original, cutoff=cutoff,
                                    claimed_at=utc_stamp(request.claimed_at), now=now))
                     continue
                 group = host_group(source.url, request.market)
@@ -302,7 +303,7 @@ async def ready(request_id: UUID, body: Ready, response: Response,
                                 "eligible_context": bool(row.identity and (group or native_context) and in_window and checked),
                                 "window_match": in_window, "retrieval_match": checked,
                                 "verification": "native_research_only"})
-            reviews = ([news.checkpoint_review(review, cutoff=cutoff, claimed_at=utc_stamp(request.claimed_at), now=now)
+            reviews = ([news.checkpoint_review(review, sources=records, cutoff=cutoff, claimed_at=utc_stamp(request.claimed_at), now=now)
                         for review in row.reviews] if news_only else
                        [engine.review_record(review.model_dump(mode="json"), market=request.market,
                         cutoff=cutoff, claimed_at=utc_stamp(request.claimed_at), now=now) for review in row.reviews])
@@ -450,5 +451,6 @@ async def read_receipt(request_id: UUID, response: Response, access: WorkerAcces
                        db=Depends(get_async_db)):
     response.headers["Cache-Control"] = "private, no-store"
     return relay.receipt(await owned_request(db, access, request_id), datetime.now(UTC))
+
 
 

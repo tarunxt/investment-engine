@@ -5,6 +5,7 @@ verification. Keep the official score null and the legacy evidence quality
 unqualified. News coverage and the manual score are separate projections.
 """
 from datetime import date, datetime, time, timedelta, UTC
+import re
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -66,26 +67,74 @@ def in_window(source, cutoff):
     return cutoff - LOOKBACK <= day - timedelta(hours=14) and day + timedelta(hours=36) <= cutoff
 
 
-def checkpoint_source(source, *, identity, cutoff, claimed_at, now):
+def source_identity_match(expected, source):
+    """Native subject binding, not independent verification of article contents.
+
+    Row-level identity equality alone cannot prove an article is about that
+    issuer. Require the source's factual observation to identify the exact
+    listing (or its saved issuer name); never use the enclosing row as proof.
+    Short or ambiguous tickers require a venue-qualified symbol or cashtag.
+    """
+    listing = expected.get("listing") or ""
+    identity = expected.get("identity")
+    fact = source.get("fact") or ""
+    if not identity or ":" not in listing or not isinstance(fact, str):
+        return False
+    _, symbol = listing.split(":", 1)
+    if not symbol:
+        return False
+
+    def literal(value, text, flags=0):
+        return bool(value and re.search(r"(?<![\w.])" + re.escape(value) + r"(?!\w|\.[A-Za-z0-9])", text, flags))
+
+    if literal(listing, fact, re.IGNORECASE) or literal("$" + symbol, fact, re.IGNORECASE):
+        return True
+    if identity.startswith("IN") and literal(identity, fact, re.IGNORECASE):
+        return True
+    if len(symbol) >= 5 and literal(symbol, fact):
+        return True
+    # A name supplied by a saved, identity-admitted Stage 2 roster is
+    # usable; generic one-token names or a ticker alone are not aliases.
+    def words(value):
+        normalized = re.sub(r"[^a-z0-9]+", " ", value.casefold()).strip()
+        return re.sub(r"(?:\s+(?:limited|ltd|incorporated|inc|corporation|corp|plc|llc))+$", "", normalized)
+    name = words(str(expected.get("name") or ""))
+    return len(name.split()) >= 2 and name != words(listing) and literal(name, words(fact))
+
+
+def checkpoint_source(source, *, expected, cutoff, claimed_at, now):
     record = source.model_dump(mode="json")
     okay = not source.index_url and allowed(source.url, source.review_channel)
     checked = claimed_at <= source.checked_at <= now and (source.published_at is None or source.published_at <= source.checked_at)
     window = in_window(record, cutoff)
+    issuer = source_identity_match(expected, record)
     return {**record, "url": source.url if okay else None, "index_url": None, "primary": False,
-            "archive_match": False, "eligible_context": bool(identity and okay and checked and window),
+            "archive_match": False, "eligible_context": bool(issuer and okay and checked and window),
+            "news_subject_match": issuer,
             "window_match": window, "retrieval_match": checked, "verification": "native_news_only",
             "source_quality": {"independent_news": "Independent news (native reviewed)", "issuer_ir": "Issuer statement (native reviewed)",
                                "regulators": "Government press release (native reviewed)"}.get(source.review_channel) if okay else None,
-            "rejection": None if okay and checked and window else "Disallowed source, unverified date or retrieval/window mismatch"}
+            "rejection": ("Source observation lacks exact frozen issuer attribution" if not issuer else
+                          None if okay and checked and window else "Disallowed source, unverified date or retrieval/window mismatch")}
 
 
-def checkpoint_review(review, *, cutoff, claimed_at, now):
+def review_bound_urls(review, sources, expected=None):
+    """A generic or unrelated news page cannot certify review of a listing."""
+    return {source.get("url") for source in sources if source.get("eligible_context")
+            and source.get("verification") == "native_news_only"
+            and source.get("review_channel") == review.get("channel")
+            and source.get("url") and (expected is None or source_identity_match(expected, source))}
+
+
+def checkpoint_review(review, *, sources, cutoff, claimed_at, now):
     record = review.model_dump(mode="json")
     urls = [url for url in review.urls if allowed(url, review.channel)]
     window = review.window_start == cutoff - LOOKBACK and review.window_end == cutoff
     checked = max(cutoff, claimed_at) <= review.checked_at <= now
+    bound = set(urls) & review_bound_urls(record, sources)
     return {**record, "urls": urls, "window_match": window, "retrieval_match": checked,
-            "coverage_recorded": bool(review.outcome == "complete" and window and checked and urls and len(urls) == len(review.urls) == len(set(urls))),
+            "news_subject_bound_urls": sorted(bound),
+            "coverage_recorded": bool(review.outcome == "complete" and window and checked and urls and len(urls) == len(review.urls) == len(set(urls)) and bound == set(urls)),
             "verification": "native_news_review_only"}
 
 
@@ -129,14 +178,25 @@ def evaluate_row(expected, submitted, packet):
         return row
     if (packet.get("listing"), packet.get("identity")) != (expected["listing"], expected["identity"]):
         return row
-    reviews = packet.get("reviews", [])
-    full = any(r.get("channel") == "independent_news" and r.get("coverage_recorded") and r.get("verification") == "native_news_review_only" for r in reviews)
-    observed = any(r.get("window_match") and r.get("retrieval_match") and r.get("urls") and r.get("outcome") != "unavailable" for r in reviews)
+    packet_sources = packet.get("sources", [])
+    def matched_review(r):
+        return set(r.get("urls") or []) & review_bound_urls(r, packet_sources, expected)
+    # A resumed pre-fix checkpoint may have a stored complete flag. Keep its
+    # digest and bytes intact; only the new publication projection is fenced.
+    reviews = [{**r, "news_subject_bound_urls": sorted(matched_review(r)),
+                "coverage_recorded": bool(r.get("coverage_recorded") and matched_review(r)
+                                          and matched_review(r) == set(r.get("urls") or []))}
+               for r in packet.get("reviews", [])]
+    full = any(r.get("channel") == "independent_news" and r.get("coverage_recorded")
+               and r.get("verification") == "native_news_review_only" and matched_review(r)
+               and matched_review(r) == set(r["urls"]) for r in reviews)
+    observed = any(r.get("window_match") and r.get("retrieval_match") and matched_review(r)
+                   and r.get("outcome") != "unavailable" for r in reviews)
     requested = set(submitted.source_urls)
     sources, conflicts = {}, set()
-    for source in packet.get("sources", []):
+    for source in packet_sources:
         url = source.get("url")
-        if not source.get("eligible_context") or source.get("verification") != "native_news_only" or url not in requested:
+        if not source.get("eligible_context") or source.get("verification") != "native_news_only" or url not in requested or not source_identity_match(expected, source):
             continue
         if url in sources and sources[url] != source:
             conflicts.add(url)
@@ -159,15 +219,21 @@ def evaluate_row(expected, submitted, packet):
         coverage, recommendation = PARTIAL, "Unverified"
     else:
         coverage, recommendation = UNAVAILABLE, "Unverified"
+    # Keep the original private checkpoint, including rejection detail, but
+    # don't project an unsupported adverse-event narrative as an issuer fact.
+    binding_gap = any(source.get("url") in requested and not source_identity_match(expected, source)
+                      for source in packet_sources) or any(r.get("urls") and matched_review(r) != set(r["urls"]) for r in reviews)
+    analysis = ("The cited source or review could not be tied to the exact frozen issuer; no adverse or clear conclusion is qualified."
+                if binding_gap and recommendation == "Unverified" else submitted.analysis)
     if coverage == UNAVAILABLE:
-        return {**row, "analysis": submitted.analysis, "news_reviews": reviews, "research_digest": packet["digest"]}
+        return {**row, "analysis": analysis, "news_reviews": reviews, "research_digest": packet["digest"]}
     confidence = submitted.confidence if submitted.event_status in ("confirmed", "none") else "low"
     score = None
     if adverse and recommendation != "Unverified" and confidence and submitted.likelihood and submitted.impact is not None and submitted.event_status == "confirmed":
         score = 4 * submitted.likelihood * submitted.impact
     elif coverage == CLEAR:
         score = 0
-    return {**row, "news_status": coverage, "recommendation": recommendation, "analysis": submitted.analysis,
+    return {**row, "news_status": coverage, "recommendation": recommendation, "analysis": analysis,
             "event": submitted.event if adverse else None, "event_status": submitted.event_status if adverse else "none",
             "news_score": score, "news_severity": ("high" if score >= 64 else "elevated" if score >= 36 else "low") if score is not None else None,
             "likelihood": submitted.likelihood if adverse else None, "impact": submitted.impact if adverse else None,
@@ -198,3 +264,4 @@ def evaluate(roster, publication, research):
     status = "failed" if publication.failure else "completed" if quality[ADVERSE] + quality[CLEAR] == len(rows) else "partial" if assessed else "unverified"
     return status, {"rows": rows, "score_version": VERSION, "assessed": assessed, "expected": len(rows),
                     "research_packet": research, "news_coverage": quality, "assessment_type": LABEL}
+
