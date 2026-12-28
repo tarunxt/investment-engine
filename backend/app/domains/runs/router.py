@@ -1091,6 +1091,19 @@ async def update_auto_rebalance_stage(
                                    allow_legacy=bool(was_terminal and stage_record
                                        and isinstance((stage_record.summary_json or {}).get("frozen_final"), dict)
                                        and stage_record.summary_json["frozen_final"].get("schema") == "workflow-final-v1"))
+    previous_summary = (stage_record.summary_json or {}) if stage_record else {}
+    # Late metadata may fill omissions, while the saved terminal facts take precedence.
+    summary = {**body.summary, **previous_summary} if was_terminal else {**previous_summary, **body.summary}
+    recorded_at = datetime.now(timezone.utc)
+    if portfolio == "indmoney_us" and stage == "sync" and status == "completed":
+        from .indmoney_sync_diagnostics import capture_at, stamp
+
+        captured_at = capture_at(summary)
+        if captured_at is not None and (not was_terminal or capture_at(previous_summary) is None):
+            completed_at = stage_record.completed_at if was_terminal else body.completed_at or recorded_at
+            completion = stamp(completed_at)
+            if completion is None or captured_at > min(completion, recorded_at):
+                raise HTTPException(409, "The INDmoney capture is later than the sync completion.")
     if stage_record is None:
         # Defaults run at flush; linking the relationship also keeps the
         # loaded stages collection current for first-write serialization.
@@ -1099,19 +1112,13 @@ async def update_auto_rebalance_stage(
     stage_record.status = status
     stage_record.run_id = effective_run_id
     stage_record.job_id = effective_job_id
-    # Delayed ID-linking writes may fill missing metadata, but cannot replace
-    # facts already attached to a terminal outcome.
-    stage_record.summary_json = (
-        {**body.summary, **(stage_record.summary_json or {})}
-        if was_terminal else {**(stage_record.summary_json or {}), **body.summary}
-    )
+    stage_record.summary_json = summary
     if portfolio == "indmoney_us" and stage == "sync" and status == "partial" and not was_terminal:
         from .indmoney_sync_diagnostics import capture_at, read_diagnostics
         synced = await read_diagnostics(db, current_user.id, [stage_record.summary_json])
         stage_record.summary_json = {**stage_record.summary_json, **synced.get(capture_at(stage_record.summary_json), {})}
     if not was_terminal and body.error_message is not None:
         stage_record.error_message = body.error_message
-    recorded_at = datetime.now(timezone.utc)
     # A first terminal callback can carry an earlier finish with no observed start.
     # Its arrival time is not a start, including on a later metadata-only retry.
     if stage_record.started_at is None:

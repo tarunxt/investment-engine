@@ -260,6 +260,40 @@ test("actual markCompleted returns persistence and keeps output available while 
   assert.deepEqual(await completion, { saved: true });
 });
 
+test("INDmoney retries the same sync receipt before starting Swing", async () => {
+  let attempts = 0;
+  const retry = deferred();
+  const h = harness({ selection: ["sync", "swing"], intercept: async ({ stage, payload }) => {
+    if (stage !== "sync" || payload.status !== "completed") return;
+    if (++attempts === 1) throw new Error("capture is later than the sync completion");
+    await retry.promise;
+  } });
+  const run = h.runWorkflow("indmoneyUs");
+  await until(() => attempts === 2);
+  assert.equal(h.modelCalls.length, 0);
+  retry.resolve();
+  await run;
+  const syncWrites = h.auditWrites.filter(({ stage, payload }) => stage === "sync" && payload.status === "completed");
+  assert.equal(syncWrites.length, 2);
+  assert.deepEqual(syncWrites[0], syncWrites[1]);
+  assert.equal(h.modelCalls.length, 1);
+});
+
+test("INDmoney cannot start Swing with a different saved holdings capture", async () => {
+  const h = harness({ selection: ["sync", "swing"], intercept: ({ stage, payload }) => {
+    if (stage === "sync" && payload.status === "completed") {
+      return { stage, status: payload.status, summary: {
+        ...payload.summary, portfolio_snapshot_at: "2025-01-15T12:01:00Z",
+      } };
+    }
+  } });
+  await h.runWorkflow("indmoneyUs");
+  assert.equal(h.modelCalls.length, 0);
+  assert.equal(h.publications.length, 0);
+  assert.ok(h.updates.some(({ stage, info }) => stage === "sync" &&
+    info.state === "failed" && /different holdings capture/.test(info.error)));
+});
+
 test("actual workflow waits for last stage and durable history before email", async () => {
   const lastWrite = deferred();
   const read = deferred();

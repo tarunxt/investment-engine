@@ -8843,34 +8843,26 @@ ${zerodhaExecutionMode === "direct_market"
               finalInputs: { snapshot_at: snapshot.captured_at },
               runStatus: "synced",
             });
-          } else if (indmoneyPayload) {
-            const snapshot =
-              await apiService.indmoneyUsCreatePortfolioSnapshot(
-                indmoneyPayload,
+          } else {
+            const snapshot = indmoneyPayload
+              ? await apiService.indmoneyUsCreatePortfolioSnapshot(indmoneyPayload)
+              : workflowSnapshot ?? await retryWorkflowRead(
+                () => readIndmoneySnapshotSource(readLatestIndmoneySnapshot),
+                "IndMoney portfolio overview",
+                () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner),
               );
             assertIndmoneyHoldingsSnapshot(snapshot);
             workflowSnapshot = snapshot;
-            await markCompleted(portfolio, "sync", {
+            const receipt = await markCompleted(portfolio, "sync", {
               completedAt: snapshot.captured_at,
               portfolioStockCount: snapshot.holdings_count,
               portfolioSnapshotAt: snapshot.captured_at,
-              runStatus: snapshot.parse_status,
+              runStatus: snapshot.parse_status ?? "last snapshot",
               partialNotice: snapshot.parse_status === "partial" ? snapshot.parse_warnings?.join("\n") || null : null,
             });
-          } else {
-            const overview = { latest: workflowSnapshot ?? await retryWorkflowRead(
-              () => readIndmoneySnapshotSource(readLatestIndmoneySnapshot),
-              "IndMoney portfolio overview",
-              () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner),
-            ) };
-            workflowSnapshot = overview.latest;
-            await markCompleted(portfolio, "sync", {
-              completedAt: overview.latest?.captured_at,
-              portfolioStockCount: overview.latest.holdings_count,
-              portfolioSnapshotAt: overview.latest.captured_at,
-              runStatus: overview.latest?.parse_status ?? "last snapshot",
-              partialNotice: overview.latest?.parse_status === "partial" ? overview.latest.parse_warnings?.join("\n") || null : null,
-            });
+            if (!receipt?.saved) {
+              throw new Error(receipt?.error ?? "Could not confirm the saved INDmoney sync receipt.");
+            }
           }
         } else {
           completeSkippedStage(

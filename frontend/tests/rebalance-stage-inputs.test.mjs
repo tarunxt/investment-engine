@@ -384,7 +384,10 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
       if (info.sourceMergeError || info.stage2Partial) mergeUpdates.push({stage,...info});
       if (stage === "swing" && info.parameterCsv) parameterProgress.push(info.parameterCsv);
     },
-    markRunning: noop, markCompleted: (_portfolio, stage) => { completed.push(stage); },
+    markRunning: noop, markCompleted: async (_portfolio, stage) => {
+      completed.push(stage);
+      return { saved: true };
+    },
     completeSkippedStage: noop, onDashboardRefresh: async () => {}, recordAutoRebalanceStage: async (_portfolio, stage, status, info) => { stageAuditWrites.push({stage,status,error:info?.error}); },
     reserveAutoRebalanceRunMetadata: async () => { reservations++; return { auto_rebalance_portfolio: 'indmoney_us', auto_rebalance_sequence: 100, auto_rebalance_label: 'IndMoney US Run #100' }; },
     retryWorkflowRead: async (read) => read(), sleep: async () => {},
