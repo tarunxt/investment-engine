@@ -2,6 +2,21 @@ import type { ExitCoverage, ExitCoverageRow, ExitMarket, Track } from "./ExitSca
 import type { NativeThreatReceipt } from "../../../../components/shared/NativeThreatStage";
 import type { ProtectiveShadowProposal } from "../../../../lib/independentScorecards";
 
+export type ExitCoverageRead = {
+  scope: string;
+  data: ExitCoverage | null;
+  error: boolean;
+  failure?: string;
+  referenceSnapshot?: ExitCoverage;
+};
+
+export function retainExitReferences(previous: ExitCoverageRead | null, scope: string, retryable: boolean) {
+  if (!retryable || previous?.scope !== scope) return undefined;
+  const data = previous.data ?? previous.referenceSnapshot;
+  return data?.capture_valid && timestamp(data.captured_at) != null && data.rows.some(row => row.identity)
+    ? data : undefined;
+}
+
 export const timestamp = (value?: string | null) => value && Number.isFinite(Date.parse(value)) ? Date.parse(value) : null;
 export const count = (value?: number | null) => typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
 export const positive = (value: unknown): number | null => {

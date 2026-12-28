@@ -3,7 +3,7 @@
 import { Suspense, useContext, useEffect, useState } from "react";
 import { AuthContext } from "@/hooks/useAuth";
 import { URLs } from "@/lib/urls";
-import { apiService } from "@/services/api";
+import { apiService, NetworkError } from "@/services/api";
 import { ProtectiveShadow } from "@/components/scorecards/ProtectiveShadow";
 import { NativeThreatRun, NativeThreatRows, ThreatEvidenceContext, type NativeThreatAssessment, type ThreatContextRecord, type ThreatContextCheck, type NativeThreatReceipt } from "@/components/shared/NativeThreatStage";
 import { formatDuration } from "@/components/shared/WorkflowStageTile";
@@ -12,6 +12,7 @@ import type { ProtectiveShadowProposal } from "@/lib/independentScorecards";
 import type { CoverageIndex, QualificationDiagnostics } from "@/lib/nativeThreatCoverageChecklist";
 import { NEWS_ASSESSMENT, NEWS_LIMITATION, NewsCoverageSummary, NewsResearchDetails, ThreatRecommendation, ThreatRecommendationSummary, type NewsReview } from "@/components/shared/ThreatRecommendation";
 import { ExitScanSummaryTiles, HoldingTechnicalReferences } from "./ExitScanSummaryTiles";
+import { retainExitReferences, type ExitCoverageRead } from "./exitScanSummary";
 import { ThreatCoverageChecklist } from "@/components/shared/ThreatCoverageChecklist";
 
 export type ExitMarket = "india" | "us";
@@ -73,7 +74,7 @@ export type ExitCoverage = {
 
 export function useExitCoverage(market: ExitMarket, enabled = true, refresh = 0, technicalReferences = false) {
   const userId = useContext(AuthContext)?.user?.id;
-  const [state, setState] = useState<{scope: string; data: ExitCoverage | null; error: boolean; failure?: string} | null>(null);
+  const [state, setState] = useState<ExitCoverageRead | null>(null);
   const scope = `${userId}:${market}:${technicalReferences}`;
   useEffect(() => {
     if (!enabled || !userId) return;
@@ -86,7 +87,14 @@ export function useExitCoverage(market: ExitMarket, enabled = true, refresh = 0,
       } catch (error) {
         const status = error && typeof error === "object" && "status" in error && typeof error.status === "number" ? error.status : null;
         const failure = status === 504 ? "Stored evidence read reached its bounded deadline." : status === 503 ? "Stored evidence service is unavailable." : status === 401 ? "Authentication is required." : status ? `HTTP ${status}.` : "Stored evidence request failed.";
-        if (!controller.signal.aborted) setState({scope, data: null, error: true, failure});
+        if (!controller.signal.aborted) {
+          const retryable = error instanceof NetworkError || status === 408 || status === 429 ||
+            (status !== null && status >= 500 && status < 600);
+          setState(previous => ({
+            scope, data: null, error: true, failure,
+            referenceSnapshot: technicalReferences ? retainExitReferences(previous, scope, retryable) : undefined,
+          }));
+        }
       } finally {
         if (!controller.signal.aborted) timer = setTimeout(read, 60_000);
       }
@@ -227,6 +235,7 @@ export function ExitScans({market}: {market: ExitMarket}) {
   const [receiptMessage, setReceiptMessage] = useState<string | null>(null);
   const state = useExitCoverage(market, true, refresh, true);
   const data = state?.data;
+  const referenceSnapshot = state?.referenceSnapshot;
   async function build() {
     setBuilding(true);
     setReceiptMessage(null);
@@ -241,10 +250,21 @@ export function ExitScans({market}: {market: ExitMarket}) {
   return <div id="exit-scans" className="space-y-4 scroll-mt-16">
     <header><h2 className="text-xl font-bold">Exit Scans</h2>
       <p className="text-sm text-slate-700">Independent risk coverage · manual review only. No broker order is authorized here.</p></header>
-    <ExitScanSummaryTiles data={data} market={market} failure={state?.failure} loading={!state}/>
+    <ExitScanSummaryTiles data={data} referenceSnapshot={referenceSnapshot} market={market} failure={state?.failure} loading={!state}/>
     <Suspense fallback={null}><NativeThreatRun market={market} /></Suspense>
     {!state && <p role="status">Loading latest saved holdings and risk evidence…</p>}
     {state?.error && <p role="alert" className="rounded-lg border border-red-300 p-3 text-red-800">Risk coverage could not be loaded. {state.failure} Do not treat this as no risk. <button type="button" className="ml-2 underline font-medium" onClick={()=>setRefresh(value=>value+1)}>Retry coverage</button></p>}
+    {referenceSnapshot && !data && <section id="exit-technical-detail" className="scroll-mt-20 space-y-3 rounded-xl border border-border bg-card p-4">
+      <h3 className="text-lg font-semibold">Last verified technical references</h3>
+      <p className="text-sm text-muted-foreground">Saved holdings capture {time(referenceSnapshot.captured_at)}. Current holdings, monitoring and active stops could not be checked.</p>
+      <div className="overflow-x-auto"><table className="w-full text-left text-sm">
+        <thead><tr><th className="p-2">Holding / listing identity</th><th className="p-2">Historical references</th></tr></thead>
+        <tbody>{referenceSnapshot.rows.filter(row => row.identity).map(row => <tr className="border-t border-border align-top" key={JSON.stringify([row.listing,row.identity])}>
+          <td className="p-2"><strong>{row.listing}</strong><small className="block">{row.identity}</small></td>
+          <td className="p-2"><HoldingTechnicalReferences row={row} market={market} observedAt={referenceSnapshot.technical.observed_at} historical/></td>
+        </tr>)}</tbody>
+      </table></div>
+    </section>}
     {data && <>
       <p className="text-sm">Saved holdings capture {time(data.captured_at)} · {data.reconciled_holdings}/{data.expected_holdings} reconciled listings · {data.unaccounted_holdings} unaccounted rows.
         {!data.capture_valid && " Holdings capture missing or invalid; membership is unavailable."} This is not a live broker synchronization.</p>
