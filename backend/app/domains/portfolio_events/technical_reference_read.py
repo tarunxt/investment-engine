@@ -57,8 +57,8 @@ async def add_technical_references(db, market, projection):
     A failed, incomplete or newer short archive cannot overwrite saved shadow
     evidence. This independent reference is never a protective level admission.
     """
-    now = datetime.now(UTC)
     technical = projection["technical"]
+    now = market_archive.timestamp(technical.get("observed_at")) or datetime.now(UTC)
     technical["reference_archive"] = {"status": "Unavailable", "observed_at": now.isoformat()}
     if not projection["capture_valid"]:
         technical["reference_archive"]["detail"] = "Current saved holding membership is not reconciled."

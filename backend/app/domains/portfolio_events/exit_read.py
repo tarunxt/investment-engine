@@ -297,7 +297,11 @@ async def current_exit_coverage(db, owner, market, *, technical_references=False
     if valid:
         projection = await add_current_shadow(db, owner, market, snapshot, projection,
                                               include_reference_candidates=technical_references)
+    projection = await add_technical_runtime(db, owner=owner, market=market, projection=projection)
+    projection = await add_native_assessment(db, owner, market, snapshot, projection)
+    # An async driver cancellation during optional archive enrichment can
+    # invalidate the transaction even when the nested read handles the timeout.
+    # Finish the required database reads first and keep the completed projection.
     if technical_references:
         projection = await add_technical_references(db, market, projection)
-    projection = await add_technical_runtime(db, owner=owner, market=market, projection=projection)
-    return await add_native_assessment(db, owner, market, snapshot, projection)
+    return projection
