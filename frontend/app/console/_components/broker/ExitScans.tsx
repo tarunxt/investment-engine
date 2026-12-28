@@ -3,7 +3,7 @@
 import { Suspense, useContext, useEffect, useState } from "react";
 import { AuthContext } from "@/hooks/useAuth";
 import { URLs } from "@/lib/urls";
-import { apiService, NetworkError } from "@/services/api";
+import { apiService } from "@/services/api";
 import { ProtectiveShadow } from "@/components/scorecards/ProtectiveShadow";
 import { NativeThreatRun, NativeThreatRows, ThreatEvidenceContext, type NativeThreatAssessment, type ThreatContextRecord, type ThreatContextCheck, type NativeThreatReceipt } from "@/components/shared/NativeThreatStage";
 import { formatDuration } from "@/components/shared/WorkflowStageTile";
@@ -88,7 +88,8 @@ export function useExitCoverage(market: ExitMarket, enabled = true, refresh = 0,
         const status = error && typeof error === "object" && "status" in error && typeof error.status === "number" ? error.status : null;
         const failure = status === 504 ? "Stored evidence read reached its bounded deadline." : status === 503 ? "Stored evidence service is unavailable." : status === 401 ? "Authentication is required." : status ? `HTTP ${status}.` : "Stored evidence request failed.";
         if (!controller.signal.aborted) {
-          const retryable = error instanceof NetworkError || status === 408 || status === 429 ||
+          const transportFailed = error instanceof Error && (error.name === "NetworkError" || error.name === "RequestTimeoutError");
+          const retryable = transportFailed || status === 408 || status === 429 ||
             (status !== null && status >= 500 && status < 600);
           setState(previous => ({
             scope, data: null, error: true, failure,
