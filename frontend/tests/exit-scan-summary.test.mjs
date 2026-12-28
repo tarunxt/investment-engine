@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {count, monitorStatus, periodicStatus, publicationQuality, newsPublicationCoverage, references, technicalMetrics, duration} from "../app/console/_components/broker/exitScanSummary.ts";
+import {count, monitorStatus, periodicStatus, publicationQuality, newsPublicationCoverage, references, retainExitReferences, technicalMetrics, duration} from "../app/console/_components/broker/exitScanSummary.ts";
 
 const now = "2026-12-28T06:00:00Z";
 const bar = "2026-12-24T10:00:00Z";
@@ -17,6 +17,16 @@ for (const market of ["india","us"]) {
   const data = {market,capture_valid:true,expected_holdings:2,reconciled_holdings:1,rows:[{...base,shadow_proposals:group},{...base,listing:"UNKNOWN",identity:null}],
     technical:{status:"Blocked",recovery_contained:true,worker_enabled:false,observed_at:now,current_reviewed_levels:0,fresh_observations:0},
     threat:{},events:[]};
+  test(market+" preserves only the same authenticated capture through repeated temporary read failures",()=>{
+    const snapshot = {...data,captured_at:now};
+    const scope = `account:${market}:true`;
+    assert.equal(retainExitReferences({scope,data:snapshot,error:false},scope,true),snapshot);
+    assert.equal(retainExitReferences({scope,data:null,error:true,referenceSnapshot:snapshot},scope,true),snapshot);
+    assert.equal(retainExitReferences({scope,data:snapshot,error:false},`other:${market}:true`,true),undefined);
+    assert.equal(retainExitReferences({scope,data:snapshot,error:false},scope,false),undefined);
+    assert.equal(retainExitReferences({scope,data:{...snapshot,capture_valid:false},error:false},scope,true),undefined);
+    assert.equal(retainExitReferences(null,scope,true),undefined);
+  });
   test(market+" contained, zero observations, verified references retained with partial membership",()=>{
     const m=technicalMetrics(data);
     assert.equal(m.reference,1); assert.equal(m.support,1); assert.equal(m.atr,1); assert.equal(m.close,1);

@@ -35,10 +35,13 @@ function Tile({title, sub, status, target, children}: {title: string; sub: strin
   </article>;
 }
 
-export function ExitScanSummaryTiles({data, market, failure, loading}: {data?: ExitCoverage | null; market: ExitMarket; failure?: string; loading?: boolean}) {
+export function ExitScanSummaryTiles({data, referenceSnapshot, market, failure, loading}: {data?: ExitCoverage | null; referenceSnapshot?: ExitCoverage; market: ExitMarket; failure?: string; loading?: boolean}) {
   const m = technicalMetrics(data);
+  const referenceData = data ?? referenceSnapshot;
+  const historical = !data && !!referenceSnapshot;
+  const referenceMetrics = historical ? technicalMetrics(referenceSnapshot) : m;
   const [selectedListing, setSelectedListing] = useState("");
-  const selectable = data?.capture_valid ? data.rows.filter(row => !!row.identity) : [];
+  const selectable = referenceData?.capture_valid ? referenceData.rows.filter(row => !!row.identity) : [];
   const holdingKey = (row: ExitCoverageRow) => JSON.stringify([row.listing, row.identity]);
   const selected = selectable.find(row => holdingKey(row) === selectedListing) ?? selectable[0];
   const technical = data?.technical, threat = data?.threat, periodic = threat?.periodic;
@@ -54,16 +57,16 @@ export function ExitScanSummaryTiles({data, market, failure, loading}: {data?: E
   return <div aria-label="Exit scan summaries" className="grid grid-cols-1 gap-3 lg:grid-cols-2">
     <Tile title="Live Technical Stop-Loss Monitor" sub="Rule-based · reference data independent of monitoring" status={operational} target="exit-technical-detail">
       <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-        <Metric name="Verified saved holdings" value={fraction(m.verified, m.total)}/>
-        <Metric name="Technical reference coverage" value={fraction(m.reference, m.total)}/>
+        <Metric name="Verified saved holdings" value={fraction(referenceMetrics.verified, referenceMetrics.total)}/>
+        <Metric name="Technical reference coverage" value={fraction(referenceMetrics.reference, referenceMetrics.total)}/>
         <Metric name="Reviewed active stop levels" value={fraction(m.stops, m.total)}/>
         <Metric name="Fresh qualified observations" value={fraction(m.fresh, m.total)}/>
         <Metric name="Unassessed live holdings" value={countText(m.unassessed)}/>
         <Metric name="Unresolved technical incidents" value={countText(m.urgent)}/>
-        <Metric name="Support reference" value={fraction(m.support,m.total)}/>
-        <Metric name="Resistance reference" value={fraction(m.resistance,m.total)}/>
-        <Metric name="Wilder ATR(14) reference" value={fraction(m.atr,m.total)}/>
-        <Metric name="Completed-close reference" value={fraction(m.close,m.total)}/>
+        <Metric name="Support reference" value={fraction(referenceMetrics.support,referenceMetrics.total)}/>
+        <Metric name="Resistance reference" value={fraction(referenceMetrics.resistance,referenceMetrics.total)}/>
+        <Metric name="Wilder ATR(14) reference" value={fraction(referenceMetrics.atr,referenceMetrics.total)}/>
+        <Metric name="Completed-close reference" value={fraction(referenceMetrics.close,referenceMetrics.total)}/>
         <Metric name="Near stop (qualified only)" value={countText(m.near)}/>
         <Metric name="Regular-session calendar" value={technical?.session_reference?.state ?? unknown}/>
       </dl>
@@ -74,11 +77,11 @@ export function ExitScanSummaryTiles({data, market, failure, loading}: {data?: E
             {selectable.map(row => <option key={holdingKey(row)} value={holdingKey(row)}>{row.listing}</option>)}
           </select>
         </label>
-        <ReferencePreview row={selected} market={market} observedAt={technical?.observed_at}/>
+        <ReferencePreview row={selected} market={market} observedAt={referenceData?.technical.observed_at} historical={historical}/>
       </div>}
       <div className="space-y-1 text-xs">
-        <p><strong>Latest reference bar:</strong> {displayTime(m.referenceAt)} · historical, not a live price. Individual values and their sources are visible in each holding row.</p>
-        <p><strong>Saved holdings capture:</strong> {displayTime(data?.captured_at)} · not a live broker sync.</p>
+        <p><strong>Latest reference bar:</strong> {displayTime(referenceMetrics.referenceAt)} · historical, not a live price. Individual values and their sources are visible in each holding row.</p>
+        <p><strong>Saved holdings capture:</strong> {displayTime(referenceData?.captured_at)} · {historical ? "Showing the last verified capture. Current holdings could not be checked." : "not a live broker sync."}</p>
         <p><strong>Monitoring observation as of:</strong> {displayTime(technical?.observed_at)} · qualified trade {displayTime(m.lastQualifiedQuote)} · check {displayTime(m.lastQualifiedCheck)}</p>
         {m.lastSavedQuote && !m.lastQualifiedQuote && <p><strong>Last recorded trade:</strong> {displayTime(m.lastSavedQuote)} · historical; not a fresh qualified observation.</p>}
         <p><strong>Next regular session:</strong> {displayTime(technical?.session_reference?.next_open_at)} · {technical?.session_reference?.source ?? "Calendar not verified"}. Not a monitor activation promise.</p>
@@ -134,7 +137,7 @@ function ReferenceValue({value, market}: {value: ReturnType<typeof references>["
       {" · "}<a className="underline" href={p.source_url} target="_blank" rel="noreferrer">Source</a></span></span>;
 }
 
-export function HoldingTechnicalReferences({row, market, observedAt}: {row: ExitCoverageRow; market: ExitMarket; observedAt?: string}) {
+export function HoldingTechnicalReferences({row, market, observedAt, historical = false}: {row: ExitCoverageRow; market: ExitMarket; observedAt?: string; historical?: boolean}) {
   const ref = references(row, market, observedAt);
   return <div className="space-y-2 text-xs">
     <p className="font-medium">Completed-session references · not a live rule</p>
@@ -149,7 +152,7 @@ export function HoldingTechnicalReferences({row, market, observedAt}: {row: Exit
     <div>Wilder ATR(14): <ReferenceValue value={ref.atr} market={market}/>{!ref.atr && <p className="text-muted-foreground">{ref.reason}</p>}</div>
     <div>Last completed close: <ReferenceValue value={ref.close} market={market}/>{!ref.close && <p className="text-muted-foreground">{ref.reason}</p>}</div>
     {ref.legacy && <p>Historical close/support: {money(ref.legacy.close,market)} / {money(ref.legacy.support,market)} · {displayTime(ref.legacy.as_of ?? ref.legacy.published_at)} · revision {ref.legacy.evidence_revision} · <a className="underline" href={ref.legacy.source_url} target="_blank" rel="noreferrer">Source</a></p>}
-    {positive(row.active_level) != null && <p>Reviewed active stop: <strong>{money(row.active_level,market)}</strong> · revision {row.active_level_revision} · effective {displayTime(row.level_effective_at)}. Monitoring qualification is separate.</p>}
+    {positive(row.active_level) != null && <p>{historical ? "Last reviewed stop (historical)" : "Reviewed active stop"}: <strong>{money(row.active_level,market)}</strong> · revision {row.active_level_revision} · effective {displayTime(row.level_effective_at)}. Monitoring qualification is separate.</p>}
     {ref.scenario && <div><p className="font-medium">Proposed/shadow scenarios only · {setupName(ref.scenario.proposal.card)}</p>
       {ref.scenario.proposal.research?.scenarios.filter(s => positive(s.rounded_shadow) != null).map(s => <p key={s.k}>k={s.k}: {money(positive(s.rounded_shadow),market)} · {s.validation}</p>)}
       <p>{ref.scenario.proposal.research?.blocker} · {displayTime(ref.scenario.proposal.decision_at)} · revision {ref.scenario.proposal.bar_revision}</p></div>}
@@ -160,7 +163,7 @@ export function HoldingTechnicalReferences({row, market, observedAt}: {row: Exit
   </div>;
 }
 
-function ReferencePreview({row,market,observedAt}: {row: ExitCoverageRow; market: ExitMarket; observedAt?: string}) {
+function ReferencePreview({row,market,observedAt,historical}: {row: ExitCoverageRow; market: ExitMarket; observedAt?: string; historical: boolean}) {
   const ref = references(row,market,observedAt);
   const setup = ref.setups.find(s => s.support && s.resistance) ?? ref.setups.find(s => s.support || s.resistance);
   return <div className="space-y-1 text-xs">
@@ -170,7 +173,7 @@ function ReferencePreview({row,market,observedAt}: {row: ExitCoverageRow; market
       <Metric name="Resistance" value={<ReferenceValue value={setup?.resistance ?? null} market={market}/>}/>
       <Metric name="Wilder ATR(14)" value={<ReferenceValue value={ref.atr} market={market}/>}/>
       <Metric name="Completed-session close" value={<ReferenceValue value={ref.close} market={market}/>}/>
-      <Metric name="Reviewed active stop" value={positive(row.active_level) ? <>{money(row.active_level,market)} · rev {row.active_level_revision} · {displayTime(row.level_effective_at)}</> : unknown}/>
+      <Metric name={historical ? "Last reviewed stop (historical)" : "Reviewed active stop"} value={positive(row.active_level) ? <>{money(row.active_level,market)} · rev {row.active_level_revision} · {displayTime(row.level_effective_at)}</> : unknown}/>
       <Metric name="Proposed/shadow stops" value={ref.scenario ? ref.scenario.proposal.research?.scenarios.filter(s=>positive(s.rounded_shadow)!=null).map(s=><span key={s.k} className="block">k={s.k}: {money(positive(s.rounded_shadow),market)}</span>) : unknown}/>
     </dl>
     {ref.legacy && <p>Historical close/support: {money(ref.legacy.close,market)} / {money(ref.legacy.support,market)} · {displayTime(ref.legacy.as_of ?? ref.legacy.published_at)} · rev {ref.legacy.evidence_revision} · <a href={ref.legacy.source_url} target="_blank" rel="noreferrer" className="underline">Source</a></p>}
