@@ -20,7 +20,10 @@ test('Stage 3 and Exit Scans / Basket V1 and V2 consume shared presentation', ()
   assert.match(stage, /<ThreatRecommendation value=\{row.recommendation\}/);
   assert.match(stage, /<ThreatRecommendationSummary receipt=\{receipt\} universe/);
   assert.match(exit, /<ThreatRecommendationSummary receipt=\{track.receipt\}/);
-  assert.match(exit, /<ThreatRecommendationSummary receipt=\{receipt\}/);
+  const banner = exit.slice(exit.indexOf('export function ExitRiskBanner'), exit.indexOf('export function ExitRiskCell'));
+  assert.match(banner, /periodicReceipts\(periodic\)/);
+  assert.match(banner, /<ThreatRecommendationSummary receipt=\{publication\}/);
+  assert.match(banner, /publication_matches_capture/);
   assert.match(exit, /<ThreatRecommendation value=\{row\?\.threat_assessment\?\.recommendation/);
   assert.match(stage, /row.assessment_type !== NEWS_ASSESSMENT && <ThreatCoverageChecklist/);
   assert.match(basket, /<ExitRiskCell /);

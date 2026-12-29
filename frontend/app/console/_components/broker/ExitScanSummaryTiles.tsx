@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import type { ExitCoverage, ExitCoverageRow, ExitMarket } from "./ExitScans";
 import { NEWS_ASSESSMENT, NewsCoverageSummary, ThreatRecommendationSummary } from "@/components/shared/ThreatRecommendation";
-import { count, displayTime, duration, monitorStatus, newsPublicationCoverage, periodicStatus, positive, publicationQuality, references, setupName, technicalMetrics } from "./exitScanSummary";
+import { count, displayTime, duration, monitorStatus, newsPublicationCoverage, periodicReceipts, periodicStatus, positive, publicationQuality, references, setupName, technicalMetrics } from "./exitScanSummary";
 
 const unknown = "Not yet verified";
 const countText = (value: number | null | undefined) => count(value) ?? unknown;
@@ -45,8 +45,7 @@ export function ExitScanSummaryTiles({data, referenceSnapshot, market, failure, 
   const holdingKey = (row: ExitCoverageRow) => JSON.stringify([row.listing, row.identity]);
   const selected = selectable.find(row => holdingKey(row) === selectedListing) ?? selectable[0];
   const technical = data?.technical, threat = data?.threat, periodic = threat?.periodic;
-  const receipt = periodic?.receipt?.trigger === "periodic" ? periodic.receipt : null;
-  const publication = periodic?.last_publication?.trigger === "periodic" ? periodic.last_publication : null;
+  const {receipt, publication} = periodicReceipts(periodic);
   const quality = publicationQuality(publication);
   const news = newsPublicationCoverage(publication);
   const newsOnly = publication?.assessment_type === NEWS_ASSESSMENT;

@@ -12,7 +12,7 @@ import type { ProtectiveShadowProposal } from "@/lib/independentScorecards";
 import type { CoverageIndex, QualificationDiagnostics } from "@/lib/nativeThreatCoverageChecklist";
 import { NEWS_ASSESSMENT, NEWS_LIMITATION, NewsCoverageSummary, NewsResearchDetails, ThreatRecommendation, ThreatRecommendationSummary, type NewsReview } from "@/components/shared/ThreatRecommendation";
 import { ExitScanSummaryTiles, HoldingTechnicalReferences } from "./ExitScanSummaryTiles";
-import { retainExitReferences, type ExitCoverageRead } from "./exitScanSummary";
+import { periodicReceipts, periodicStatus, publicationQuality, retainExitReferences, type ExitCoverageRead } from "./exitScanSummary";
 import { ThreatCoverageChecklist } from "@/components/shared/ThreatCoverageChecklist";
 
 export type ExitMarket = "india" | "us";
@@ -132,12 +132,23 @@ export function ExitRiskBanner({state, market}: {state: ReturnType<typeof useExi
   const active = state?.data?.events?.filter(event => !event.resolved_at) ?? [];
   const notices = state?.data?.rows.flatMap(row => row.native_threat_alert ? [row.native_threat_alert] : []) ?? [];
   const urgent = active.length > 0 || notices.length > 0;
-  const receipt = state?.data?.threat.receipt;
+  const threat = state?.data?.threat;
+  const periodic = threat?.periodic;
+  const {receipt, publication} = periodicReceipts(periodic);
+  const status = state ? periodicStatus(receipt, threat?.status) : "Checking saved evidence";
+  const quality = publicationQuality(publication);
   return <div className={`mb-3 rounded-lg border p-3 text-sm ${urgent ? "border-red-300 bg-red-50 text-red-950" : "border-amber-300 bg-amber-50 text-amber-950"}`}>
-    <strong>Independent Risk Exit</strong> · {urgent ? "Urgent manual review" : `Threat Analysis ${state?.data?.threat.status ?? "unverified"}`} {receipt?.published_at && `· ${time(receipt.published_at)}`} <a className="underline" href={exitScansHref(market)}>Exit Scans</a>
-    {receipt?.assessment_type !== NEWS_ASSESSMENT && receipt?.holdings_quality && <p>Native holdings coverage: {receipt.holdings_quality.complete} complete · {receipt.holdings_quality.provisional} provisional · {receipt.holdings_quality.unassessed} unassessed / {receipt.holdings_expected}</p>}
-    <NewsCoverageSummary receipt={receipt}/><ThreatRecommendationSummary receipt={receipt}/>
-    <NativeThreatReceiptMetrics receipt={receipt} duration={receipt?.published_at ? formatDuration(receipt.claimed_at, receipt.published_at) : null}/>
+    <strong>Independent Risk Exit</strong> · {urgent ? "Urgent manual review" : `Threat Analysis ${status}`} <a className="underline" href={exitScansHref(market)}>Exit Scans</a>
+    {urgent && <p>Latest periodic request · {status}</p>}
+    {receipt && !receipt.published_at && <NewsCoverageSummary receipt={receipt}/>}
+    {publication && <div className="mt-2 border-t border-current/20 pt-2">
+      <p className="font-semibold">Last verified periodic publication · {periodicStatus(publication)}</p>
+      <p>{time(publication.published_at)} · {periodic?.publication_matches_capture ? "Exact saved capture" : "Historical capture"}</p>
+      {quality && <p>Native holdings coverage: {quality.complete} complete · {quality.provisional} provisional · {quality.unassessed} unassessed / {quality.total}</p>}
+      <NewsCoverageSummary receipt={publication}/>
+      <ThreatRecommendationSummary receipt={publication}/>
+      <NativeThreatReceiptMetrics receipt={publication} duration={formatDuration(publication.claimed_at, publication.published_at)}/>
+    </div>}
     {active.length > 0 && <ul>{active.map(event => <li key={event.id}><strong>{event.listing}</strong> · {event.state} · observed {event.trigger.currency} {event.trigger.price} / level {event.trigger.level} · {event.id}</li>)}</ul>}
     {notices.length > 0 && <ul>{notices.map(event => <li key={event.id}><strong>{event.listing}</strong> · {event.title} · {time(event.published_at)}</li>)}</ul>}
   </div>;
