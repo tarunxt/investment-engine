@@ -565,13 +565,16 @@ export function getLlmStageTileRows(info: StageInfo, now: number, stage?: Workfl
 }
 
 export function getActionablesStageTileRows(info: StageInfo): StageTileRow[] {
+  const finalPublishedAt = info.finalSummary?.published_at;
+  const analysisOnly = info.finalSummary?.analysis_only || info.stage2Partial?.analysis_only;
   const threats = info.finalSummary?.threats;
   const tightBase = info.finalSummary?.tight_base_chart;
   const tightBaseOutput = info.finalSummary?.contributors?.["tight-base-scorecard"]?.output_id;
   const showRebalance = info.frozenFinal?.schema !== "independent-scorecards-v1" ||
     info.finalSummary?.rebalance_output != null || info.finalSummary?.pending_cards?.includes("rebalance");
   return [
-    { label: "Last update", value: formatCompactStageTime(info.completedAt ?? info.startedAt) },
+    { label: finalPublishedAt ? "Final published" : info.finalSummary ? "Workflow stage time" : "Last update",
+      value: formatCompactStageTime(finalPublishedAt ?? info.completedAt ?? info.startedAt) },
     ...(info.finalSummary ? [
       ...(showRebalance ? [{label:"Rebalance inputs",value:info.finalSummary.rebalance_output ? `${info.finalSummary.rebalance_inputs ?? "—"} listings · Output #${info.finalSummary.rebalance_output}` : "No Rebalance output selected"}] : []),
       ...(threats ? [{label:"Threats input",value:threats.scoring_output_id != null
@@ -589,7 +592,7 @@ export function getActionablesStageTileRows(info: StageInfo): StageTileRow[] {
         detail:`Saved Tight Base output #${tightBaseOutput}. Chart qualification uses verified six-month evidence.`}] : []),
       {label:"Scorecard eligibility",value:`${info.finalSummary.eligible} trade-eligible · ${info.finalSummary.holds} Hold · ${info.finalSummary.blocked} blocked`,
         detail:"These are analytical sizing results before broker, cash, quote and anti-churning checks."},
-      {label:"Order readiness",value:info.finalSummary.pending_cards?.length ? "Provisional — not executable" : "Check Final Basket",
+      {label:"Order readiness",value:analysisOnly ? "Analysis only · orders blocked" : info.finalSummary.pending_cards?.length ? "Provisional · orders blocked" : "Check Final Basket",
         detail:"A saved score is not an approved order. The final basket applies current broker, price and risk safeguards."},
     ] : [{ label: "Rebalance inputs", value: info.rebalanceInputs?.toString() ?? "n/a" }]),
     ...(info.finalSummary?.action_signals == null ? [{ label: "Stocks recommended", value: info.recommendedStocks?.toString() ?? "n/a" }] : [

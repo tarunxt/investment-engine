@@ -58,6 +58,13 @@ export function newsPublicationCoverage(receipt?: NativeThreatReceipt | null) {
       adverse + clear + partial + unavailable !== total) return null;
   return {total, reviewed:adverse+clear, partial, unavailable};
 }
+export function periodicReceipts(periodic?: Track["periodic"]) {
+  return {
+    receipt: periodic?.receipt?.trigger === "periodic" ? periodic.receipt : null,
+    publication: periodic?.last_publication?.trigger === "periodic" ? periodic.last_publication : null,
+  };
+}
+
 export function periodicStatus(receipt?: NativeThreatReceipt | null, fallback?: string) {
   if (!receipt || receipt.trigger !== "periodic") return fallback === "Blocked" ? "Blocked" : "Unavailable";
   switch (receipt.status) {

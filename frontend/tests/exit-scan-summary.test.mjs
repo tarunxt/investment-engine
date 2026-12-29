@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {count, monitorStatus, periodicStatus, publicationQuality, newsPublicationCoverage, references, retainExitReferences, technicalMetrics, duration} from "../app/console/_components/broker/exitScanSummary.ts";
+import {count, monitorStatus, periodicReceipts, periodicStatus, publicationQuality, newsPublicationCoverage, references, retainExitReferences, technicalMetrics, duration} from "../app/console/_components/broker/exitScanSummary.ts";
 
 const now = "2026-12-28T06:00:00Z";
 const bar = "2026-12-24T10:00:00Z";
@@ -84,4 +84,14 @@ test("news-only publication uses its own complete coverage, never official evide
   assert.equal(periodicStatus(partial),"Partial"); assert.equal(newsPublicationCoverage(partial).unavailable,1);
   assert.equal(newsPublicationCoverage({...news,holdings_expected:3}),null);
   assert.equal(periodicStatus({...news,status:"unverified"}),"Unverified");
+});
+
+test("basket and Exit Scans use the held-only periodic request and its separate publication", () => {
+  const stage3 = { ...receipt, trigger: "stage2", research_rows: 59 };
+  const failed = { trigger: "periodic", status: "failed", expected: 31, research_rows: 0 };
+  const current = { receipt: failed, last_publication: receipt, publication_matches_capture: false };
+  assert.deepEqual(periodicReceipts(current), { receipt: failed, publication: receipt });
+  assert.deepEqual(periodicReceipts({ ...current, receipt: stage3 }), { receipt: null, publication: receipt });
+  assert.deepEqual(periodicReceipts({ ...current, last_publication: stage3 }), { receipt: failed, publication: null });
+  assert.deepEqual(periodicReceipts(), { receipt: null, publication: null });
 });
