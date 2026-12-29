@@ -239,4 +239,10 @@ test('Stage 4 uses the matching final publication and shows the analysis-only or
   const historical = rows({ completedAt: oldTime, finalSummary: summary });
   assert.deepEqual(historical[0], { label: 'Workflow stage time', value: oldTime });
   assert.equal(historical.find(row => row.label === 'Order readiness').value, 'Check Final Basket');
+  const ledger = readFileSync(new URL('../components/shared/WorkflowStageLedger.tsx', import.meta.url), 'utf8');
+  const compact = ledger.match(/const compactFields = new Set\(\[([\s\S]*?)\]\);/);
+  assert.ok(compact);
+  for (const {label} of [published[0], historical[0]]) {
+    assert.ok(compact[1].includes(JSON.stringify(label)), `${label} must remain visible on the collapsed tile`);
+  }
 });
