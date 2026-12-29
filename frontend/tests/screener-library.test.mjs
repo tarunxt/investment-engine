@@ -354,6 +354,11 @@ try {
   const recoveredScreener = page.locator("article").filter({has:page.getByRole("heading",{name:/CSV Screener/})});
   await recoveredScreener.getByRole("img",{name:"completed",exact:true}).waitFor({timeout:7000});
   assert.equal(await page.getByRole("button",{name:"Retry screener status"}).count(),0);
+  await page.goto(originForSelection+"/console/indmoney-us");
+  const usGmail = page.getByRole("region",{name:"Rule based Screeners"}).locator("h4")
+    .getByRole("img",{name:"Gmail: US rule scans run directly in Cred-X",exact:true});
+  await usGmail.waitFor();
+  assert.equal(await usGmail.locator("svg").count(),1);
   for (const start of ["/og-run", "/console/indmoney-us"]) {
     for (const [status, message, fill] of [
       ["requesting", "Requesting run CSV… · 72 listings", "bg-yellow-50"],
@@ -588,7 +593,9 @@ try {
   const swingTile=lane.getByRole("region",{name:"AI based Screeners"}).getByRole("article").filter({hasText:"Swing Scan"});
   const rules=lane.getByRole("region",{name:"Rule based Screeners"});
   const gmail = name => rules.locator("h4").getByRole("img",{name,exact:true});
-  await gmail("Gmail: No Fresh Scan request sent for this run").waitFor();
+  const idleGmail = gmail("Gmail: No Fresh Scan request sent for this run");
+  await idleGmail.waitFor();
+  assert.equal(await idleGmail.locator("svg").count(),1);
   const bottom=rules.getByRole("article").filter({has:page.getByRole("button",{name:"Bottom Fishing Screen actions",exact:true})});
   const csvDuringRun=rules.getByRole("article").filter({has:page.getByRole("button",{name:"CSV Screener actions",exact:true})});
   const custom=rules.getByRole("article").filter({hasText:"Liquid stocks"});
@@ -635,6 +642,7 @@ try {
   assert.match(await bottom.locator("dd").nth(6).innerText(),/14:28:00/);
   assert.match(await bottom.getAttribute("class"),/bg-emerald-50/);
   assert.match(await swingTile.getAttribute("class"),/bg-yellow-50/);
+  console.log("PASS Fresh Scan Gmail states in India and the grey Gmail icon in US.");
   console.log("PASS Stage 2 waiting colours, parallel running tiles, and independent completion.");
   await page.goto(origin+"/og-run?without-csv=1");
   await csvDuringRun.getByRole("button",{name:"Expand CSV Screener details"}).click();
@@ -671,7 +679,6 @@ try {
   assert.deepEqual(await usLane.locator(":scope > section > h4").allTextContents(),["AI based Screeners","Rule based Screeners"]);
   await usLane.getByRole("region",{name:"AI based Screeners"}).getByRole("button",{name:"Swing Scan actions"}).waitFor();
   const usRules=usLane.getByRole("region",{name:"Rule based Screeners"});
-  await usRules.locator("h4").getByRole("img",{name:"Gmail: US rule scans run directly in Cred-X"}).waitFor();
   await usRules.getByRole("button",{name:"Expand Bottom Fishing Screener details"}).click();
   await usRules.getByText("completed · 4 matches").waitFor();
   await usRules.getByRole("button",{name:"Strategy Risk & Horizon",exact:true}).waitFor();
