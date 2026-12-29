@@ -49,7 +49,7 @@ function FreshScanGmailStatus({ market, status }: {
     : status === "sent" ? "Gmail: Fresh Scan request sent"
     : market === "us" ? "Gmail: US rule scans run directly in Cred-X"
     : "Gmail: No Fresh Scan request sent for this run";
-  return <span role="img" aria-label={label} title={label} className="inline-flex shrink-0 items-center gap-1">
+  return <span role="img" aria-label={label} title={label} className="ml-auto inline-flex shrink-0 items-center gap-1">
     <svg aria-hidden="true" viewBox="0 0 24 20" className="h-3.5 w-4" fill="none" strokeWidth="3.5" strokeLinejoin="round">
       <path d="M2 18V3" stroke={status ? "#4285f4" : "#64748b"}/>
       <path d="M22 18V3" stroke={status ? "#34a853" : "#64748b"}/>
