@@ -4524,15 +4524,18 @@ function ScopedZerodhaBasketPreviewDialog({
               </div>
             </>
           ) : (
-            error ? (
-              <div className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
-                {error}
-              </div>
-            ) : (
-              <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 px-4 py-12 text-center text-sm text-slate-500">
-                No Sell All, Trim, Add more, or Buy New {basketBrokerLabel} actionables are available yet.
-              </div>
-            )
+            <>
+              <ExitRiskBanner state={exitCoverage} market={exitMarket} />
+              {error ? (
+                <div className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+                  {error}
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 px-4 py-12 text-center text-sm text-slate-500">
+                  No Sell All, Trim, Add more, or Buy New {basketBrokerLabel} actionables are available yet.
+                </div>
+              )}
+            </>
           )}
         </div>
 

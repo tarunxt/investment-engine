@@ -84,6 +84,18 @@ def source_identity_match(expected, source):
     if not symbol:
         return False
 
+    # The native worker may format a source observation as
+    # "VENUE:SYMBOL: <article observation>". That leading label is supplied
+    # from the frozen row, not by the article. Counting it as attribution
+    # permits an otherwise unrelated article to qualify. Strip leading
+    # exact row labels (including bracketed/explicit label variants) before
+    # searching for issuer attribution in the substantive observation.
+    labels = [listing, "$" + symbol, symbol, identity, str(expected.get("name") or "")]
+    alternatives = "|".join(re.escape(v) for v in sorted(set(filter(None, labels)), key=len, reverse=True))
+    tag = r"(?:listing|issuer|ticker|symbol|security|stock)(?:\s*[:=]\s*|\s+)"
+    label = rf"(?:(?:{tag})?(?:\[(?:{alternatives})\]|\((?:{alternatives})\))\s*(?:[:=—–-]\s*)?|(?:{tag})?(?:{alternatives})\s*[:=—–-]\s*)"
+    fact = re.sub(rf"^(?:\s*{label})+", "", fact, flags=re.IGNORECASE).strip()
+
     def literal(value, text, flags=0):
         return bool(value and re.search(r"(?<![\w.])" + re.escape(value) + r"(?!\w|\.[A-Za-z0-9])", text, flags))
 

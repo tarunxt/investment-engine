@@ -26,3 +26,16 @@ test('Stage 3 and Exit Scans / Basket V1 and V2 consume shared presentation', ()
   assert.match(basket, /<ExitRiskCell /);
   assert.match(basket, /<ExitRiskBanner /);
 });
+
+test('blocked or empty basket retains independent risk exit receipt in both versions without changing admission', () => {
+  const basket = read('../app/console/dashboard/_components/RebalanceWorkflowSections.tsx');
+  const dialog = basket.slice(basket.indexOf('function ScopedZerodhaBasketPreviewDialog('));
+  const start = dialog.indexOf('aria-label="Basket orders, scroll to inspect"');
+  const end = dialog.indexOf('className="basket-v2-footer', start);
+  assert.ok(start >= 0 && end > start);
+  const content = dialog.slice(start, end);
+  assert.match(content, /\)\) : orders\.length \|\| allocationUniverse\.length \|\| reviewRows\.length \|\| !error \|\| usBasket \? \(/);
+  assert.match(content, /\) : \(\s*<>\s*<ExitRiskBanner state=\{exitCoverage\} market=\{exitMarket\} \/>\s*\{error \? \(/);
+  assert.equal([...content.matchAll(/<ExitRiskBanner state=\{exitCoverage\} market=\{exitMarket\} \/>/g)].length, 2);
+  assert.match(dialog.slice(end), /\{renderPlaceOrderButton\("ml-auto self-end justify-center"\)\}/);
+});
