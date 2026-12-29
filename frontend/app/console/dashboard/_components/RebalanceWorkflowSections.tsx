@@ -2950,7 +2950,64 @@ function BasketThreats({source, rows}: {source: NonNullable<CardFinal["threats"]
   </details>;
 }
 
-type BasketDetailsData = StockDetailsData & {buyHistorySnapshot?: StockDetailsData["portfolioSnapshot"]; partialBuyHistory?: PartialUsBuyHistoryReceipt | null};
+type AnalysisOnlyBasket = Pick<CardFinal, "sequence" | "stage2_coverage">;
+type BasketDetailsData = StockDetailsData & {
+  buyHistorySnapshot?: StockDetailsData["portfolioSnapshot"];
+  partialBuyHistory?: PartialUsBuyHistoryReceipt | null;
+  analysisOnly?: AnalysisOnlyBasket;
+};
+
+const basketScreenerNames: Record<string, string> = {
+  "trend-pullback": "Trend & Pullback Scan",
+  "tight-base": "Tight Base Scan",
+  "base-reclaim": "Base & Reclaim Scan",
+  swing: "Swing Scan",
+  csv: "CSV Screener",
+};
+
+function ZerodhaAnalysisOnlyOrderPreview({ sequence, stage2_coverage: coverage }: AnalysisOnlyBasket) {
+  const incompleteSources = Object.entries(coverage?.sources ?? {}).filter(([, source]) => source.status !== "completed");
+
+  return (
+    <section data-basket-v2-section="orders blocked" className="mt-3 rounded-xl border border-slate-200 bg-white text-sm">
+      <div className="overflow-x-auto">
+        <table aria-label="Order preview" className="w-full min-w-96 text-left">
+          <thead className="border-b border-slate-200 bg-slate-50">
+            <tr>
+              <th scope="col" className="px-4 py-2 font-semibold">Stock</th>
+              <th scope="col" className="px-4 py-2 font-semibold">Side</th>
+              <th scope="col" className="px-4 py-2 text-right font-semibold">Units</th>
+              <th scope="col" className="px-4 py-2 text-right font-semibold">Estimated amount</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td colSpan={4} className="px-4 py-3 text-slate-700">No orders to preview for India run #{sequence}.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div className="space-y-2 border-t border-slate-200 px-4 py-3">
+        {coverage?.holdings_available === false && (
+          <p>Stage 1 holdings evidence is unavailable{coverage.rejected_holdings_receipt?.reason
+            ? ` · ${coverage.rejected_holdings_receipt.reason}` : "."}</p>
+        )}
+        {coverage && <p>Stage 2 has usable results from {coverage.successful} of {coverage.selected} selected sources.</p>}
+        {incompleteSources.length > 0 && (
+          <ul aria-label="Incomplete Stage 2 sources" className="list-disc space-y-1 pl-5">
+            {incompleteSources.map(([key, source]) => (
+              <li key={key}>
+                <span className="font-medium">{basketScreenerNames[key] ?? key}</span>
+                {" · "}{source.error || source.status}
+              </li>
+            ))}
+          </ul>
+        )}
+        <Link href={`/console/auto-rebalance-runs/zerodha/${sequence}`} className="inline-block text-blue-700 underline">
+          View India run #{sequence} evidence
+        </Link>
+      </div>
+    </section>
+  );
+}
 
 function ScopedZerodhaBasketPreviewDialog({
   open,
@@ -4535,6 +4592,7 @@ function ScopedZerodhaBasketPreviewDialog({
                   No Sell All, Trim, Add more, or Buy New {basketBrokerLabel} actionables are available yet.
                 </div>
               )}
+              {detailsData.analysisOnly && <ZerodhaAnalysisOnlyOrderPreview {...detailsData.analysisOnly} />}
             </>
           )}
         </div>
@@ -5875,7 +5933,7 @@ export function RebalanceWorkflowSections({
   const [zerodhaBasketLtpRefreshing, setZerodhaBasketLtpRefreshing] = useState(false);
   const [zerodhaBasketLtpRefreshedAt, setZerodhaBasketLtpRefreshedAt] = useState<string | null>(null);
   const [zerodhaBasketScoreScanCompletedAt, setZerodhaBasketScoreScanCompletedAt] = useState<string | null>(null);
-  const [zerodhaBasketDetailsData, setZerodhaBasketDetailsData] = useState<StockDetailsData>({
+  const [zerodhaBasketDetailsData, setZerodhaBasketDetailsData] = useState<BasketDetailsData>({
     portfolioSnapshot: null,
     eventsAnalysis: null,
     threatsAnalysis: null,
@@ -6279,8 +6337,13 @@ export function RebalanceWorkflowSections({
         return;
       }
       if (finalResult.value?.analysis_only) {
-        setZerodhaBasketError(finalResult.value.stage2_coverage?.reason ?? "PARTIAL / ANALYSIS-ONLY — no executable orders");
-        setVerificationIssue("Partial Stage 2 cannot create a broker basket.");
+        const { sequence, stage2_coverage } = finalResult.value;
+        setZerodhaBasketDetailsData({
+          portfolioSnapshot: null, eventsAnalysis: null, threatsAnalysis: null, error: null,
+          analysisOnly: { sequence, stage2_coverage },
+        });
+        setZerodhaBasketError(stage2_coverage?.reason ?? "PARTIAL / ANALYSIS-ONLY — no executable orders");
+        setVerificationIssue("A verified Stage 1 and Stage 2 publication is required to generate orders.");
         setZerodhaDirectMarketAvailable(false);
         return;
       }
