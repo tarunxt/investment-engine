@@ -226,14 +226,14 @@ async def read_india_identities(db, listings, known_at, max_age_seconds):
 
 
 def restored_bar(row, close):
-    result = {"kind": "daily_bar", "as_of": close, "url": row.source, "basis": row.basis,
+    result = {"kind": "daily_bar", "as_of": close, "url": row.source, "basis": row.basis, "feed": row.feed,
               "received_at": utc_stamp(row.received_at).isoformat(),
               **{field: getattr(row, field) for field in OHLCV}}
     if row.market == "india":
         result["isin"] = row.security_identity
         result["published_at"] = utc_stamp(row.published_at).isoformat() if row.published_at else None
     else:
-        result.update(listing=row.listing, security_identity=row.security_identity, feed=row.feed)
+        result.update(listing=row.listing, security_identity=row.security_identity)
     return result
 
 
