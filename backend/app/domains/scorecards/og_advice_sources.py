@@ -75,11 +75,12 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
         if not schedule:
             continue
         splits = {}
+        options = {"include_feed": True} if market == "india" and allowed_feeds is not None else {}
         if market == "india" and gaps is not None:
             splits = india_tight_base_identity.split_transitions(exact, schedule)
-            archive = await india_tight_base_identity.read_bars(db, exact, schedule, observed, splits)
+            archive = await india_tight_base_identity.read_bars(db, exact, schedule, observed, splits, **options)
         else:
-            archive = await market_archive.read_bars(db, market, exact, schedule, observed)
+            archive = await market_archive.read_bars(db, market, exact, schedule, observed, **options)
         windows = {listing: _contiguous_same_feed(archive.get(listing, {}), schedule, decision_window) for listing in exact}
         if market == "india":
             if private:
@@ -137,7 +138,7 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                     "session_start": next(iter(schedule)), "session_end": next(reversed(schedule)),
                     "identity": exact[listing],
                 }
-            if allowed_feeds is not None and (not rows or rows[-1][1].get("feed") not in allowed_feeds):
+            if allowed_feeds is not None and rows and rows[-1][1].get("feed") not in allowed_feeds:
                 continue
             if gaps is not None:
                 if len(rows) < required_sessions:

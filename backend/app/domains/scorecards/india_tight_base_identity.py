@@ -129,12 +129,13 @@ def archive_identities_on(identities, schedule, day):
                              for key, split in split_transitions(identities, window).items()}}
 
 
-async def read_bars(db, identities, schedule, observed, splits):
-    current = await market_archive.read_bars(db, "india", identities, schedule, observed)
+async def read_bars(db, identities, schedule, observed, splits, *, include_feed=False):
+    options = {"include_feed": True} if include_feed else {}
+    current = await market_archive.read_bars(db, "india", identities, schedule, observed, **options)
     if not splits:
         return current
     prior = await market_archive.read_bars(db, "india", {key: split.previous_isin for key, split in splits.items()},
-                                          schedule, observed)
+                                          schedule, observed, **options)
     for key, split in splits.items():
         current[key] = {day: row for day, row in current.get(key, {}).items() if day >= split.effective}
         current[key].update({day: row for day, row in prior.get(key, {}).items() if day < split.effective})
