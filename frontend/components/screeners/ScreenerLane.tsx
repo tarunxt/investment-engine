@@ -212,6 +212,10 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
     : content;
 }
 
+export function AddScreenerLink({ strategy, market }: { strategy: Strategy; market: "india" | "us" }) {
+  return <Link href={screenerHref(strategy, "", market)} className="inline-flex rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-50">Add Screener</Link>;
+}
+
 export function ScreenerLane({ strategy, extraStatus, sequence, active, waitingState, market="india", groupLabel }: LaneProps & {market?: "india" | "us"; groupLabel?: string}) {
   const owner = useSyncExternalStore(onWorkflowOwnerInvalidated, captureWorkflowOwner, () => null);
   const anchor = useRef<HTMLDivElement>(null);
@@ -223,7 +227,7 @@ export function ScreenerLane({ strategy, extraStatus, sequence, active, waitingS
   return <>
     {tiles}
     <div ref={anchor} id={id} className={groupLabel ? "scroll-mt-20" : "mt-auto scroll-mt-20 pt-3"}>
-      <Link href={screenerHref(strategy,"",market)} className="inline-flex rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-50">Add Screener</Link>
+      {!groupLabel && <AddScreenerLink strategy={strategy} market={market}/>}
     </div>
   </>;
 }

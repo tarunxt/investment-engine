@@ -458,7 +458,15 @@ try {
   console.log("PASS shared strategy visibility and isolated broker templates.");
   for (const [start, broker] of [["/og-run", "zerodha"], ["/console/indmoney-us", "indmoney-us"]]) {
     await page.goto(originForSelection+start);
-    await page.getByRole("link",{name:"Get Technical and Fundamental parameters",exact:true}).click();
+    const parameters = page.getByRole("link",{name:"Get Technical and Fundamental parameters",exact:true});
+    const stage2 = page.getByRole("heading",{name:"2 · Screeners",exact:true}).locator("..");
+    const add = stage2.getByRole("link",{name:"Add Screener",exact:true});
+    await add.waitFor();
+    assert.match(await add.getAttribute("href"), new RegExp("^/console/" + broker + "/screener-library"));
+    const parametersTile = stage2.getByRole("article").filter({has:parameters});
+    assert.equal(await parametersTile.locator("xpath=following-sibling::*[1]").getByRole("link",{name:"Add Screener",exact:true}).count(),1);
+    assert.equal(await stage2.locator(":scope > :last-child").getByRole("link",{name:"Add Screener",exact:true}).count(),1);
+    await parameters.click();
     await page.waitForURL("**/console/"+broker+"/screener-parameters#run-42");
     await page.getByRole("heading",{name:"Run #42"}).waitFor();
     assert.deepEqual(await page.getByRole("group",{name:"CSV lists"}).getByRole("button").allTextContents(),
@@ -473,6 +481,15 @@ try {
     await page.reload();
     await page.getByText(/Stage 3 input revision #71/).waitFor();
   }
+  for (const broker of ["zerodha", "indmoney-us"]) {
+    await page.goto(originForSelection+`/console/${broker}/test-selection`);
+    const rules = page.getByRole("region",{name:"Rule Based Scorecards",exact:true});
+    await rules.waitFor();
+    const threat = rules.locator("xpath=following-sibling::*[1]").getByRole("article",{name:"Threat Analysis",exact:true});
+    await threat.getByRole("link",{name:"Threat Analysis / Exit Analysis",exact:true}).waitFor();
+    assert.equal(await rules.getByRole("article",{name:"Threat Analysis",exact:true}).count(),0);
+  }
+  console.log("PASS Stage 2 Add Screener and Stage 3 Threat Analysis placement in both markets.");
   await page.goto(originForSelection+"/console/zerodha/test-selection");
   const selectionGroup = label => page.getByRole("checkbox",{name:"Include all "+label+" in next run",exact:true});
   const member = label => page.getByRole("checkbox",{name:"Include "+label+" in next run",exact:true});
