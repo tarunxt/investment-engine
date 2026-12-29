@@ -368,6 +368,40 @@ async def test_tight_base_reads_and_retains_the_official_uncompressed_bse_archiv
 
 
 @pytest.mark.asyncio
+async def test_partial_bse_indicator_recovery_reads_the_verified_exchange_feed(db_factory, monkeypatch):
+    from app.domains.bottom_fishing import archive_readiness
+    from app.domains.scorecards import india_run_technicals as technicals
+    from app.domains.scorecards.csv_scorecard_schema import INPUTS
+
+    listing, isin = "BSE:ABCAPITAL", "INE674K01013"
+    cutoff = datetime.now(timezone.utc) - timedelta(days=1)
+    schedule = technical_sources.session_calendar(cutoff, "BSE", [], 50)
+    assert len(schedule) == 50
+    start, end = next(iter(schedule)), next(reversed(schedule))
+    observations = {day: india_candle(listing, isin, day, close, (STAMP(close) + timedelta(minutes=30)).isoformat())
+                    for day, close in schedule.items()}
+    manifest = {"market": "india", "sequence": 367, "stocks": [{"listing": listing, "isin": isin}]}
+    values = [None] * len(INPUTS)
+    values[technicals.POSITIONS["current price"]] = 99
+    rows = {listing: {"values": values, "units": [None] * len(INPUTS), "as_of": cutoff.isoformat()}}
+    monkeypatch.setattr(archive_readiness, "archive_scope", AsyncMock(return_value=({"BSE": schedule}, None, None, None)))
+    network = AsyncMock(side_effect=AssertionError("Partial indicator recovery must use the archive only"))
+    monkeypatch.setattr(httpx.AsyncClient, "send", network)
+
+    async with db_factory.begin() as db:
+        assert await market_archive.store_bars(db, "india", {listing: isin}, {listing: observations}) == 50
+        source = market_archive.nse_action_url(date.fromisoformat(start), date.fromisoformat(end))
+        assert await market_archive.store_action_windows(db, {listing: isin}, start, end, {isin: []}, source, cutoff) == 1
+        repaired, reasons = await technicals.recover_partial_indicators(db, manifest, rows, cutoff.isoformat())
+    assert reasons == {}
+    assert repaired[listing]["values"][technicals.POSITIONS["current price"]] == 99
+    assert repaired[listing]["values"][technicals.POSITIONS["dma 50"]] == 102
+    assert repaired[listing]["values"][technicals.POSITIONS["rsi"]] == 50
+    assert repaired[listing]["technical_backfill"]["listing"] == listing
+    network.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_tight_base_crosses_a_verified_split_on_the_exchange_share_basis(db_factory):
     from app.domains.scorecards import india_tight_base_identity, technical_v3
 

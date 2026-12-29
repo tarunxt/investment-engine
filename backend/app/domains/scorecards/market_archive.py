@@ -225,19 +225,21 @@ async def read_india_identities(db, listings, known_at, max_age_seconds):
     return result
 
 
-def restored_bar(row, close):
+def restored_bar(row, close, *, include_feed=False):
     result = {"kind": "daily_bar", "as_of": close, "url": row.source, "basis": row.basis,
               "received_at": utc_stamp(row.received_at).isoformat(),
               **{field: getattr(row, field) for field in OHLCV}}
     if row.market == "india":
         result["isin"] = row.security_identity
+        if include_feed:
+            result["feed"] = row.feed
         result["published_at"] = utc_stamp(row.published_at).isoformat() if row.published_at else None
     else:
         result.update(listing=row.listing, security_identity=row.security_identity, feed=row.feed)
     return result
 
 
-async def read_bars(db, market, identities, schedule, known_at):
+async def read_bars(db, market, identities, schedule, known_at, *, include_feed=False):
     """Return the latest knowable version per exact listing and completed session."""
     exact = [(key, identity) for key, identity in identities.items() if identity_matches(market, key, identity)]
     known = timestamp(known_at)
@@ -267,7 +269,8 @@ async def read_bars(db, market, identities, schedule, known_at):
         for row in await db.execute(query):
             effective = closes.get(row.session)
             if effective and effective[1] == utc_stamp(row.close_at):
-                result.setdefault(row.listing, {}).setdefault(row.session.isoformat(), restored_bar(row, effective[0]))
+                restored = restored_bar(row, effective[0], include_feed=include_feed)
+                result.setdefault(row.listing, {}).setdefault(row.session.isoformat(), restored)
     return result
 
 
