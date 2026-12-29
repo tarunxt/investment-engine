@@ -17,6 +17,7 @@ from .us_rule_metrics import PRICE_LOOKBACKS, price_metrics
 
 log = logging.getLogger(__name__)
 SESSIONS = max(PRICE_LOOKBACKS[key] for key in REQUIRED_TECHNICAL_INPUTS)
+PARTIAL_INDICATORS = frozenset(("dma 50", "rsi"))
 POSITIONS = {key: index for index, (key, _, _) in enumerate(INPUTS)}
 UNITS = {"price": "INR", "%": "%", "number": "number", "shares": "shares"}
 
@@ -69,13 +70,15 @@ async def _history(db, stocks, cutoff):
             for listing, (archive_listing, isin) in listings.items() if archive_listing in windows}
 
 
-def _fill(row, listing, isin, observation):
+def _fill(row, listing, isin, observation, *, only_keys=None):
     bars = observation["bars"]
     candles = {day: dict(zip(market_archive.OHLCV, values, strict=True)) for day, values in bars}
     metrics = price_metrics(candles, list(candles))
     values, units, headers = list(row["values"]), list(row["units"]), []
     missing = set(missing_keys(row))
     for index, (key, header, measure) in enumerate(INPUTS):
+        if only_keys is not None and key not in only_keys:
+            continue
         if (values[index] is None or key in missing) and (value := metrics.get(key)) is not None:
             values[index], units[index] = value, UNITS[measure]
             headers.append(header)
@@ -133,6 +136,62 @@ async def backfill(db, manifest, rows, as_of):
         return rows
     return {listing: _fill(row, *observations[listing]) if listing in observations else row
             for listing, row in rows.items()}
+
+
+
+def partial_indicator_stocks(manifest, rows):
+    if manifest["market"] != "india":
+        return []
+    return [stock for stock in manifest["stocks"]
+            if (row := rows.get(stock["listing"])) and not row.get("evidence_only")
+            and PARTIAL_INDICATORS.intersection(missing_keys(row))]
+
+
+async def recover_partial_indicators(db, manifest, rows, as_of):
+    """Read same-venue exchange archives only, without dispatch or provider access."""
+    stocks = partial_indicator_stocks(manifest, rows)
+    if not stocks:
+        return rows, {}
+    from app.domains.bottom_fishing.archive_readiness import archive_scope
+    from .og_advice_sources import archived_windows
+
+    cutoff = datetime.fromisoformat(as_of)
+    gaps = {}
+    pending = {stock["listing"] for stock in stocks}
+    try:
+        async with asyncio.timeout(5), db.begin_nested():
+            schedules, directory, _, _ = await archive_scope(
+                db, cutoff.astimezone(INDIA).date(), cutoff, None, None, SESSIONS,
+            )
+            master = (directory.payload.get("instruments") or {}) if directory else {}
+            verified = _verified_listings([stock for stock in stocks if stock.get("isin")], master)
+            windows = await archived_windows(
+                db, "india", dict(verified.values()), cutoff, datetime.now(timezone.utc),
+                schedules=schedules, gaps=gaps, required_sessions=PRICE_LOOKBACKS["rsi"],
+                allowed_feeds={"nse-bhavcopy", "bse-bhavcopy"},
+            )
+    except (SQLAlchemyError, TimeoutError, OSError, TypeError, ValueError, KeyError):
+        log.warning("India partial indicator archive unavailable for run %s", manifest["sequence"], exc_info=True)
+        return rows, dict.fromkeys(pending, "The verified exchange archive could not be read.")
+
+    repaired = dict(rows)
+    reasons = dict.fromkeys(pending - verified.keys(), "The exchange listing and ISIN could not be verified.")
+    for listing, (canonical, isin) in verified.items():
+        observation = windows.get(canonical)
+        if observation:
+            repaired[listing] = _fill(rows[listing], canonical, isin, observation, only_keys=PARTIAL_INDICATORS)
+        missing = PARTIAL_INDICATORS.intersection(missing_keys(repaired[listing]))
+        if not missing:
+            continue
+        if observation and len(observation["bars"]) < max(PRICE_LOOKBACKS[key] for key in missing):
+            gaps[canonical] = "bars"
+        reasons[listing] = {
+            "calendar": "The verified exchange session calendar is incomplete.",
+            "bars": "The verified completed-session history is too short for the missing indicators.",
+            "actions": "Corporate-action coverage for the exchange history could not be verified.",
+            "basis_or_volume": "The exchange history's price basis or last session volume could not be verified.",
+        }.get(gaps.get(canonical), "A compatible same-venue price series could not be verified.")
+    return repaired, reasons
 
 
 async def recover(db, owner, manifest, rows, cutoff):
