@@ -3,8 +3,9 @@
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 
+from app.domains.bottom_fishing import store
 from app.domains.mails import scorecard_wakeup
 from app.domains.mails.completion_events import add_completion_event
 from app.domains.mails.service import get_mail_preferences_from_session
@@ -16,6 +17,8 @@ from .csv_import_format import CSV_SCREENER
 from .og_chart_advice import TIGHT_BASE
 
 KIND = "fresh_scan_request"
+RECOVERY_KIND = "fresh_scan_recovery"
+RECOVERY_STATUSES = {"failed", "partial", "completed"}
 RELAY_RETRY_AFTER = timedelta(minutes=12)
 CAPTURE_TIMEOUT = timedelta(minutes=30)  # permits the existing 12-minute relay retry
 
@@ -148,29 +151,95 @@ def record_upload(db, request, upload):
            chart_checked_at=upload.get("chart_checked_at"), rows=upload.get("records"), metrics=upload.get("parameters"))
 
 
+def request_summary(sequence, request_id, details):
+    scan = details.get("scan", CSV_SCREENER)
+    return dict(sequence=sequence, request_id=request_id, scan=scan, name=screener_queries.NAMES[scan],
+                query=details.get("query", screener_queries.DEFAULTS[scan]), requested_at=details["requested_at"])
+
+
+async def retry_expired(db, user, sequence):
+    """Append capture-only requests without reopening the original workflow or its batch."""
+    await store.lock(db, user.id)
+    parent = await db.scalar(select(storage.Workflow).where(storage.Workflow.user_id == user.id,
+        storage.Workflow.portfolio == "india", storage.Workflow.sequence == sequence).with_for_update())
+    if parent is None:
+        raise HTTPException(404, "India run not found.")
+    if parent.status not in RECOVERY_STATUSES or parent.completed_at is None:
+        raise HTTPException(409, "Capture recovery requires a finished India run.")
+
+    attempts = (await db.scalars(select(storage.Stage).where(storage.Stage.workflow_id == parent.id,
+        storage.of_kind(RECOVERY_KIND)).order_by(storage.Stage.id))).all()
+    latest = {row.summary_json["retry_of_request_id"]: storage.Document(row) for row in attempts}
+    now = datetime.now(timezone.utc)
+    waiting, created = [], []
+    published = 0
+    for scan in screener_queries.PLAYBOOKS:
+        original = await request_for(db, parent.id, scan)
+        if (not original or original.data.get("upload_id") or not original.data.get("capture_closed_at")
+                or not original.data.get("query")):
+            continue
+        previous = latest.get(original.id)
+        if previous and previous.data.get("upload_id"):
+            published += 1
+            continue
+        if previous and not capture_expired(previous, now):
+            waiting.append(previous)
+            continue
+        frozen = {key: value for key, value in original.data.items() if key in (
+            "scan", "query", "query_version", "strict_query", "relaxed_query", "setup_policy")}
+        retry = await storage.append(db, parent.id, RECOVERY_KIND,
+            f"{original.id}:{previous.id if previous else 0}", {
+                **frozen, "scan": scan, "requested_at": now.isoformat(),
+                "workflow_sequence": sequence, "retry_of_request_id": original.id,
+            })
+        record(db, parent.id, "fresh_scan.recovery_requested", scan, request_id=retry.id,
+               retry_of_request_id=original.id, requested_at=now.isoformat())
+        waiting.append(retry)
+        created.append(retry)
+    if not waiting and not published:
+        raise HTTPException(409, "This run has no expired rule-scan captures to retry.")
+    if created and scorecard_wakeup.recipient(user) and await db.run_sync(
+        lambda session: get_mail_preferences_from_session(session, user.id)[scorecard_wakeup.PREFERENCE]
+    ):
+        queue_relay(db, user, parent.id, created[0], [item.data["scan"] for item in created], retry=True)
+    return {"waiting": [request_summary(sequence, item.id, item.data) for item in waiting], "published": published}
+
+
+def request_is_open(parent_status, details, now):
+    if details.get("upload_id") or details.get("capture_closed_at"):
+        return False
+    if details.get("retry_of_request_id"):
+        return (parent_status in RECOVERY_STATUSES
+                and now - datetime.fromisoformat(details["requested_at"]) < CAPTURE_TIMEOUT)
+    return parent_status in AUTO_REBALANCE_ACTIVE_STATUSES
+
+
 async def pending(db, owner):
-    rows = (await db.execute(select(storage.Workflow.sequence, storage.Stage.id, storage.Stage.summary_json)
+    now = datetime.now(timezone.utc)
+    rows = (await db.execute(select(storage.Workflow.sequence, storage.Workflow.status, storage.Stage.id,
+        storage.Stage.summary_json)
         .join(storage.Stage, storage.Stage.workflow_id == storage.Workflow.id)
         .where(storage.Workflow.user_id == owner, storage.Workflow.portfolio == "india",
-               storage.Workflow.status.in_(AUTO_REBALANCE_ACTIVE_STATUSES), storage.of_kind(KIND))
+               or_(and_(storage.Workflow.status.in_(AUTO_REBALANCE_ACTIVE_STATUSES), storage.of_kind(KIND)),
+                   and_(storage.Workflow.status.in_(RECOVERY_STATUSES), storage.of_kind(RECOVERY_KIND),
+                        storage.Stage.summary_json["requested_at"].as_string() > (now - CAPTURE_TIMEOUT).isoformat())))
         .order_by(storage.Workflow.sequence, storage.Stage.id))).all()
     result = []
-    for sequence, request_id, details in rows:
-        if details.get("upload_id") or details.get("capture_closed_at") or await accepted_capture(db, owner, request_id, details):
+    for sequence, status, request_id, details in rows:
+        if not request_is_open(status, details, now) or await accepted_capture(db, owner, request_id, details):
             continue
-        scan = details.get("scan", CSV_SCREENER)
-        result.append(dict(sequence=sequence, request_id=request_id, scan=scan, name=screener_queries.NAMES[scan],
-                           query=details.get("query", screener_queries.DEFAULTS[scan]),
-                           requested_at=details["requested_at"]))
+        result.append(request_summary(sequence, request_id, details))
     return result
 
 
 async def validate_publication(db, owner, scan, request_id, as_of, *, details=False):
     request = await storage.lookup(db, owner, "india", KIND, request_id)
+    if request is None:
+        request = await storage.lookup(db, owner, "india", RECOVERY_KIND, request_id)
     if not request or request.data.get("scan", CSV_SCREENER) != scan:
         raise HTTPException(404, "This Screener.in request is unavailable for the selected scan.")
     parent = await db.get(storage.Workflow, request.row.workflow_id)
-    if parent.status not in AUTO_REBALANCE_ACTIVE_STATUSES or request.data.get("upload_id") or request.data.get("capture_closed_at"):
+    if not request_is_open(parent.status, request.data, datetime.now(timezone.utc)):
         raise HTTPException(409, "This run is no longer waiting for the selected capture.")
     if as_of <= datetime.fromisoformat(request.data["requested_at"]):
         raise HTTPException(422, "Capture the results after this run requested the scan.")
@@ -181,7 +250,6 @@ def still_waiting(session, owner, workflow_id, request_id):
     parent = session.get(storage.Workflow, workflow_id)
     request = session.get(storage.Stage, request_id)
     return bool(parent and parent.user_id == owner and parent.portfolio == "india"
-                and parent.status in AUTO_REBALANCE_ACTIVE_STATUSES
                 and request and request.workflow_id == workflow_id
-                and request.stage.startswith(storage.prefix(KIND)) and not request.summary_json.get("upload_id")
-                and not request.summary_json.get("capture_closed_at"))
+                and request.stage.startswith((storage.prefix(KIND), storage.prefix(RECOVERY_KIND)))
+                and request_is_open(parent.status, request.summary_json, datetime.now(timezone.utc)))

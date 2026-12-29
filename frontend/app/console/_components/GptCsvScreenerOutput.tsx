@@ -4,13 +4,14 @@ import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { csvDate, encodeCsv, portfolioCsvApi, portfolioCsvChanged, scanCsvPath, type PortfolioCsvDataset, type PortfolioCsvUpload, type PortfolioHoldingsCsv } from '@/components/screeners/csvScreener';
 import { PortfolioCsvTable } from '@/components/screeners/PortfolioCsvTable';
 import { scorecardButton, scorecardPanel, scorecardTab } from '@/components/scorecards/ScorecardPresentation';
-import { csvScreenerId, playbookScans, screenerHref, type ScreenerInScan } from '@/lib/screenerLibrary';
+import { csvScreenerId, playbookScans, screenerApi, screenerHref, type ScreenerInScan } from '@/lib/screenerLibrary';
 import { SESSION_REFRESH_CONFLICT } from '@/lib/apiErrors';
 import { APIError, apiService } from '@/services/api';
 
 const feedNames = { fresh: "Fresh Scan", holdings: "Current Portfolio" } as const;
 type Feed = keyof typeof feedNames;
 type FreshScanRequest = { sequence: number; requested_at: string; request_id: number; scan: ScreenerInScan; name: string; query: string };
+type CaptureRetry = { waiting: FreshScanRequest[]; published: number };
 const scanNames = { [csvScreenerId]: "CSV Screener", ...playbookScans };
 
 function combineFeeds(holdings: PortfolioHoldingsCsv, fresh: PortfolioCsvDataset): PortfolioCsvDataset {
@@ -42,6 +43,7 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
   const canPublish = uploadFeed === "holdings" || scan === csvScreenerId || !!capture;
   const upload = uploads?.find(item => String(item.id) === selected) ?? uploads?.[0];
   const uploadId = upload?.id;
+  const showSourceRows = scan === "tight-base" || Boolean(upload?.retry_of_request_id);
   const [snapshot, setSnapshot] = useState<{ id: number; data: PortfolioCsvDataset }>();
   const dataset = snapshot?.id === uploadId ? snapshot?.data : undefined;
   const [loadError, setLoadError] = useState(false);
@@ -50,6 +52,8 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
   const [busy, setBusy] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [reopening, setReopening] = useState(false);
+  const [retryResult, setRetryResult] = useState<{ message: string; error?: boolean }>();
   const fileInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -98,7 +102,7 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
     if (!uploadId) return;
     const controller = new AbortController();
     const path = scanCsvPath(`${endpoint}/${uploadId}`, scan);
-    const preview = scan === "tight-base" ? path + "&view=source" : path;
+    const preview = showSourceRows ? path + "&view=source" : path;
     apiService.get<PortfolioCsvDataset>(preview, { signal: controller.signal })
       .then(data => {
         if (controller.signal.aborted) return;
@@ -107,7 +111,7 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
       })
       .catch(() => { if (!controller.signal.aborted) setFailedId(uploadId); });
     return () => controller.abort();
-  }, [endpoint, uploadId, scan, retry]);
+  }, [endpoint, uploadId, scan, retry, showSourceRows]);
 
   useEffect(() => {
     if (!feeds.holdings) return;
@@ -130,6 +134,27 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
     setEmptyCapture(false);
     setPasteOpen(false);
     setUploadError("");
+  }
+
+  async function retryExpiredScans(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (reopening || busy) return;
+    const sequence = Number(new FormData(event.currentTarget).get("run"));
+    if (!Number.isSafeInteger(sequence) || sequence < 1) return;
+    setReopening(true);
+    setRetryResult(undefined);
+    try {
+      const result = await apiService.post<CaptureRetry>(`${screenerApi("india")}/workflow/${sequence}`, {
+        screen_ids: "retry-expired-captures",
+      });
+      setRetryResult({ message: `Run #${sequence} · ${result.waiting.length} awaiting capture · ${result.published} already published` });
+      setRetry(value => value + 1);
+    } catch (error) {
+      setRetryResult({ error: true, message: error instanceof APIError && [404, 409].includes(error.status)
+        ? error.message : "Couldn’t request fresh captures. Check the waiting requests before retrying." });
+    } finally {
+      setReopening(false);
+    }
   }
 
   async function publish(file: File, emptyAsOf?: string) {
@@ -221,6 +246,16 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
             : "Couldn’t refresh waiting Screener.in requests."}{" "}
           <button type="button" className="underline" onClick={() => setRetry(value => value + 1)}>Retry requests</button>
         </p>}
+        <details className="text-sm">
+          <summary className="cursor-pointer font-medium">Retry expired rule-scan captures</summary>
+          <form onSubmit={retryExpiredScans} className="mt-2 flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-2">India run number
+              <input name="run" type="number" min="1" step="1" required className={`${fieldStyle} w-28`} disabled={reopening || busy} />
+            </label>
+            <button type="submit" className={scorecardButton} disabled={reopening || busy}>Request fresh captures</button>
+          </form>
+          {retryResult && <p role={retryResult.error ? "alert" : "status"} className="mt-2">{retryResult.message}</p>}
+        </details>
         <label className="flex flex-wrap items-center gap-2 text-sm font-medium">Screener.in scan
           <select className={fieldStyle} value={scan} disabled={busy}
             onChange={event => selectScan(event.target.value as ScreenerInScan)}>
@@ -290,7 +325,10 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
         <span className="break-all font-medium">{upload.filename}</span>
         <span>{upload.source} · Saved <time dateTime={upload.uploaded_at}>{csvDate(upload.uploaded_at, timezone)}</time></span>
         {upload.data_as_of && <span>Data as of <time dateTime={upload.data_as_of}>{csvDate(upload.data_as_of, timezone)}</time></span>}
-        <span className="font-medium">{upload.records.toLocaleString()} {scan === "tight-base" ? "Screener.in source rows" : "records"}</span>
+        <span className="font-medium">{upload.records.toLocaleString()} {showSourceRows ? "Screener.in source rows" : "records"}</span>
+        {upload.workflow_sequence && upload.retry_of_request_id && <span>
+          Run #{upload.workflow_sequence} · Recovery of request #{upload.retry_of_request_id}
+        </span>}
         {upload.request_id && <span>Request #{upload.request_id}</span>}
         {chartCoverage && <>
           <span>{chartCoverage.qualified.toLocaleString()} chart-qualified in the saved run</span>
@@ -308,7 +346,7 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
       {((feeds.fresh && upload && !dataset) || (feeds.holdings && !holdings)) && !showError &&
         <p role="status" className="text-sm text-slate-600">Loading CSV data…</p>}
       {visible && <PortfolioCsvTable key={`${uploadId}/${feeds.fresh}/${feeds.holdings}`} data={visible} market={market}
-        empty={scan === "tight-base" && !feeds.holdings ? "Screener.in returned zero matches." : undefined} />}
+        empty={showSourceRows && !feeds.holdings ? "Screener.in returned zero matches." : undefined} />}
     </section>
   );
 }
