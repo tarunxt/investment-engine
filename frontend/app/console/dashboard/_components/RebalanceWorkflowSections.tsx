@@ -5860,7 +5860,9 @@ export function RebalanceWorkflowSections({
   const promptMarket = promptDialog?.portfolio === "indmoneyUs" ? "us" : "india";
   const [zerodhaBasketOpen, setZerodhaBasketOpen] = useState(false);
   const [zerodhaBasketPresentation, setZerodhaBasketPresentation] = useState<BasketPresentation>("v1");
-  const [zerodhaBasketLoading, setZerodhaBasketLoading] = useState(false);
+  const [zerodhaBasketPreparation, setZerodhaBasketPreparation] =
+    useState<"idle" | "loading" | "ready" | "unavailable">("idle");
+  const zerodhaBasketLoading = zerodhaBasketPreparation === "loading";
   const [zerodhaBasketPlacing, setZerodhaBasketPlacing] = useState(false);
   const [zerodhaBasketSubmission, setZerodhaBasketSubmission] = useState<ZerodhaBasketSubmission | null>(null);
   const [brokerOrderBlock, setZerodhaOrderSubmissionBlockedReason] = useState<string | null>(null);
@@ -5905,7 +5907,7 @@ export function RebalanceWorkflowSections({
   const basketRecoveryKey = pendingBasketAttempt
     ? pendingBasketAttempt.startedAt : staleAfterBasketReconciliation ? String(basketReconciledAt) : "";
   const recoveryNotice = basketRecovery?.key === basketRecoveryKey ? basketRecovery.message : null;
-  const basketAttemptNotice = staleAfterBasketReconciliation
+  const basketAttemptNotice = staleAfterBasketReconciliation && zerodhaBasketPreparation === "ready"
     ? recoveryNotice ?? "Refreshing Kite holdings and rebuilding this basket."
     : pendingBasketAttempt
       ? recoveryNotice ?? (brokerReceipt && !brokerReceipt.resolved
@@ -6238,12 +6240,13 @@ export function RebalanceWorkflowSections({
     setSelectedZerodhaBasketIds(new Set());
     setZerodhaBasketDetailsData({ portfolioSnapshot: null, eventsAnalysis: null, threatsAnalysis: null, error: null });
     if (!captureEvidence) setZerodhaBasketOpen(true);
-    setZerodhaBasketLoading(true);
+    setZerodhaBasketPreparation("loading");
     setZerodhaBasketError(null);
     if (!refreshedPortfolio) setZerodhaBasketSubmission(null);
     setZerodhaBasketLtpRefreshedAt(null);
     setZerodhaBasketScoreScanCompletedAt(null);
     setZerodhaDirectMarketAvailable(false);
+    let prepared = false;
     try {
       if (selected?.length === 0 && !liveSequence) {
         setZerodhaBasketError("Select at least one OG Strategy scorecard to view the Final Basket.");
@@ -6374,6 +6377,7 @@ export function RebalanceWorkflowSections({
         revision_id: independent.revision_id, final_id: independent.id ?? undefined,
         listings: actionRows.length, drafts: orders.length, pending: independent.pending_cards?.length,
       });
+      prepared = true;
     } catch (error) {
       if (generation !== zerodhaPreparation.current) return;
       if (liveSequence) recordWorkflowObservation(runtimeOwner, "india", liveSequence, {
@@ -6387,7 +6391,9 @@ export function RebalanceWorkflowSections({
       setSelectedZerodhaBasketIds(new Set());
       setZerodhaBasketError(`Could not prepare Zerodha basket: ${normalizeError(error)}`);
     } finally {
-      if (generation === zerodhaPreparation.current) setZerodhaBasketLoading(false);
+      if (generation === zerodhaPreparation.current) {
+        setZerodhaBasketPreparation(prepared ? "ready" : "unavailable");
+      }
     }
   }, [apiService, indiaBoard, runtimeOwner, scoreMatrixFormulaConfig, zerodhaBasketBuyThreshold, verifyBasketRevision]);
 
@@ -6426,7 +6432,9 @@ export function RebalanceWorkflowSections({
           return;
         }
 
-        if (!basketReconciledAt || !navigator.locks) return;
+        // A fresh holdings snapshot can rebuild an admitted preview.
+        // A terminal preparation result (including analysis-only) must stay visible.
+        if (zerodhaBasketPreparation !== "ready" || !basketReconciledAt || !navigator.locks) return;
         await navigator.locks.request(`${basketAttemptKey(owner.id)}:portfolio-refresh`, async () => {
           if (stopped()) return;
           show("Refreshing Kite holdings and rebuilding this basket.");
@@ -6451,7 +6459,8 @@ export function RebalanceWorkflowSections({
     void recover();
     return () => { active = false; window.clearTimeout(timer); };
   }, [apiService, basketReconciledAt, basketRecoveryKey, brokerReceipt?.resolved, completePastBasketAttempt,
-    openZerodhaBasketPreview, pendingBasketAttempt, runtimeOwner, zerodhaBasketLoading, zerodhaBasketOpen, zerodhaBasketPlacing]);
+    openZerodhaBasketPreview, pendingBasketAttempt, runtimeOwner, zerodhaBasketLoading, zerodhaBasketOpen, zerodhaBasketPlacing,
+    zerodhaBasketPreparation]);
 
   useEffect(()=>{
     const update=(event:StorageEvent)=>{
@@ -10549,7 +10558,11 @@ ${zerodhaExecutionMode === "direct_market"
         allocationUniverse={zerodhaAllocationUniverse}
         scoreSourceRuns={zerodhaBasketHistoryRuns}
         selectedIds={selectedZerodhaBasketIds}
-        onClose={() => { zerodhaPreparation.current += 1; setZerodhaBasketOpen(false); }}
+        onClose={() => {
+          zerodhaPreparation.current += 1;
+          setZerodhaBasketOpen(false);
+          setZerodhaBasketPreparation("idle");
+        }}
         onToggle={toggleZerodhaBasketOrder}
         onDefaultSelection={setSelectedZerodhaBasketIds}
         onToggleAll={toggleAllZerodhaBasketOrders}

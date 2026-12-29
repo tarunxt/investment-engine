@@ -182,11 +182,11 @@ test('opening the basket recovers an expired attempt and rebuilds after a new sy
  const events = [];
  let orderBook = [];
  let cleanup;
- const run = async (attempt, reconciledAt) => {
+ const run = async (attempt, reconciledAt, zerodhaBasketPreparation = 'ready') => {
    const bindings = {
      ...safety, useEffect:fn=>{cleanup=fn();}, runtimeOwner:owner,
      isCurrentWorkflowOwner:value=>value===owner, pendingBasketAttempt:attempt, brokerReceipt:undefined,
-     zerodhaBasketOpen:true, zerodhaBasketLoading:false, zerodhaBasketPlacing:false,
+     zerodhaBasketOpen:true, zerodhaBasketLoading:false, zerodhaBasketPlacing:false, zerodhaBasketPreparation,
      basketRecoveryKey:attempt?.startedAt ?? String(reconciledAt), basketReconciledAt:reconciledAt,
      zerodhaPreparation:{current:0}, zerodhaBasketRequest:{current:request},
      navigator:{locks:{request:async (_key,fn)=>fn()}}, window:{setTimeout:()=>1,clearTimeout:()=>{}},
@@ -209,7 +209,9 @@ test('opening the basket recovers an expired attempt and rebuilds after a new sy
  await run(previous,undefined);
  assert.deepEqual(events,['read book']);
  orderBook = [];
- await run(previous,undefined);
+ await run(previous,undefined,'unavailable');
+ await run(null,checkedAt,'unavailable');
+ assert.deepEqual(events,['read book','read book','clear selection','record recovery']);
  await run(null,checkedAt);
  assert.deepEqual(events,['read book','read book','clear selection','record recovery','read snapshot','sync','rebuild']);
 });
