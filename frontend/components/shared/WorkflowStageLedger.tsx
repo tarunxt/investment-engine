@@ -27,6 +27,7 @@ import { mergeExecutionStatus } from "@/lib/mergeExecutionStatus";
 type Stage = ComponentProps<typeof WorkflowStageTile>;
 const compactFields = new Set([
   "Holdings snapshot", "Workflow sync finished", "Latest sync", "Stocks synced", "Last Scan", "Last evidence update", "Last update",
+  "Final published", "Workflow stage time",
   "Workflow", "Model jobs launched", "Model batches", "LLMs Used", "Model jobs", "Model coverage", "Score coverage",
   "With usable category evidence", "Sources for ≥3 categories",
   "Leading blocker", "Commentary", "Rebalance inputs", "Stocks recommended", "Duration", "Cost incurred",
