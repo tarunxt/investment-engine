@@ -300,6 +300,7 @@ async def tight_base_chart_counts(db, owner, portfolio, revision, attempt_id):
 
 async def rebalance_summary(db, scoped, revision, owner, portfolio):
     from .rebalance_audit import coverage_counts, final_counts
+    from .universe import utc
     data = Stage.summary_json
     result = data["result"]
     readiness=result["rebalance_readiness"]
@@ -307,7 +308,8 @@ async def rebalance_summary(db, scoped, revision, owner, portfolio):
               data["card"].as_string()=="rebalance", result["status"].as_string().in_(["completed","partial","unassessed"]))
               .order_by(Stage.id.desc()).limit(1))).first()
     final = (await db.execute(scoped(Stage.id, result["attempts"]["rebalance"].as_integer(),
-              result["policy"]["weights"], result["attempts"], result["policy"]["aggregation"].as_string())
+              result["policy"]["weights"], result["attempts"], result["policy"]["aggregation"].as_string(),
+              Stage.created_at, result["analysis_only"].as_boolean().label("analysis_only"))
               .where(storage.of_kind("final",revision))
               .order_by(Stage.id.desc()).limit(1))).first()
     has_output=None
@@ -340,6 +342,10 @@ async def rebalance_summary(db, scoped, revision, owner, portfolio):
             ("status", "action", "sizing_reason", "final", "scores", "contributions"),
         )
         summary={"id":final[0],"rebalance_output":used,"rebalance_inputs":inputs,**final_counts(rows)}
+        if final.created_at is not None:
+            summary["published_at"] = utc(final.created_at).isoformat()
+        if final.analysis_only:
+            summary["analysis_only"] = True
         if portfolio == "indmoney_us":
             summary["action_signals"] = sum(
                 row.get("status") == "Complete" and row.get("action") in {"Buy New", "Add more", "Trim", "Sell All"}

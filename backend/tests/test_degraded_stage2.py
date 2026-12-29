@@ -138,6 +138,7 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
     from app.domains.jobs.models import Job
     from app.domains.runs.models import AutoRebalanceWorkflow, AutoRebalanceWorkflowStage, Run
     from app.domains.scorecards import board, csv_imports, csv_scorecard, router as routes, storage, universe
+    from app.domains.scorecards.coverage import available
 
     monkeypatch.setenv("CREDX_RECOVERY_MODE", "1")
     from app.domains.scorecards.screener_library import CSV_SCREENER, UPSTOX_SCREENER
@@ -332,6 +333,10 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
                 rejected = coverage["rejected_holdings_receipt"]
                 assert rejected["snapshot_id"] == snapshot.id and rejected["expected"] == 1
                 assert rejected["snapshot_at"] == sync_at.isoformat() and rejected["reason"]
+                if not india:
+                    identity = rejected["identity_coverage"]
+                    assert identity["holdings_expected"] == 1 and identity["holdings_resolved"] == 0
+                    assert identity["holdings_unresolved"] == 1
             assert coverage["holdings"] is None and not coverage["holdings_available"]
             assert revision.manifest["snapshot_at"] is None
             assert revision.manifest["funds"]["value"] is None
@@ -403,6 +408,9 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         assert not await parameter_routes.pending_runs(portfolio, Response(), db, owner)
         enriched_final = await storage.latest_final(db, 7, portfolio, 99)
         assert enriched_final.data["revision_id"] == saved["revision_id"]
+        published = (await available(db, 7, portfolio, 99))["final_summary"]
+        assert published["id"] == enriched_final.id and published["analysis_only"] is True
+        assert published["published_at"] == universe.utc(enriched_final.row.created_at).isoformat()
         assert set(enriched_final.result_json["attempts"]) == set(RULES)
         assert enriched_final.result_json["analysis_only"] and enriched_final.row.status == "partial"
         assert all(not row["trade_eligible"] and row["suggested_units"] is None for row in enriched_final.result_json["rows"])

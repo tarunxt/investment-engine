@@ -221,3 +221,22 @@ test('older stage summaries recover coverage only from the exact saved source', 
   assert.equal(other.evidenceCoverage, undefined);
   assert.equal(other.distinctModels, undefined);
 });
+
+test('Stage 4 uses the matching final publication and shows the analysis-only order gate', () => {
+  const tile = readFileSync(new URL('../components/shared/WorkflowStageTile.tsx', import.meta.url), 'utf8');
+  const start = tile.indexOf('export function getActionablesStageTileRows(');
+  const end = tile.indexOf('export function getIdleStageRows(', start);
+  assert.ok(start >= 0 && end > start);
+  const code = tile.slice(start, end).replace('export function', 'function');
+  const compiled = ts.transpileModule(code + '\nreturn getActionablesStageTileRows;', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const rows = new Function('formatCompactStageTime', 'stageErrorRows', compiled)(timestamp => timestamp, () => []);
+  const summary = { id: 2, assessed: 1, complete: 1, holds: 0, eligible: 0, blocked: 1 };
+  const published = rows({ completedAt: oldTime, finalSummary: { ...summary, published_at: newTime, analysis_only: true } });
+  assert.deepEqual(published[0], { label: 'Final published', value: newTime });
+  assert.equal(published.find(row => row.label === 'Order readiness').value, 'Analysis only · orders blocked');
+  const historical = rows({ completedAt: oldTime, finalSummary: summary });
+  assert.deepEqual(historical[0], { label: 'Workflow stage time', value: oldTime });
+  assert.equal(historical.find(row => row.label === 'Order readiness').value, 'Check Final Basket');
+});

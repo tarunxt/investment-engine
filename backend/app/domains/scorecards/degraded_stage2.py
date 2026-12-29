@@ -437,6 +437,9 @@ async def recover(db, user, workflow):
         holdings_reason = str(exc)
         rejected_holdings = {"snapshot_id": snapshot.id, "snapshot_at": sync_at.isoformat(),
                              "expected": snapshot.holdings_count, "reason": holdings_reason}
+        identity_coverage = manifest.get("identity_coverage")
+        if identity_coverage and identity_coverage["holdings_expected"] == snapshot.holdings_count:
+            rejected_holdings["identity_coverage"] = identity_coverage
         source_only, snapshot = True, None
         admission = {"terminal_replay": True, "verified_holdings": 0, "holdings_unavailable": True}
         try:

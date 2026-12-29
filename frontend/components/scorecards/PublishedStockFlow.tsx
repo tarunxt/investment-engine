@@ -32,7 +32,7 @@ export function PublishedStockFlow({ client, sequence, finalId, portfolio="india
     <div className="overflow-x-auto">
       <table className="w-full text-left text-sm">
         <caption className="text-left">{final.rows.length} saved listings</caption>
-        <thead><tr>{["Listing", "Stage 1 units", "Screeners", ...cards.map(card => card+" #"+final.attempts[card]), "Final / 100", "Coverage", "Assessment", "Action"].map(label => <th className="p-2" key={label}>{label}</th>)}</tr></thead>
+        <thead><tr>{["Listing", "Stage 1 units", "Screeners", ...cards.map(card => card+" #"+final.attempts[card]), "Final / 100", "Available score weight", "Assessment", "Action"].map(label => <th className="p-2" key={label}>{label}</th>)}</tr></thead>
         <tbody>{final.rows.map(row => <tr key={row.listing} className="border-t">
           <th scope="row" className="p-2">{row.listing}</th><td>{row.units ?? "—"}</td>
           <td>{row.screeners?.join(", ") || "—"}</td>
