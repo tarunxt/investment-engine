@@ -7,7 +7,7 @@ import { chromium } from "playwright";
 const frontend = new URL("../", import.meta.url).pathname;
 const mocks = {
   "next/link": 'export default function Link(props){return <a {...props}/>;}',
-  "next/navigation": 'export const useRouter=()=>({push:path=>location.assign(path)});',
+  "next/navigation": 'export const useRouter=()=>({push:path=>location.assign(path)}); export const useSearchParams=()=>new URLSearchParams(location.search);',
   "@/hooks/useAuth": `import {createContext} from "react";
     const session={user:{id:Number(new URLSearchParams(location.search).get("owner"))||7}};
     export const AuthContext=createContext(session);
@@ -154,6 +154,14 @@ const mocks = {
         ? {id: 747, status:"running", waiting_for_fresh_scan:true, captures_received:0, captures_total:1}
         : {id: 73, status:"completed", count:37, portfolio_upload_id:72}};
     }
+    function workflowScreens(path) {
+      const outputs = { ...(window.screenStatus ? {bottom:{id:123,status:window.screenStatus,market_as_of:"2026-11-27T10:00:00Z",
+        last_run_at:"2026-11-29T08:58:00Z",count:window.screenStatus==="completed"?4:null,error:null}} : {}),
+        ...(window.screenStatus && hasWorkflowCsv() ? {csv:{id:73,status:"completed",count:37,last_run_at:"2026-12-04T18:07:00+00:00",
+          parameters:33,duration_seconds:155,portfolio_upload_id:72,error:null}} : {}) };
+      return path.includes("include_fresh_scan_email=true")
+        ? {outputs,fresh_scan_email_status:window.gmailStatus ?? null} : outputs;
+    }
     export const apiService={get:async path=>path.includes("/profile/strategy-preferences?")?strategyPreferences(path):
       path.endsWith("/buy-history/reconciliation")?null:
       path.endsWith("/board") && location.pathname.endsWith("/test-strategies")?
@@ -179,10 +187,7 @@ const mocks = {
         scans:{"base-reclaim":"completed"},outputs:{"base-reclaim":standaloneCapture}} : null) :
       path.includes("/workflow/") && captureFixture ? {"base-reclaim":savedCapture} :
       path.includes("/workflow/") && location.pathname==="/saved-screener-run" ? savedScreenerStatus() :
-      path.includes("/workflow/") ? { ...(window.screenStatus ? {bottom:{id:123,status:window.screenStatus,market_as_of:"2026-11-27T10:00:00Z",
-        last_run_at:"2026-11-29T08:58:00Z",count:window.screenStatus==="completed"?4:null,error:null}} : {}),
-        ...(window.screenStatus && hasWorkflowCsv() ? {csv:{id:73,status:"completed",count:37,last_run_at:"2026-12-04T18:07:00+00:00",
-          parameters:33,duration_seconds:155,portfolio_upload_id:72,error:null}} : {}) }
+      path.includes("/workflow/") ? workflowScreens(path)
       : path.includes("/inputs/")?inputs(path):path.includes("/result")?((path.includes("?sequence=")||path.includes("?record="))?usReport:JSON.parse(sessionStorage[market(path)+"result"]||"null")):read(path),
       post:async(path,body)=>{
         if (path.includes("/screener-parameters")) {
@@ -582,6 +587,8 @@ try {
   assert.deepEqual(await lane.locator(":scope > section > h4").allTextContents(),["AI based Screeners","Rule based Screeners"]);
   const swingTile=lane.getByRole("region",{name:"AI based Screeners"}).getByRole("article").filter({hasText:"Swing Scan"});
   const rules=lane.getByRole("region",{name:"Rule based Screeners"});
+  const gmail = name => rules.locator("h4").getByRole("img",{name,exact:true});
+  await gmail("Gmail: No Fresh Scan request sent for this run").waitFor();
   const bottom=rules.getByRole("article").filter({has:page.getByRole("button",{name:"Bottom Fishing Screen actions",exact:true})});
   const csvDuringRun=rules.getByRole("article").filter({has:page.getByRole("button",{name:"CSV Screener actions",exact:true})});
   const custom=rules.getByRole("article").filter({hasText:"Liquid stocks"});
@@ -602,7 +609,9 @@ try {
   }
   assert.equal(await page.getByRole("menuitem",{name:"Run This Stage",exact:true}).getAttribute("href"),screenPath+"&view=duration#run-stage");
   await page.keyboard.press("Escape");
+  await page.evaluate(()=>{window.gmailStatus="sent";});
   await page.getByRole("button",{name:"Complete sync"}).click();
+  await gmail("Gmail: Fresh Scan request sent").locator("svg.lucide-check").waitFor();
   for (const tile of [swingTile,bottom]) {
     await tile.getByText("(Running)",{exact:true}).waitFor();
     assert.match(await tile.getAttribute("class"),/bg-yellow-50/);
@@ -616,7 +625,8 @@ try {
   assert.match(await csvDuringRun.getAttribute("class"),/bg-emerald-50/);
   assert.match(await csvDuringRun.getByRole("link",{name:"View Screener Output"}).getAttribute("href"),/record=73/);
   assert.match(await swingTile.getAttribute("class"),/bg-yellow-50/);
-  await page.evaluate(()=>{window.screenStatus="completed";});
+  await page.evaluate(()=>{window.screenStatus="completed";window.gmailStatus="processed";});
+  await gmail("Gmail: Fresh Scan request fully processed").locator("svg.lucide-check-check").waitFor();
   await bottom.getByText("4",{exact:true}).waitFor();
   assert.deepEqual(await bottom.locator("dt").allTextContents(),["Last Scan","LLMs Used","Stocks recommended","Input Parameters","Duration"]);
   assert.equal(await bottom.locator("dd").first().innerText(),"29 Nov 14:28");
@@ -661,6 +671,7 @@ try {
   assert.deepEqual(await usLane.locator(":scope > section > h4").allTextContents(),["AI based Screeners","Rule based Screeners"]);
   await usLane.getByRole("region",{name:"AI based Screeners"}).getByRole("button",{name:"Swing Scan actions"}).waitFor();
   const usRules=usLane.getByRole("region",{name:"Rule based Screeners"});
+  await usRules.locator("h4").getByRole("img",{name:"Gmail: US rule scans run directly in Cred-X"}).waitFor();
   await usRules.getByRole("button",{name:"Expand Bottom Fishing Screener details"}).click();
   await usRules.getByText("completed · 4 matches").waitFor();
   await usRules.getByRole("button",{name:"Strategy Risk & Horizon",exact:true}).waitFor();

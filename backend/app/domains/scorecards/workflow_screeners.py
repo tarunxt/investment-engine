@@ -150,9 +150,13 @@ async def validate_swing_screener_selection(db, owner, key, portfolio, selected)
 
 
 @router.get("/workflow/{sequence}")
-async def read_runs(sequence: int, db=Depends(get_async_db), user=Depends(get_current_user)):
-    result = await outputs(db, user.id, await workflow_id(db, user.id, sequence))
+async def read_runs(sequence: int, db=Depends(get_async_db), user=Depends(get_current_user),
+                    include_fresh_scan_email: bool = False):
+    key = await workflow_id(db, user.id, sequence)
+    result = await outputs(db, user.id, key)
     await tight_base_refresh.attach_workflow_progress(db, user.id, result)
+    if include_fresh_scan_email:
+        return {"outputs": result, "fresh_scan_email_status": await fresh_scan.gmail_status(db, user.id, key)}
     return result
 
 

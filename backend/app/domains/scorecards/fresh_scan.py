@@ -1,12 +1,14 @@
 """Pin a separate Screener.in capture for each selected India scan."""
 
+import json
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from app.domains.auth.models import ActivityLog
 from app.domains.mails import scorecard_wakeup
-from app.domains.mails.completion_events import add_completion_event
+from app.domains.mails.completion_events import RESOURCE, add_completion_event
 from app.domains.mails.service import get_mail_preferences_from_session
 from app.domains.runs.router import AUTO_REBALANCE_ACTIVE_STATUSES
 from app.domains.runs.workflow_events import record
@@ -61,6 +63,27 @@ def queue_relay(db, user, workflow_id, request, scans, *, retry=False):
                          payload={"kind": scorecard_wakeup.FRESH_SCAN_KIND, "request_id": request.id})
     record(db, workflow_id, "fresh_scan.wakeup_queued", "csv", request_id=request.id, scans=scans,
            **({"retry": True} if retry else {}))
+
+
+async def gmail_status(db, owner, workflow_id):
+    """Read the committed mail receipt and the same workflow's frozen requests."""
+    deliveries = await db.scalars(select(ActivityLog.details).where(
+        ActivityLog.user_id == owner, ActivityLog.resource_id == workflow_id,
+        ActivityLog.resource_type == RESOURCE, ActivityLog.action == "completion.processed",
+    ))
+    sent = set()
+    for details in deliveries:
+        data = json.loads(details or "{}")
+        if data.get("kind") == scorecard_wakeup.FRESH_SCAN_KIND and data.get("delivery_status") == "sent":
+            sent.add(data.get("request_id"))
+    if not sent:
+        return None
+    requests = dict((await db.execute(select(storage.Stage.id, storage.Stage.summary_json).where(
+        storage.Stage.workflow_id == workflow_id, storage.of_kind(KIND),
+    ))).tuples().all())
+    if not sent.intersection(requests):
+        return None
+    return "processed" if all(request.get("upload_id") for request in requests.values()) else "sent"
 
 
 def capture_expired(request, now):
