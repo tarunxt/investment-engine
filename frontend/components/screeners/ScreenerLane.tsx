@@ -8,6 +8,7 @@ import { compactAiTileRows } from "@/components/shared/aiTileMetrics";
 import { route as bottomFishingRoute } from "@/components/scorecards/bottomFishing/model";
 import {ClosingProgress} from "@/components/scorecards/bottomFishing/ClosingProgress";
 import Link from "next/link";
+import { Check, CheckCheck } from "lucide-react";
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
 import { bulkScreenerId, csvScreenerId, isPlaybookScan, nativeScreen, nativeScreeners, screenerHref, screenerApi, screenerOnBoard, upstoxScreenerId, upstoxScreenerRoute, usRuleCaptureHref, usRuleCaptureRefreshPath, type UsRuleCaptureRefresh, type WorkflowScreens, type Strategy } from "@/lib/screenerLibrary";
@@ -29,6 +30,9 @@ type LaneProps = {
   groupLabel?: string;
 };
 
+type FreshScanEmailStatus = "sent" | "processed" | null;
+type ScreenerBoard = { outputs: WorkflowScreens; fresh_scan_email_status: FreshScanEmailStatus };
+
 function screenInfo(status: string): StageInfo {
   if (status === "partial") return { state: "completed", runStatus: "partial" };
   if (status === "completed" || status === "running" || status === "failed" || status === "queued") {
@@ -37,18 +41,40 @@ function screenInfo(status: string): StageInfo {
   return { state: "idle", runStatus: status };
 }
 
+function FreshScanGmailStatus({ market, status }: {
+  market: "india" | "us";
+  status: FreshScanEmailStatus;
+}) {
+  const label = status === "processed" ? "Gmail: Fresh Scan request fully processed"
+    : status === "sent" ? "Gmail: Fresh Scan request sent"
+    : market === "us" ? "Gmail: US rule scans run directly in Cred-X"
+    : "Gmail: No Fresh Scan request sent for this run";
+  return <span role="img" aria-label={label} title={label} className="inline-flex shrink-0 items-center gap-1">
+    <svg aria-hidden="true" viewBox="0 0 24 20" className="h-3.5 w-4" fill="none" strokeWidth="3.5" strokeLinejoin="round">
+      <path d="M2 18V3" stroke={status ? "#4285f4" : "#64748b"}/>
+      <path d="M22 18V3" stroke={status ? "#34a853" : "#64748b"}/>
+      <path d="M2 8V3l10 8 10-8v5" stroke={status ? "#ea4335" : "#64748b"}/>
+      {status && <><path d="M2 4.5V3l3 2.4" stroke="#c5221f"/><path d="M19 5.4l3-2.4v1.5" stroke="#fbbc04"/></>}
+    </svg>
+    {status === "sent" && <Check aria-hidden="true" className="size-3.5 text-green-700"/>}
+    {status === "processed" && <CheckCheck aria-hidden="true" className="size-4 text-green-700"/>}
+  </span>;
+}
+
 function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflowActive, waitingState, market, groupLabel }: LaneProps & { owner: WorkflowOwner; market: "india" | "us" }) {
   const selection = useContext(TileRunSelection);
   const { library, client, error, reload, remove, removing, removeError } = useScreenerLibrary(owner, market);
   const [outputs, setOutputs] = useState<WorkflowScreens | null>(null);
+  const [gmailStatus, setGmailStatus] = useState<FreshScanEmailStatus>(null);
   const [standalone, setStandalone] = useState<WorkflowScreens>({});
   const [readFailed, setReadFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const pending = useRef(false);
+  const includeGmailStatus = market === "india" && Boolean(groupLabel);
   const showLatestUsCapture = market === "us" && strategy === "og" && !workflowActive && !waitingState
     && Boolean(library?.assigned.og.some(id => id === csvScreenerId || isPlaybookScan(id)));
   useEffect(() => {
-    if (waitingState || strategy !== "og" || !sequence || !library?.assigned.og.some(id => id !== "swing")) return;
+    if (waitingState || strategy !== "og" || !sequence || (!includeGmailStatus && !library?.assigned.og.some(id => id !== "swing"))) return;
     let active = true;
     let recoveringCharts = false;
     let timer: ReturnType<typeof setTimeout>;
@@ -58,9 +84,14 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
         return;
       }
       try {
-        const data = await client.get<WorkflowScreens>(screenerApi(market) + "/workflow/" + sequence, { cache: "no-store" });
+        const path = screenerApi(market) + "/workflow/" + sequence;
+        const response = await client.get<ScreenerBoard | WorkflowScreens>(path +
+          (includeGmailStatus ? "?include_fresh_scan_email=true" : ""), { cache: "no-store" });
         if (!active) return;
+        const board = includeGmailStatus && "fresh_scan_email_status" in response ? response as ScreenerBoard : null;
+        const data = board ? board.outputs : response as WorkflowScreens;
         setOutputs(data);
+        setGmailStatus(board?.fresh_scan_email_status ?? null);
         setReadFailed(false);
         const rows = Object.values(data);
         pending.current = rows.some(row => !["completed", "partial", "failed", "cancelled"].includes(row.status));
@@ -81,7 +112,7 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
     };
     void read();
     return () => { active = false; clearTimeout(timer); };
-  }, [client, library, market, retry, sequence, strategy, workflowActive, waitingState]);
+  }, [client, includeGmailStatus, library, market, retry, sequence, strategy, workflowActive, waitingState]);
   useEffect(() => {
     if (!showLatestUsCapture) return;
     let active = true;
@@ -176,8 +207,13 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
       && <BulkScreenerTile client={client} market={market} strategy={strategy} remove={removal(bulkScreenerId)}
       assigned={library.assigned[strategy].includes(bulkScreenerId)} sequence={sequence ?? undefined} workflow={outputs?.[bulkScreenerId]}/>}
   </>;
-  return groupLabel ? <WorkflowTileGroup title={groupLabel} ids={error ? [] : ids.map(id => "screen/" + id)}>{content}</WorkflowTileGroup>
+  return groupLabel ? <WorkflowTileGroup title={groupLabel} ids={error ? [] : ids.map(id => "screen/" + id)}
+    headingStatus={<FreshScanGmailStatus market={market} status={waitingState ? null : gmailStatus}/>}>{content}</WorkflowTileGroup>
     : content;
+}
+
+export function AddScreenerLink({ strategy, market }: { strategy: Strategy; market: "india" | "us" }) {
+  return <Link href={screenerHref(strategy, "", market)} className="inline-flex rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-50">Add Screener</Link>;
 }
 
 export function ScreenerLane({ strategy, extraStatus, sequence, active, waitingState, market="india", groupLabel }: LaneProps & {market?: "india" | "us"; groupLabel?: string}) {
@@ -187,11 +223,11 @@ export function ScreenerLane({ strategy, extraStatus, sequence, active, waitingS
   useEffect(() => {
     if (window.location.hash === "#" + id) anchor.current?.closest("section")?.scrollIntoView({block:"center"});
   }, [id]);
-  const tiles = owner && <AssignedTiles key={`${owner.generation}-${sequence ?? "idle"}`} owner={owner} extraStatus={extraStatus} strategy={strategy} sequence={sequence} active={active} waitingState={waitingState} market={market} groupLabel={groupLabel}/>;
+  const tiles = owner && <AssignedTiles key={`${owner.generation}-${market}-${sequence ?? "idle"}`} owner={owner} extraStatus={extraStatus} strategy={strategy} sequence={sequence} active={active} waitingState={waitingState} market={market} groupLabel={groupLabel}/>;
   return <>
     {tiles}
     <div ref={anchor} id={id} className={groupLabel ? "scroll-mt-20" : "mt-auto scroll-mt-20 pt-3"}>
-      <Link href={screenerHref(strategy,"",market)} className="inline-flex rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-50">Add Screener</Link>
+      {!groupLabel && <AddScreenerLink strategy={strategy} market={market}/>}
     </div>
   </>;
 }
