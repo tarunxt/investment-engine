@@ -4,6 +4,9 @@ Read only. Original decision-time receipts and later research observations use
 different known-at boundaries. A complete 60-session suffix is sufficient;
 missing older adjustment coverage must neither discard it nor trim it to 22.
 """
+from datetime import date, datetime, time, timedelta
+
+from app.domains.dashboard.market_sessions import NEW_YORK
 from . import india_tight_base_identity, market_archive, technical_v3
 from .og_advice_sources import _contiguous_same_feed, archive_schedule
 
@@ -12,7 +15,47 @@ HISTORY_SESSIONS = 80
 VERSION = "protective-history-v2"
 
 
-async def read_history(db, market, identities, cutoff, known_at, *, schedules=None, us_witnesses=()):
+def _ending_window(choices, schedule, coherent_adjusted):
+    return max((_contiguous_same_feed(rows, schedule, coherent_adjusted) for rows in choices),
+               key=lambda rows: (len(rows), rows[-1][1]["received_at"] if rows else ""),
+               default=[])
+
+
+async def _previous_session_windows(db, market, exact, schedule, archive, windows):
+    """Recover only the immediately preceding complete window for review."""
+    if len(schedule) <= MIN_SESSIONS:
+        return {}
+    latest = next(reversed(schedule))
+    previous_schedule = dict(schedule)
+    previous_schedule.pop(latest)
+    preceding = next(reversed(previous_schedule))
+    missing = {}
+    for listing, identity in exact.items():
+        known_sessions = archive.get(listing, {})
+        if not windows[listing] and latest not in known_sessions and preceding in known_sessions:
+            missing[listing] = identity
+    if not missing:
+        return {}
+    if market == "us":
+        from .protective_history_us import read_captures
+
+        # Exclude adjusted vintages created on the missing session's date.
+        # That day's corporate actions can affect older adjusted prices.
+        prior_boundary = datetime.combine(date.fromisoformat(latest), time.min, NEW_YORK)
+        archived = await read_captures(db, missing, previous_schedule,
+                                       prior_boundary - timedelta(microseconds=1))
+    else:
+        archived = {key: [archive.get(key, {})] for key in missing}
+    result = {}
+    for listing, choices in archived.items():
+        rows = _ending_window(choices, previous_schedule, market == "us")
+        if len(rows) >= MIN_SESSIONS:
+            result[listing] = rows
+    return result
+
+
+async def read_history(db, market, identities, cutoff, known_at, *, schedules=None, us_witnesses=(),
+                       previous_session_reference=False):
     decision, observed = map(market_archive.timestamp, (cutoff, known_at))
     if not decision or not observed or observed < decision:
         raise ValueError("Aware input cutoff and later observation boundary required")
@@ -50,8 +93,11 @@ async def read_history(db, market, identities, cutoff, known_at, *, schedules=No
             choices = (captures.get(listing) or [{}]) if market == "us" else [archive.get(listing, {})]
             # Newer short refreshes cannot fracture an already verified full
             # adjusted capture. Never stitch different split-adjusted vintages.
-            windows[listing] = max((_contiguous_same_feed(rows, schedule, market == "us") for rows in choices),
-                                   key=lambda rows: (len(rows), rows[-1][1]["received_at"] if rows else ""))
+            windows[listing] = _ending_window(choices, schedule, market == "us")
+        previous_windows = {}
+        if previous_session_reference:
+            previous_windows = await _previous_session_windows(db, market, exact, schedule, archive, windows)
+            windows.update(previous_windows)
         actions = {}
         if market == "india":
             # Prefer the longest independently verified ending interval, while
@@ -115,6 +161,8 @@ async def read_history(db, market, identities, cutoff, known_at, *, schedules=No
                           basis=used[-1]["basis"], feed=used[-1].get("feed"),
                           received_at=latest_receipt.isoformat(), action_sources=ledger.get("sources", []),
                           archive_revision=market_archive.version(list(used)))
+            if listing in previous_windows:
+                detail["previous_completed_session"] = True
             if market == "us" and latest_receipt > decision:
                 detail.update(archive_known_at=observed.isoformat(), retrospective_only=True,
                               capture_policy="protective-history-capture-v1")

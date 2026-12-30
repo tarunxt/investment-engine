@@ -56,10 +56,11 @@ async def seed(db, listing="NSE:TEST", identity=ISIN, *, action_sessions=80, val
     await db.flush()
 
 
-async def read(db, listing="NSE:TEST", identity=ISIN, known=CUTOFF):
+async def read(db, listing="NSE:TEST", identity=ISIN, known=CUTOFF, *, previous_session_reference=False):
     market = "us" if listing.startswith("NASDAQ:") else "india"
     return await history.read_history(db, market, {listing: identity}, CUTOFF, known,
-                                      schedules={listing.partition(":")[0]: SCHEDULE})
+                                      schedules={listing.partition(":")[0]: SCHEDULE},
+                                      previous_session_reference=previous_session_reference)
 
 
 @pytest.mark.asyncio
@@ -94,6 +95,46 @@ async def test_incomplete_history_stays_explicit(db, failure):
     assert observations == {}
     assert detail["NSE:TEST"]["reason"]
     assert detail["NSE:TEST"]["accepted_count"] < 60
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("listing", "identity"), [("NSE:TEST", ISIN), ("NASDAQ:TEST", US_ID)])
+async def test_latest_missing_uses_only_previous_completed_window_for_review(db, listing, identity):
+    days = list(SCHEDULE)
+    prior_receipt = datetime.fromisoformat(SCHEDULE[days[-2]]) + timedelta(hours=1)
+    await seed(db, listing, identity, received=prior_receipt, action_sessions=0,
+               values=bars(listing, identity, received=prior_receipt, days=days[:-1]))
+    if listing.startswith("NSE:"):
+        source = archive.nse_action_url(date.fromisoformat(days[0]), date.fromisoformat(days[-2]))
+        await archive.store_action_windows(db, {listing: identity}, days[0], days[-2], {identity: []},
+                                           source, prior_receipt.isoformat())
+
+    assert not (await read(db, listing, identity))[0]
+    observations, diagnostics = await read(db, listing, identity, previous_session_reference=True)
+    assert observations[listing]["session"] == days[-2]
+    assert observations[listing]["decision_at"] == SCHEDULE[days[-2]]
+    assert observations[listing]["received_at"] == prior_receipt.isoformat()
+    assert diagnostics[listing]["expected_end"] == days[-1]
+    assert diagnostics[listing]["previous_completed_session"] is True
+    assert diagnostics[listing]["accepted_count"] >= 60
+
+    await seed(db, listing, identity)
+    observations, diagnostics = await read(db, listing, identity, previous_session_reference=True)
+    assert observations[listing]["session"] == days[-1]
+    assert "previous_completed_session" not in diagnostics[listing]
+
+
+@pytest.mark.asyncio
+async def test_previous_us_session_does_not_borrow_adjustment_from_missing_day(db):
+    days = list(SCHEDULE)
+    received_on_missing_day = datetime.fromisoformat(SCHEDULE[days[-1]]) + timedelta(hours=1)
+    await seed(db, "NASDAQ:TEST", US_ID, received=received_on_missing_day,
+               values=bars("NASDAQ:TEST", US_ID, received=received_on_missing_day, days=days[:-1]))
+
+    observations, diagnostics = await read(db, "NASDAQ:TEST", US_ID, previous_session_reference=True)
+    assert not observations
+    assert diagnostics["NASDAQ:TEST"]["expected_end"] == days[-1]
+    assert "previous_completed_session" not in diagnostics["NASDAQ:TEST"]
 
 
 @pytest.mark.asyncio

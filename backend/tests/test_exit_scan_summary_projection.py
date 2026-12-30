@@ -71,6 +71,46 @@ async def test_archive_reference_gap_preserves_existing_saved_proposals(monkeypa
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("market", ["india", "us"])
+async def test_previous_completed_reference_keeps_current_gap_and_review_only_status(monkeypatch, market):
+    listing = "NSE:TEST" if market == "india" else "NASDAQ:TEST"
+    row = {"listing": listing, "identity": "exact", "active_level": None}
+    projection = {"technical": {"observed_at": NOW.isoformat(), "fresh_observations": 0},
+                  "capture_valid": True, "rows": [row]}
+    observation = {"archive_revision": "proof"}
+    bar_at = (NOW - timedelta(days=1)).isoformat()
+    proposal = {"review_only": True, "decision_at": bar_at, "last_completed_close": 100}
+
+    class DB:
+        @asynccontextmanager
+        async def begin_nested(self):
+            yield
+
+    async def calendar(*args, **kwargs):
+        return []
+
+    async def history(*args, previous_session_reference, **kwargs):
+        assert previous_session_reference
+        return {listing: observation}, {listing: {"previous_completed_session": True,
+                "expected_end": "2026-12-28", "session_end": "2026-12-27"}}
+
+    monkeypatch.setattr(technical_reference_read.market_archive, "identity_matches", lambda *args: True)
+    monkeypatch.setattr(technical_reference_read, "read_verified_calendar_events", calendar)
+    monkeypatch.setattr(technical_reference_read, "archive_schedule", lambda *args: {})
+    monkeypatch.setattr(technical_reference_read, "read_history", history)
+    monkeypatch.setattr(technical_reference_read, "candidates", lambda *args, **kwargs: {"csv-scorecard": proposal})
+
+    result = await technical_reference_read.add_technical_references(DB(), market, projection)
+    assert result["technical"]["reference_archive"]["previous_completed_session_holdings"] == 1
+    assert result["technical"]["fresh_observations"] == 0
+    assert row["active_level"] is None
+    assert row["archive_references"]["review_only"] is True
+    assert row["archive_references"]["proposals"]["csv-scorecard"]["decision_at"] == bar_at
+    assert "2026-12-28 unavailable" in row["reference_gap"]
+    assert "historical references from 2026-12-27" in row["reference_gap"]
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("market, listing", [("india", "NSE:TEST"), ("us", "NASDAQ:TEST")])
 async def test_optional_archive_timeout_preserves_required_coverage(monkeypatch, market, listing):
     snapshot = SimpleNamespace(captured_at=NOW, holdings_count=1)

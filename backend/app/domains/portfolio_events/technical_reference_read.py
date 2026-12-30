@@ -81,12 +81,15 @@ async def add_technical_references(db, market, projection):
                                                               future_days=10, use_cache=False) if market == "india" else []
                 technical["session_reference"] = calendar_reference(market, now, venues, events)
                 schedules = {venue: archive_schedule(market, venue, now, events) for venue in venues}
-                observations, diagnostics = await read_history(db, market, identities, now, now, schedules=schedules)
+                observations, diagnostics = await read_history(
+                    db, market, identities, now, now, schedules=schedules, previous_session_reference=True,
+                )
     except (SQLAlchemyError, TimeoutError, ValueError, TypeError, KeyError, OSError):
         log.warning("Saved technical reference read unavailable for %s", market, exc_info=True)
         technical["reference_archive"]["detail"] = "Bounded archive read unavailable; retain matching saved references."
         return projection
     technical["reference_archive"]["status"] = "Read"
+    previous_count = 0
     for row in rows:
         listing, identity = row["listing"], row["identity"]
         if not identity or identities.get(listing) != identity:
@@ -106,4 +109,15 @@ async def add_technical_references(db, market, projection):
                             input_cutoff=now.isoformat(), observation_cutoff=now.isoformat(),
                             history_diagnostic=diagnostic)
         row["archive_references"] = {"policy": VERSION, "review_only": True, "proposals": proposals}
+        if diagnostic.get("previous_completed_session") and any(
+                proposal.get("last_completed_close") is not None for proposal in proposals.values()):
+            row["reference_gap"] = (f"Latest completed session {diagnostic['expected_end']} unavailable. "
+                                    f"Showing verified historical references from {diagnostic['session_end']}.")
+            previous_count += 1
+    if previous_count:
+        technical["reference_archive"]["detail"] = (
+            f"{previous_count} holdings show prior-session archive references. The latest completed bar "
+            "is unavailable for those holdings. These references are for review only."
+        )
+        technical["reference_archive"]["previous_completed_session_holdings"] = previous_count
     return projection
