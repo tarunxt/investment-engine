@@ -7,6 +7,45 @@ from app.domains.scorecards.degraded_stage2 import admit_identities
 from app.domains.scorecards.degraded_stage2_policy import BLOCKER, classify, fence_rows
 
 
+@pytest.mark.anyio
+async def test_archived_partial_recheck_uses_its_own_final_without_accepting_new_captures(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.domains.scorecards import partial_parameter_handoff as partial, screener_parameters_routes as routes
+    from app.domains.scorecards import storage
+    from app.domains.scorecards.universe import digest
+
+    listing = "BSE:HELD"
+    coverage = {"analysis_only": True, "status": "partial", "admitted": 1}
+    manifest = {"market": "india", "owner_id": 7, "sequence": 367, "analysis_only": True,
+                "stocks": [{"listing": listing}], "stage2_coverage": coverage,
+                "run_parameters": {"eligible": 1}}
+    parent = SimpleNamespace(id=10, user_id=7, portfolio="india", sequence=367, status="failed", completed_at=True)
+    base = SimpleNamespace(id=11, row=SimpleNamespace(workflow_id=parent.id), manifest=manifest, digest=digest(manifest))
+    source_manifest = {**manifest, "run_parameters": {"eligible": 1, "csv": {"data_as_of": "original"},
+                                                       "rows": {listing: {}}}}
+    source = SimpleNamespace(id=12, data={"parameters_base_revision_id": base.id},
+                             manifest=source_manifest, digest=digest(source_manifest))
+    request = SimpleNamespace(data={"qualified_partial": True, "manifest_sha256": base.digest})
+    attempts = dict.fromkeys(partial.RULES, 13)
+    result = {"revision_id": source.id, "manifest_hash": source.digest, "analysis_only": True,
+              "stage2_coverage": coverage, "attempts": attempts, "policy": {},
+              "rows": [{"listing": listing, "analysis_only": True, "trade_eligible": False}]}
+    final = SimpleNamespace(row=SimpleNamespace(status="partial"), result_json=result,
+                            digest=digest([source.digest, attempts, result["policy"]]))
+    monkeypatch.setattr(routes, "base_revision", AsyncMock(return_value=base))
+    monkeypatch.setattr(routes, "latest_workflow", AsyncMock(return_value=False))
+    monkeypatch.setattr(storage, "latest_final", AsyncMock(return_value=final))
+
+    assert await partial.saved_final(None, parent, base, source, request) is final
+    storage.latest_final.assert_awaited_once_with(None, 7, "india", 367)
+    assert not await partial.current(None, parent, base)
+    result["rows"][0]["trade_eligible"] = True
+    assert await partial.saved_final(None, parent, base, source, request) is None
+    parent.user_id = 8
+    assert not await partial.frozen_revision(None, parent, base)
+
+
 def source(status, id=5, count=4):
     return {"status": status, "id": id, "count": count, "error": "timeout" if status == "failed" else None}
 
