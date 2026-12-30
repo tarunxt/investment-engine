@@ -7,7 +7,7 @@ import { chromium } from "playwright";
 const frontend = new URL("../", import.meta.url).pathname;
 const mocks = {
   "next/link": 'export default function Link(props){return <a {...props}/>;}',
-  "next/navigation": 'export const useRouter=()=>({push:path=>location.assign(path)});',
+  "next/navigation": 'export const useRouter=()=>({push:path=>location.assign(path)}); export const useSearchParams=()=>new URLSearchParams(location.search);',
   "@/hooks/useAuth": `import {createContext} from "react";
     const session={user:{id:Number(new URLSearchParams(location.search).get("owner"))||7}};
     export const AuthContext=createContext(session);
@@ -154,6 +154,14 @@ const mocks = {
         ? {id: 747, status:"running", waiting_for_fresh_scan:true, captures_received:0, captures_total:1}
         : {id: 73, status:"completed", count:37, portfolio_upload_id:72}};
     }
+    function workflowScreens(path) {
+      const outputs = { ...(window.screenStatus ? {bottom:{id:123,status:window.screenStatus,market_as_of:"2026-11-27T10:00:00Z",
+        last_run_at:"2026-11-29T08:58:00Z",count:window.screenStatus==="completed"?4:null,error:null}} : {}),
+        ...(window.screenStatus && hasWorkflowCsv() ? {csv:{id:73,status:"completed",count:37,last_run_at:"2026-12-04T18:07:00+00:00",
+          parameters:33,duration_seconds:155,portfolio_upload_id:72,error:null}} : {}) };
+      return path.includes("include_fresh_scan_email=true")
+        ? {outputs,fresh_scan_email_status:window.gmailStatus ?? null} : outputs;
+    }
     export const apiService={get:async path=>path.includes("/profile/strategy-preferences?")?strategyPreferences(path):
       path.endsWith("/buy-history/reconciliation")?null:
       path.endsWith("/board") && location.pathname.endsWith("/test-strategies")?
@@ -179,10 +187,7 @@ const mocks = {
         scans:{"base-reclaim":"completed"},outputs:{"base-reclaim":standaloneCapture}} : null) :
       path.includes("/workflow/") && captureFixture ? {"base-reclaim":savedCapture} :
       path.includes("/workflow/") && location.pathname==="/saved-screener-run" ? savedScreenerStatus() :
-      path.includes("/workflow/") ? { ...(window.screenStatus ? {bottom:{id:123,status:window.screenStatus,market_as_of:"2026-11-27T10:00:00Z",
-        last_run_at:"2026-11-29T08:58:00Z",count:window.screenStatus==="completed"?4:null,error:null}} : {}),
-        ...(window.screenStatus && hasWorkflowCsv() ? {csv:{id:73,status:"completed",count:37,last_run_at:"2026-12-04T18:07:00+00:00",
-          parameters:33,duration_seconds:155,portfolio_upload_id:72,error:null}} : {}) }
+      path.includes("/workflow/") ? workflowScreens(path)
       : path.includes("/inputs/")?inputs(path):path.includes("/result")?((path.includes("?sequence=")||path.includes("?record="))?usReport:JSON.parse(sessionStorage[market(path)+"result"]||"null")):read(path),
       post:async(path,body)=>{
         if (path.includes("/screener-parameters")) {
@@ -349,6 +354,11 @@ try {
   const recoveredScreener = page.locator("article").filter({has:page.getByRole("heading",{name:/CSV Screener/})});
   await recoveredScreener.getByRole("img",{name:"completed",exact:true}).waitFor({timeout:7000});
   assert.equal(await page.getByRole("button",{name:"Retry screener status"}).count(),0);
+  await page.goto(originForSelection+"/console/indmoney-us");
+  const usGmail = page.getByRole("region",{name:"Rule based Screeners"}).locator("h4")
+    .getByRole("img",{name:"Gmail: US rule scans run directly in Cred-X",exact:true});
+  await usGmail.waitFor();
+  assert.equal(await usGmail.locator("svg").count(),1);
   for (const start of ["/og-run", "/console/indmoney-us"]) {
     for (const [status, message, fill] of [
       ["requesting", "Requesting run CSV… · 72 listings", "bg-yellow-50"],
@@ -448,7 +458,15 @@ try {
   console.log("PASS shared strategy visibility and isolated broker templates.");
   for (const [start, broker] of [["/og-run", "zerodha"], ["/console/indmoney-us", "indmoney-us"]]) {
     await page.goto(originForSelection+start);
-    await page.getByRole("link",{name:"Get Technical and Fundamental parameters",exact:true}).click();
+    const parameters = page.getByRole("link",{name:"Get Technical and Fundamental parameters",exact:true});
+    const stage2 = page.getByRole("heading",{name:"2 · Screeners",exact:true}).locator("..");
+    const add = stage2.getByRole("link",{name:"Add Screener",exact:true});
+    await add.waitFor();
+    assert.match(await add.getAttribute("href"), new RegExp("^/console/" + broker + "/screener-library"));
+    const parametersTile = stage2.getByRole("article").filter({has:parameters});
+    assert.equal(await parametersTile.locator("xpath=following-sibling::*[1]").getByRole("link",{name:"Add Screener",exact:true}).count(),1);
+    assert.equal(await stage2.locator(":scope > :last-child").getByRole("link",{name:"Add Screener",exact:true}).count(),1);
+    await parameters.click();
     await page.waitForURL("**/console/"+broker+"/screener-parameters#run-42");
     await page.getByRole("heading",{name:"Run #42"}).waitFor();
     assert.deepEqual(await page.getByRole("group",{name:"CSV lists"}).getByRole("button").allTextContents(),
@@ -463,6 +481,15 @@ try {
     await page.reload();
     await page.getByText(/Stage 3 input revision #71/).waitFor();
   }
+  for (const broker of ["zerodha", "indmoney-us"]) {
+    await page.goto(originForSelection+`/console/${broker}/test-selection`);
+    const rules = page.getByRole("region",{name:"Rule Based Scorecards",exact:true});
+    await rules.waitFor();
+    const threat = rules.locator("xpath=following-sibling::*[1]").getByRole("article",{name:"Threat Analysis",exact:true});
+    await threat.getByRole("link",{name:"Threat Analysis / Exit Analysis",exact:true}).waitFor();
+    assert.equal(await rules.getByRole("article",{name:"Threat Analysis",exact:true}).count(),0);
+  }
+  console.log("PASS Stage 2 Add Screener and Stage 3 Threat Analysis placement in both markets.");
   await page.goto(originForSelection+"/console/zerodha/test-selection");
   const selectionGroup = label => page.getByRole("checkbox",{name:"Include all "+label+" in next run",exact:true});
   const member = label => page.getByRole("checkbox",{name:"Include "+label+" in next run",exact:true});
@@ -582,6 +609,10 @@ try {
   assert.deepEqual(await lane.locator(":scope > section > h4").allTextContents(),["AI based Screeners","Rule based Screeners"]);
   const swingTile=lane.getByRole("region",{name:"AI based Screeners"}).getByRole("article").filter({hasText:"Swing Scan"});
   const rules=lane.getByRole("region",{name:"Rule based Screeners"});
+  const gmail = name => rules.locator("h4").getByRole("img",{name,exact:true});
+  const idleGmail = gmail("Gmail: No Fresh Scan request sent for this run");
+  await idleGmail.waitFor();
+  assert.equal(await idleGmail.locator("svg").count(),1);
   const bottom=rules.getByRole("article").filter({has:page.getByRole("button",{name:"Bottom Fishing Screen actions",exact:true})});
   const csvDuringRun=rules.getByRole("article").filter({has:page.getByRole("button",{name:"CSV Screener actions",exact:true})});
   const custom=rules.getByRole("article").filter({hasText:"Liquid stocks"});
@@ -602,7 +633,9 @@ try {
   }
   assert.equal(await page.getByRole("menuitem",{name:"Run This Stage",exact:true}).getAttribute("href"),screenPath+"&view=duration#run-stage");
   await page.keyboard.press("Escape");
+  await page.evaluate(()=>{window.gmailStatus="sent";});
   await page.getByRole("button",{name:"Complete sync"}).click();
+  await gmail("Gmail: Fresh Scan request sent").locator("svg.lucide-check").waitFor();
   for (const tile of [swingTile,bottom]) {
     await tile.getByText("(Running)",{exact:true}).waitFor();
     assert.match(await tile.getAttribute("class"),/bg-yellow-50/);
@@ -616,7 +649,8 @@ try {
   assert.match(await csvDuringRun.getAttribute("class"),/bg-emerald-50/);
   assert.match(await csvDuringRun.getByRole("link",{name:"View Screener Output"}).getAttribute("href"),/record=73/);
   assert.match(await swingTile.getAttribute("class"),/bg-yellow-50/);
-  await page.evaluate(()=>{window.screenStatus="completed";});
+  await page.evaluate(()=>{window.screenStatus="completed";window.gmailStatus="processed";});
+  await gmail("Gmail: Fresh Scan request fully processed").locator("svg.lucide-check-check").waitFor();
   await bottom.getByText("4",{exact:true}).waitFor();
   assert.deepEqual(await bottom.locator("dt").allTextContents(),["Last Scan","LLMs Used","Stocks recommended","Input Parameters","Duration"]);
   assert.equal(await bottom.locator("dd").first().innerText(),"29 Nov 14:28");
@@ -625,6 +659,7 @@ try {
   assert.match(await bottom.locator("dd").nth(6).innerText(),/14:28:00/);
   assert.match(await bottom.getAttribute("class"),/bg-emerald-50/);
   assert.match(await swingTile.getAttribute("class"),/bg-yellow-50/);
+  console.log("PASS Fresh Scan Gmail states in India and the grey Gmail icon in US.");
   console.log("PASS Stage 2 waiting colours, parallel running tiles, and independent completion.");
   await page.goto(origin+"/og-run?without-csv=1");
   await csvDuringRun.getByRole("button",{name:"Expand CSV Screener details"}).click();

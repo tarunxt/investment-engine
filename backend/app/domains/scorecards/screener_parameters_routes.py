@@ -290,8 +290,17 @@ async def read_run(portfolio: Portfolio, response: Response, sequence: Sequence 
     response.headers["Cache-Control"] = "private, no-store"
     base = await base_revision(db, user.id, portfolio, sequence)
     source = await latest_for_source(db, base)
-    result = present(base, source, await find_request(db, base))
-    if recovery := await og_saved_recovery.status(db, base, source):
+    receipt = await find_request(db, base)
+    result = present(base, source, receipt)
+    if portfolio == "india" and partial_parameter_handoff.qualified(base.manifest):
+        from .india_run_technicals import partial_indicator_stocks
+
+        rows = source.manifest.get("run_parameters", {}).get("rows", {})
+        if partial_indicator_stocks(source.manifest, rows):
+            parent = await db.get(Workflow, base.row.workflow_id)
+            if await partial_parameter_handoff.saved_final(db, parent, base, source, receipt):
+                result["saved_recovery"] = {"available": True}
+    elif recovery := await og_saved_recovery.status(db, base, source):
         result["saved_recovery"] = recovery
     return result
 
@@ -299,12 +308,22 @@ async def read_run(portfolio: Portfolio, response: Response, sequence: Sequence 
 @router.post("/recover-saved", status_code=202)
 async def recover_saved_run(portfolio: Portfolio, sequence: Sequence, request: Request, response: Response,
                             db=Depends(get_async_db), user=Depends(get_current_user)):
+    from app.domains.bottom_fishing.store import lock
     from . import og_saved_recovery
 
     response.headers["Cache-Control"] = "private, no-store"
+    if portfolio == "india":
+        await lock(db, user.id)
     parent = await workflow(db, user.id, portfolio, sequence)
     base = await base_revision(db, user.id, portfolio, sequence)
     source = await latest_for_source(db, base)
+    if portfolio == "india" and partial_parameter_handoff.qualified(base.manifest):
+        receipt = await find_request(db, base)
+        revision, status = await partial_parameter_handoff.recover_saved(db, parent, base, source, receipt)
+        result = present(base, revision, receipt)
+        result["saved_recovery"] = status
+        await db.commit()
+        return result
     await og_saved_recovery.queue(db, parent, base, source)
     result = present(base, source, await find_request(db, base))
     result["saved_recovery"] = await og_saved_recovery.status(db, base, source)

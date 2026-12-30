@@ -14,7 +14,7 @@ import { compactAiTileRows } from "./aiTileMetrics";
 import { StageErrorDetails } from "./StageErrorDetails";
 import { StageStatusIcon, stageTileBorder, formatDuration, parseTimestampMs, getStageClasses, getStageLedgerTone, getIdleStageRows, getStageOutcome, getStageTileLabel, STAGE_METADATA, type WorkflowStageTile } from "./WorkflowStageTile";
 
-import { ScreenerLane } from "@/components/screeners/ScreenerLane";
+import { AddScreenerLink, ScreenerLane } from "@/components/screeners/ScreenerLane";
 import { screenerParametersHref } from "@/components/screeners/csvScreener";
 import Link from "next/link";
 import { isCard, type CardKey } from "@/lib/independentScorecards";
@@ -235,8 +235,8 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
     });
     const merged = mergeState === "completed";
     const mergeBlocked = mergeState === "failed";
-    const parametersLink = market
-      ? { href: screenerParametersHref(market === "zerodha" ? "india" : "us", workflowSequence) } : undefined;
+    const screenerMarket = market === "zerodha" ? "india" : market === "indmoneyUs" ? "us" : undefined;
+    const parametersLink = screenerMarket ? { href: screenerParametersHref(screenerMarket, workflowSequence) } : undefined;
     const lanes = [
       { title: "Sync portfolio", keys: ["sync"] },
       { title: "Screeners", keys: ["swing"] },
@@ -316,7 +316,7 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
           {lane.title === "Screeners" && market ? <WorkflowTileGroup title="AI based Screeners" ids={swing && swingAssigned !== false ? ["swing"] : []}>{tiles}</WorkflowTileGroup>
             : lane.title === "Scorecards" && renderScorecards ? renderScorecards(tiles) : tiles}
           {lane.title === "Screeners" && swing && mergeInfo && <>
-            {market && <ScreenerLane strategy="og" groupLabel="Rule based Screeners" market={market === "indmoneyUs" ? "us" : "india"} sequence={workflowSequence}
+            {screenerMarket && <ScreenerLane strategy="og" groupLabel="Rule based Screeners" market={screenerMarket} sequence={workflowSequence}
               active={active || swing.info.state === "running"}
               waitingState={stages.some(stage => stage.stage === "sync" && stage.info.state === "running")
                 ? swing.info.state === "queued" ? "queued" : "idle" : undefined}/>}
@@ -350,8 +350,11 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
               </div>
             </div>
             {parametersLink && parameterStage && <RunParametersTile info={parameterStage.info} sequence={workflowSequence} now={parameterStage.now} destination={parametersLink} />}
+            {screenerMarket && <div className="mt-auto pt-3"><AddScreenerLink strategy="og" market={screenerMarket}/></div>}
           </>}
-          {lane.title === "Scorecards" && market && <NativeThreatStage market={market === "zerodha" ? "india" : "us"} sequence={workflowSequence} />}
+          {lane.title === "Scorecards" && screenerMarket && <div className="mt-1 border-t border-slate-200 pt-3">
+            <NativeThreatStage market={screenerMarket} sequence={workflowSequence} />
+          </div>}
           {lane.title === "Scorecards" && market && <Link href={market === "zerodha" ? libraryPath : usLibraryPath} className={control+" self-start"}>Add Scorecard</Link>}
         </section>;
       })}

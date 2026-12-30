@@ -141,10 +141,11 @@ async def request(db, user, parent, base):
 async def publish(db, parent, base, request, filename, raw, as_of, rows):
     """Append CSV, four deterministic attempts and fenced final atomically.
 
-    Preserve all former revisions; do not enrich, refresh prices, schedule risk,
-    submit orders, call providers or create AI jobs.
+    Preserve former revisions and use only archived evidence for missing indicators.
     """
     from .degraded_stage2 import ensure_terminal_replay_drained
+    from .held_parameter_recovery import recover as recover_held
+    from .india_run_technicals import recover_partial_indicators
     from .screener_parameters import selected_sources
     from .screener_parameters_routes import latest_for_source
 
@@ -168,34 +169,100 @@ async def publish(db, parent, base, request, filename, raw, as_of, rows):
         raise HTTPException(409, "This partial merge already has an immutable Stage 3 revision.")
     validate_capture_time(base, as_of)
     now = datetime.now(timezone.utc)
-    preferences = request.data.get("rule_preferences") or {}
-    if set(preferences) != set(RULES):
-        raise HTTPException(409, "Four frozen deterministic rule configurations are required.")
-    # A blank CSV row is not proof that same-run saved evidence disappeared.
-    # Keep the original row observation and its own receipt, not a fabricated
-    # current value. Only analysis-only held listings are eligible.
-    from .held_parameter_recovery import recover as recover_held
     held_evidence = await recover_held(db, parent.user_id, base.manifest, rows)
-    rows = {**rows, **held_evidence}
-    coverage = assess(base.manifest, rows)
+    rows, reasons = await recover_partial_indicators(db, base.manifest, {**rows, **held_evidence}, as_of)
+    coverage = assess(base.manifest, rows, reasons)
     manifest = {**base.manifest, "as_of": as_of,
         "run_parameters": {"sources": selected_sources(base.manifest), "eligible": len(rows),
             "rows": rows, "input_coverage": coverage, "csv": {
                 "filename": filename, "source": "Run parameters CSV", "records": len(rows),
                 "data_as_of": as_of, "uploaded_at": now.isoformat(), "content_sha256": content_hash,
             }}}
-    revision = await storage.append(db, parent.id, "revision", f"parameters-{base.id}-{content_hash}",
+    revision, _ = await save_scores(db, parent, base, request, manifest, f"parameters-{base.id}-{content_hash}")
+    return revision
+
+
+def fenced(rows, expected):
+    return (isinstance(rows, list) and len(rows) == len(expected)
+            and all(isinstance(row, dict) and row.get("analysis_only") is True
+                    and row.get("trade_eligible") is False and row.get("action") is None
+                    and row.get("suggested_units") is None for row in rows)
+            and {row.get("listing") for row in rows} == expected)
+
+
+async def saved_final(db, parent, base, source, request):
+    if (base.manifest["market"] != "india" or source.data.get("parameters_base_revision_id") != base.id
+            or source.manifest.get("analysis_only") is not True
+            or source.manifest.get("stage2_coverage") != base.manifest.get("stage2_coverage")
+            or source.digest != digest(source.manifest)
+            or not source.manifest.get("run_parameters", {}).get("csv")
+            or not request or request.data.get("qualified_partial") is not True
+            or request.data.get("manifest_sha256") != base.digest
+            or not await current(db, parent, base)):
+        return None
+    final = await storage.latest_final(db, parent.user_id, parent.portfolio, parent.sequence)
+    result = (final.result_json or {}) if final else {}
+    expected = {stock["listing"] for stock in base.manifest["stocks"]}
+    if (final and final.row.status == "partial" and result.get("revision_id") == source.id
+            and result.get("manifest_hash") == source.digest and result.get("analysis_only") is True
+            and result.get("stage2_coverage") == base.manifest["stage2_coverage"]
+            and set(result.get("attempts", {})) == set(RULES)
+            and final.digest == digest([source.digest, result["attempts"], result.get("policy")])
+            and fenced(result.get("rows"), expected)
+            and set(source.manifest["run_parameters"]["rows"]) == expected):
+        return final
+    return None
+
+
+async def recover_saved(db, parent, base, source, request):
+    from .degraded_stage2 import ensure_terminal_replay_drained
+    from .india_run_technicals import partial_indicator_stocks, recover_partial_indicators
+
+    final = await saved_final(db, parent, base, source, request)
+    if not final:
+        raise HTTPException(409, "The latest India analysis-only input revision and its four saved scorecards are required.")
+    await ensure_terminal_replay_drained(db, parent)
+    await validate_initial_final(db, parent, base)
+    parameters = source.manifest["run_parameters"]
+    rows, reasons = await recover_partial_indicators(
+        db, source.manifest, parameters["rows"], parameters["csv"]["data_as_of"],
+    )
+    coverage = assess(source.manifest, rows, reasons)
+    status = {"available": bool(partial_indicator_stocks(source.manifest, rows)),
+              "missing": len(coverage["unavailable"])}
+    if rows == parameters["rows"] and (not reasons or coverage == parameters.get("input_coverage")):
+        return source, {**status, "status": "unchanged",
+                        "error": "No additional verified indicators were available."}
+    manifest = {**source.manifest, "run_parameters": {**parameters, "rows": rows, "input_coverage": coverage,
+                "csv": {**parameters["csv"], "recovered_from": source.id}}}
+    revised, recalculated = await save_scores(
+        db, parent, base, request, manifest, f"parameters-recovery-{source.id}-{digest(manifest)}", previous=final,
+    )
+    record(db, parent.id, "parameters.saved_recheck_finished", "parameters", prior_final_id=final.id,
+           revision_id=revised.id, final_id=recalculated.id, missing=status["missing"], analysis_only=True)
+    return revised, {**status, "status": "completed", "revision_id": revised.id, "final_id": recalculated.id}
+
+
+async def save_scores(db, parent, base, request, manifest, identity, *, previous=None):
+    preferences = request.data.get("rule_preferences") or {}
+    if set(preferences) != set(RULES):
+        raise HTTPException(409, "Four frozen deterministic rule configurations are required.")
+    revision = await storage.append(db, parent.id, "revision", identity,
         {"manifest": manifest, "digest": digest(manifest), "parameters_base_revision_id": base.id})
+    previous_attempts = previous.result_json["attempts"] if previous else {}
     attempts, results = {}, {}
     for card in RULES:
-        result = await csv_scorecard_runs.save_attempt(db, parent, revision, card, preferences[card])
+        result = await csv_scorecard_runs.save_attempt(
+            db, parent, revision, card, preferences[card], recovered_from=previous_attempts.get(card),
+        )
         attempts[card], results[card] = result["id"], result
-    weights = {**dict.fromkeys(board.CARDS, 0), **dict.fromkeys(RULES, 100 / len(RULES))}
-    config = {**policy(weights, {}, custom_cards=list(RULES)), "aggregation": SCORECARD_MEAN}
+    if previous:
+        config = previous.result_json["policy"]
+    else:
+        weights = {**dict.fromkeys(board.CARDS, 0), **dict.fromkeys(RULES, 100 / len(RULES))}
+        config = {**policy(weights, {}, custom_cards=list(RULES)), "aggregation": SCORECARD_MEAN}
     final_rows = calculate_final(manifest, results, config)
-    if ({row["listing"] for row in final_rows} != expected or len(final_rows) != len(expected)
-            or any(row.get("trade_eligible") or row.get("suggested_units") is not None or row.get("action") is not None
-                   for row in final_rows)):
+    if not fenced(final_rows, {stock["listing"] for stock in base.manifest["stocks"]}):
         raise HTTPException(409, "Partial scoring safety fence or listing reconciliation failed.")
     final = await storage.append(db, parent.id, "final", f"partial-csv-{revision.id}",
         {"digest": digest([revision.digest, attempts, config]),
@@ -208,4 +275,4 @@ async def publish(db, parent, base, request, filename, raw, as_of, rows):
         revision_id=revision.id)
     final.row.status = "partial"
     request.row.summary_json = {**request.data, "rule_receipts": attempts, "final_id": final.id}
-    return revision
+    return revision, final

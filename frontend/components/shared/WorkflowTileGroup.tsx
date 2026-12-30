@@ -3,7 +3,9 @@
 import { useContext, useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { TileRunSelection } from "./TileRunSelection";
 
-export function WorkflowTileGroup({ title, ids = [], children }: { title: string; ids?: string[]; children: ReactNode }) {
+export function WorkflowTileGroup({ title, ids = [], headingStatus, children }: {
+  title: string; ids?: string[]; headingStatus?: ReactNode; children: ReactNode;
+}) {
   const headingId = useId();
   const selection = useContext(TileRunSelection);
   const checkbox = useRef<HTMLInputElement>(null);
@@ -19,6 +21,7 @@ export function WorkflowTileGroup({ title, ids = [], children }: { title: string
         checked={checked} aria-checked={mixed ? "mixed" : checked} disabled={selection.disabled || ids.length === 0}
         onChange={() => selection.select?.(ids, !checked)} className="size-4 shrink-0 accent-indigo-700"/>}
       <span id={headingId}>{title}</span>
+      {headingStatus}
     </h4>
     {children}
   </section>;

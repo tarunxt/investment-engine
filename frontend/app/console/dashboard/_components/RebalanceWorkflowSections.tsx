@@ -2950,7 +2950,64 @@ function BasketThreats({source, rows}: {source: NonNullable<CardFinal["threats"]
   </details>;
 }
 
-type BasketDetailsData = StockDetailsData & {buyHistorySnapshot?: StockDetailsData["portfolioSnapshot"]; partialBuyHistory?: PartialUsBuyHistoryReceipt | null};
+type AnalysisOnlyBasket = Pick<CardFinal, "sequence" | "stage2_coverage">;
+type BasketDetailsData = StockDetailsData & {
+  buyHistorySnapshot?: StockDetailsData["portfolioSnapshot"];
+  partialBuyHistory?: PartialUsBuyHistoryReceipt | null;
+  analysisOnly?: AnalysisOnlyBasket;
+};
+
+const basketScreenerNames: Record<string, string> = {
+  "trend-pullback": "Trend & Pullback Scan",
+  "tight-base": "Tight Base Scan",
+  "base-reclaim": "Base & Reclaim Scan",
+  swing: "Swing Scan",
+  csv: "CSV Screener",
+};
+
+function ZerodhaAnalysisOnlyOrderPreview({ sequence, stage2_coverage: coverage }: AnalysisOnlyBasket) {
+  const incompleteSources = Object.entries(coverage?.sources ?? {}).filter(([, source]) => source.status !== "completed");
+
+  return (
+    <section data-basket-v2-section="orders blocked" className="mt-3 rounded-xl border border-slate-200 bg-white text-sm">
+      <div className="overflow-x-auto">
+        <table aria-label="Order preview" className="w-full min-w-96 text-left">
+          <thead className="border-b border-slate-200 bg-slate-50">
+            <tr>
+              <th scope="col" className="px-4 py-2 font-semibold">Stock</th>
+              <th scope="col" className="px-4 py-2 font-semibold">Side</th>
+              <th scope="col" className="px-4 py-2 text-right font-semibold">Units</th>
+              <th scope="col" className="px-4 py-2 text-right font-semibold">Estimated amount</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td colSpan={4} className="px-4 py-3 text-slate-700">No orders to preview for India run #{sequence}.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div className="space-y-2 border-t border-slate-200 px-4 py-3">
+        {coverage?.holdings_available === false && (
+          <p>Stage 1 holdings evidence is unavailable{coverage.rejected_holdings_receipt?.reason
+            ? ` · ${coverage.rejected_holdings_receipt.reason}` : "."}</p>
+        )}
+        {coverage && <p>Stage 2 has usable results from {coverage.successful} of {coverage.selected} selected sources.</p>}
+        {incompleteSources.length > 0 && (
+          <ul aria-label="Incomplete Stage 2 sources" className="list-disc space-y-1 pl-5">
+            {incompleteSources.map(([key, source]) => (
+              <li key={key}>
+                <span className="font-medium">{basketScreenerNames[key] ?? key}</span>
+                {" · "}{source.error || source.status}
+              </li>
+            ))}
+          </ul>
+        )}
+        <Link href={`/console/auto-rebalance-runs/zerodha/${sequence}`} className="inline-block text-blue-700 underline">
+          View India run #{sequence} evidence
+        </Link>
+      </div>
+    </section>
+  );
+}
 
 function ScopedZerodhaBasketPreviewDialog({
   open,
@@ -4535,6 +4592,7 @@ function ScopedZerodhaBasketPreviewDialog({
                   No Sell All, Trim, Add more, or Buy New {basketBrokerLabel} actionables are available yet.
                 </div>
               )}
+              {detailsData.analysisOnly && <ZerodhaAnalysisOnlyOrderPreview {...detailsData.analysisOnly} />}
             </>
           )}
         </div>
@@ -5860,7 +5918,9 @@ export function RebalanceWorkflowSections({
   const promptMarket = promptDialog?.portfolio === "indmoneyUs" ? "us" : "india";
   const [zerodhaBasketOpen, setZerodhaBasketOpen] = useState(false);
   const [zerodhaBasketPresentation, setZerodhaBasketPresentation] = useState<BasketPresentation>("v1");
-  const [zerodhaBasketLoading, setZerodhaBasketLoading] = useState(false);
+  const [zerodhaBasketPreparation, setZerodhaBasketPreparation] =
+    useState<"idle" | "loading" | "ready" | "unavailable">("idle");
+  const zerodhaBasketLoading = zerodhaBasketPreparation === "loading";
   const [zerodhaBasketPlacing, setZerodhaBasketPlacing] = useState(false);
   const [zerodhaBasketSubmission, setZerodhaBasketSubmission] = useState<ZerodhaBasketSubmission | null>(null);
   const [brokerOrderBlock, setZerodhaOrderSubmissionBlockedReason] = useState<string | null>(null);
@@ -5873,7 +5933,7 @@ export function RebalanceWorkflowSections({
   const [zerodhaBasketLtpRefreshing, setZerodhaBasketLtpRefreshing] = useState(false);
   const [zerodhaBasketLtpRefreshedAt, setZerodhaBasketLtpRefreshedAt] = useState<string | null>(null);
   const [zerodhaBasketScoreScanCompletedAt, setZerodhaBasketScoreScanCompletedAt] = useState<string | null>(null);
-  const [zerodhaBasketDetailsData, setZerodhaBasketDetailsData] = useState<StockDetailsData>({
+  const [zerodhaBasketDetailsData, setZerodhaBasketDetailsData] = useState<BasketDetailsData>({
     portfolioSnapshot: null,
     eventsAnalysis: null,
     threatsAnalysis: null,
@@ -5905,7 +5965,7 @@ export function RebalanceWorkflowSections({
   const basketRecoveryKey = pendingBasketAttempt
     ? pendingBasketAttempt.startedAt : staleAfterBasketReconciliation ? String(basketReconciledAt) : "";
   const recoveryNotice = basketRecovery?.key === basketRecoveryKey ? basketRecovery.message : null;
-  const basketAttemptNotice = staleAfterBasketReconciliation
+  const basketAttemptNotice = staleAfterBasketReconciliation && zerodhaBasketPreparation === "ready"
     ? recoveryNotice ?? "Refreshing Kite holdings and rebuilding this basket."
     : pendingBasketAttempt
       ? recoveryNotice ?? (brokerReceipt && !brokerReceipt.resolved
@@ -6238,12 +6298,13 @@ export function RebalanceWorkflowSections({
     setSelectedZerodhaBasketIds(new Set());
     setZerodhaBasketDetailsData({ portfolioSnapshot: null, eventsAnalysis: null, threatsAnalysis: null, error: null });
     if (!captureEvidence) setZerodhaBasketOpen(true);
-    setZerodhaBasketLoading(true);
+    setZerodhaBasketPreparation("loading");
     setZerodhaBasketError(null);
     if (!refreshedPortfolio) setZerodhaBasketSubmission(null);
     setZerodhaBasketLtpRefreshedAt(null);
     setZerodhaBasketScoreScanCompletedAt(null);
     setZerodhaDirectMarketAvailable(false);
+    let prepared = false;
     try {
       if (selected?.length === 0 && !liveSequence) {
         setZerodhaBasketError("Select at least one OG Strategy scorecard to view the Final Basket.");
@@ -6276,8 +6337,13 @@ export function RebalanceWorkflowSections({
         return;
       }
       if (finalResult.value?.analysis_only) {
-        setZerodhaBasketError(finalResult.value.stage2_coverage?.reason ?? "PARTIAL / ANALYSIS-ONLY — no executable orders");
-        setVerificationIssue("Partial Stage 2 cannot create a broker basket.");
+        const { sequence, stage2_coverage } = finalResult.value;
+        setZerodhaBasketDetailsData({
+          portfolioSnapshot: null, eventsAnalysis: null, threatsAnalysis: null, error: null,
+          analysisOnly: { sequence, stage2_coverage },
+        });
+        setZerodhaBasketError(stage2_coverage?.reason ?? "PARTIAL / ANALYSIS-ONLY — no executable orders");
+        setVerificationIssue("A verified Stage 1 and Stage 2 publication is required to generate orders.");
         setZerodhaDirectMarketAvailable(false);
         return;
       }
@@ -6374,6 +6440,7 @@ export function RebalanceWorkflowSections({
         revision_id: independent.revision_id, final_id: independent.id ?? undefined,
         listings: actionRows.length, drafts: orders.length, pending: independent.pending_cards?.length,
       });
+      prepared = true;
     } catch (error) {
       if (generation !== zerodhaPreparation.current) return;
       if (liveSequence) recordWorkflowObservation(runtimeOwner, "india", liveSequence, {
@@ -6387,7 +6454,9 @@ export function RebalanceWorkflowSections({
       setSelectedZerodhaBasketIds(new Set());
       setZerodhaBasketError(`Could not prepare Zerodha basket: ${normalizeError(error)}`);
     } finally {
-      if (generation === zerodhaPreparation.current) setZerodhaBasketLoading(false);
+      if (generation === zerodhaPreparation.current) {
+        setZerodhaBasketPreparation(prepared ? "ready" : "unavailable");
+      }
     }
   }, [apiService, indiaBoard, runtimeOwner, scoreMatrixFormulaConfig, zerodhaBasketBuyThreshold, verifyBasketRevision]);
 
@@ -6426,7 +6495,9 @@ export function RebalanceWorkflowSections({
           return;
         }
 
-        if (!basketReconciledAt || !navigator.locks) return;
+        // A fresh holdings snapshot can rebuild an admitted preview.
+        // A terminal preparation result (including analysis-only) must stay visible.
+        if (zerodhaBasketPreparation !== "ready" || !basketReconciledAt || !navigator.locks) return;
         await navigator.locks.request(`${basketAttemptKey(owner.id)}:portfolio-refresh`, async () => {
           if (stopped()) return;
           show("Refreshing Kite holdings and rebuilding this basket.");
@@ -6451,7 +6522,8 @@ export function RebalanceWorkflowSections({
     void recover();
     return () => { active = false; window.clearTimeout(timer); };
   }, [apiService, basketReconciledAt, basketRecoveryKey, brokerReceipt?.resolved, completePastBasketAttempt,
-    openZerodhaBasketPreview, pendingBasketAttempt, runtimeOwner, zerodhaBasketLoading, zerodhaBasketOpen, zerodhaBasketPlacing]);
+    openZerodhaBasketPreview, pendingBasketAttempt, runtimeOwner, zerodhaBasketLoading, zerodhaBasketOpen, zerodhaBasketPlacing,
+    zerodhaBasketPreparation]);
 
   useEffect(()=>{
     const update=(event:StorageEvent)=>{
@@ -10549,7 +10621,11 @@ ${zerodhaExecutionMode === "direct_market"
         allocationUniverse={zerodhaAllocationUniverse}
         scoreSourceRuns={zerodhaBasketHistoryRuns}
         selectedIds={selectedZerodhaBasketIds}
-        onClose={() => { zerodhaPreparation.current += 1; setZerodhaBasketOpen(false); }}
+        onClose={() => {
+          zerodhaPreparation.current += 1;
+          setZerodhaBasketOpen(false);
+          setZerodhaBasketPreparation("idle");
+        }}
         onToggle={toggleZerodhaBasketOrder}
         onDefaultSelection={setSelectedZerodhaBasketIds}
         onToggleAll={toggleAllZerodhaBasketOrders}

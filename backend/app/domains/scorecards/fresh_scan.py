@@ -1,15 +1,18 @@
 """Pin a separate Screener.in capture for each selected India scan."""
 
+import json
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
 from sqlalchemy import and_, or_, select
 
+from app.domains.auth.models import ActivityLog
 from app.domains.bottom_fishing import store
 from app.domains.mails import scorecard_wakeup
-from app.domains.mails.completion_events import add_completion_event
+from app.domains.mails.completion_events import RESOURCE, add_completion_event
 from app.domains.mails.service import get_mail_preferences_from_session
 from app.domains.runs.router import AUTO_REBALANCE_ACTIVE_STATUSES
+from app.domains.runs.side_effect_policy import permits_side_effects
 from app.domains.runs.workflow_events import record
 
 from . import csv_scorecard_schema, screener_queries, storage
@@ -64,6 +67,27 @@ def queue_relay(db, user, workflow_id, request, scans, *, retry=False):
                          payload={"kind": scorecard_wakeup.FRESH_SCAN_KIND, "request_id": request.id})
     record(db, workflow_id, "fresh_scan.wakeup_queued", "csv", request_id=request.id, scans=scans,
            **({"retry": True} if retry else {}))
+
+
+async def gmail_status(db, owner, workflow_id):
+    """Read the committed mail receipt and the same workflow's frozen requests."""
+    deliveries = await db.scalars(select(ActivityLog.details).where(
+        ActivityLog.user_id == owner, ActivityLog.resource_id == workflow_id,
+        ActivityLog.resource_type == RESOURCE, ActivityLog.action == "completion.processed",
+    ))
+    sent = set()
+    for details in deliveries:
+        data = json.loads(details or "{}")
+        if data.get("kind") == scorecard_wakeup.FRESH_SCAN_KIND and data.get("delivery_status") == "sent":
+            sent.add(data.get("request_id"))
+    if not sent:
+        return None
+    requests = dict((await db.execute(select(storage.Stage.id, storage.Stage.summary_json).where(
+        storage.Stage.workflow_id == workflow_id, storage.of_kind(KIND),
+    ))).tuples().all())
+    if not sent.intersection(requests):
+        return None
+    return "processed" if all(request.get("upload_id") for request in requests.values()) else "sent"
 
 
 def capture_expired(request, now):
@@ -192,13 +216,11 @@ async def retry_expired(db, user, sequence):
                 **frozen, "scan": scan, "requested_at": now.isoformat(),
                 "workflow_sequence": sequence, "retry_of_request_id": original.id,
             })
-        record(db, parent.id, "fresh_scan.recovery_requested", scan, request_id=retry.id,
-               retry_of_request_id=original.id, requested_at=now.isoformat())
         waiting.append(retry)
         created.append(retry)
     if not waiting and not published:
         raise HTTPException(409, "This run has no expired rule-scan captures to retry.")
-    if created and scorecard_wakeup.recipient(user) and await db.run_sync(
+    if created and permits_side_effects(parent.side_effect_policy_json) and scorecard_wakeup.recipient(user) and await db.run_sync(
         lambda session: get_mail_preferences_from_session(session, user.id)[scorecard_wakeup.PREFERENCE]
     ):
         queue_relay(db, user, parent.id, created[0], [item.data["scan"] for item in created], retry=True)

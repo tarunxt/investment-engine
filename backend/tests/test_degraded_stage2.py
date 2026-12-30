@@ -385,11 +385,35 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         owner = SimpleNamespace(id=7)
         requested = await parameter_routes.pending_runs(portfolio, Response(), db, owner)
         assert requested == [{"sequence": 99, "base_revision_id": revision.id}]
-        timestamp = datetime.now(timezone.utc).isoformat()
+        captured = datetime.now(timezone.utc)
+        timestamp = captured.isoformat()
+        archive_test = india and mode == "mixed"
+        available_listings = {"NSE:NEW"}
+        if archive_test:
+            from app.domains.bottom_fishing import archive_readiness
+            from app.domains.scorecards import og_advice_sources
+
+            dates = [(captured.date() - timedelta(days=51 - i)).isoformat() for i in range(50)]
+            bars = [(day, (100 + i, 102 + i, 99 + i, 101 + i, 1000))
+                    for i, day in enumerate(dates)]
+            archived = {"bars": bars, "session": dates[-1], "source": "https://www.nseindia.com/verified-archive",
+                        "decision_at": (captured - timedelta(days=2)).isoformat(), "received_at": timestamp}
+
+            async def read_archive(db, market, identities, cutoff, known_at, *, gaps, allowed_feeds, **kwargs):
+                assert market == "india" and cutoff == captured and known_at >= cutoff
+                assert allowed_feeds == {"nse-bhavcopy", "bse-bhavcopy"}
+                gaps.update(dict.fromkeys(identities.keys() - available_listings, "bars"))
+                return {listing: archived for listing in identities.keys() & available_listings}
+
+            monkeypatch.setattr(archive_readiness, "archive_scope", AsyncMock(return_value=({}, None, None, None)))
+            monkeypatch.setattr(og_advice_sources, "archived_windows", read_archive)
+
         def csv_line(stock):
             exchange, symbol = stock["listing"].split(":", 1)
             identity = [symbol, exchange] if not india else [symbol, ""] if exchange == "NSE" else ["", symbol]
-            return [stock["name"], *identity, timestamp, *([""] * 33)]
+            cells = [str(value) if archive_test and key not in ("dma 50", "rsi") else ""
+                     for value, (key, _, _) in zip(values, measures(market), strict=True)]
+            return [stock["name"], *identity, timestamp, *cells]
         lines = [csv_line(stock) for stock in revision.manifest["stocks"]]
         body = upload(revision.id, market, lines)
         wrong_base = upload(revision.id + 100000, market, lines)
@@ -414,6 +438,45 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         assert set(enriched_final.result_json["attempts"]) == set(RULES)
         assert enriched_final.result_json["analysis_only"] and enriched_final.row.status == "partial"
         assert all(not row["trade_eligible"] and row["suggested_units"] is None for row in enriched_final.result_json["rows"])
+        if archive_test:
+            from app.domains.scorecards.india_run_technicals import POSITIONS
+
+            readiness = saved["input_readiness"]["coverage"]
+            assert readiness["ready"] == 1
+            assert [(row["listing"], row["missing"]) for row in readiness["unavailable"]] == [
+                ("NSE:HELD", ["DMA 50 (INR)", "RSI (14)"]),
+            ]
+            assert "completed-session history" in readiness["unavailable"][0]["reason"]
+            view = await parameter_routes.read_run(portfolio, Response(), 99, db, owner)
+            assert view["saved_recovery"] == {"available": True}
+            unchanged = await parameter_routes.recover_saved_run(portfolio, 99, None, Response(), db, owner)
+            assert unchanged["revision_id"] == saved["revision_id"]
+            assert unchanged["saved_recovery"]["status"] == "unchanged"
+            available_listings.add("NSE:HELD")
+            repaired = await parameter_routes.recover_saved_run(portfolio, 99, None, Response(), db, owner)
+            assert repaired["analysis_only"] and repaired["revision_id"] != saved["revision_id"]
+            assert repaired["upload"]["recovered_from"] == saved["revision_id"]
+            assert repaired["input_readiness"]["coverage"] == {"expected": 2, "ready": 2, "unavailable": []}
+            corrected = await storage.lookup(db, 7, portfolio, "revision", repaired["revision_id"])
+            inputs = corrected.manifest["run_parameters"]["rows"]["NSE:HELD"]
+            assert inputs["values"][POSITIONS["current price"]] == 100
+            assert inputs["values"][POSITIONS["dma 50"]] == 125.5
+            assert inputs["values"][POSITIONS["rsi"]] == 100
+            original = await storage.lookup(db, 7, portfolio, "revision", saved["revision_id"])
+            assert original.manifest["run_parameters"]["rows"]["NSE:HELD"]["values"][POSITIONS["rsi"]] is None
+            rechecked_final = await storage.latest_final(db, 7, portfolio, 99)
+            assert repaired["saved_recovery"]["final_id"] == rechecked_final.id
+            assert rechecked_final.row.status == "partial" and rechecked_final.result_json["analysis_only"]
+            assert all(row["action"] is None and row["suggested_units"] is None and not row["trade_eligible"]
+                       for row in rechecked_final.result_json["rows"])
+            for card, attempt_id in rechecked_final.result_json["attempts"].items():
+                attempt = await storage.lookup(db, 7, portfolio, "attempt", attempt_id)
+                assert attempt.data["recovered_from"] == enriched_final.result_json["attempts"][card]
+                assert attempt.result_json["scored"] == 2 and attempt.result_json["jobs"] == 0
+                assert all(row["coverage"] == "Provisional" for row in attempt.result_json["rows"])
+            repeated = await parameter_routes.publish_run(portfolio, 99, body, Response(), db, owner)
+            assert repeated["revision_id"] == repaired["revision_id"]
+
         assert parent.status == terminal_status and failed.details == source_hash
         assert await financial_activity() == before
         audit_db.dispatch.assert_not_called()

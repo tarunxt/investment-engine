@@ -450,7 +450,10 @@ async def test_new_india_og_runs_wait_for_a_new_screener_capture(audit_db, monke
         relay_workflow_id = event.resource_id
         message = json.loads(event.details)
         assert message == {"kind": scorecard_wakeup.FRESH_SCAN_KIND, "request_id": waiting["csv"]["id"]}
-        assert tasks.build_completion_email(message)[0] == scorecard_wakeup.FRESH_SCAN_SUBJECT
+        assert tasks.build_completion_email(message)[0] == "Cred-X: India Stage 2 Screener.in Rule-Based Scan Requested"
+        assert (await workflow_screeners.read_runs(42, db, OWNER, include_fresh_scan_email=True)) == {
+            "outputs": waiting, "fresh_scan_email_status": None,
+        }
         assert await db.run_sync(
             lambda session: fresh_scan.still_waiting(session, OWNER.id, event.resource_id, message["request_id"])
         )
@@ -469,14 +472,23 @@ async def test_new_india_og_runs_wait_for_a_new_screener_capture(audit_db, monke
             assert retry_event.resource_id == relay_workflow_id
             assert json.loads(retry_event.details) == message
 
+        event.action = "completion.processed"
+        event.details = json.dumps({**message, "delivery_status": "sent"})
+        await db.commit()
+        assert (await workflow_screeners.read_runs(42, db, OWNER, include_fresh_scan_email=True))[
+            "fresh_scan_email_status"] == "sent"
         new_payload = snapshot("Hindustan Aeronautics", "HAL", datetime.now(timezone.utc))
         new = await gpt_csv_output.publish(portfolio, new_payload, Response(), db, OWNER)
         assert new["id"] != old["id"]
         assert await gpt_csv_output.fresh_scan_requests(portfolio, Response(), db, OWNER) == []
+        assert await fresh_scan.gmail_status(db, OWNER.id, relay_workflow_id) == "sent"
         accepted = await workflow_screeners.start_runs(42, workflow_req, db, OWNER, selected)
         assert accepted["csv"]["status"] == "completed"
         assert accepted["csv"]["portfolio_upload_id"] == new["id"]
         assert accepted["csv"]["market_as_of"] == new["data_as_of"]
+        assert (await workflow_screeners.read_runs(42, db, OWNER, include_fresh_scan_email=True)) == {
+            "outputs": accepted, "fresh_scan_email_status": "processed",
+        }
         assert not await db.run_sync(
             lambda session: fresh_scan.still_waiting(session, OWNER.id, event.resource_id, message["request_id"])
         )
@@ -486,6 +498,8 @@ async def test_new_india_og_runs_wait_for_a_new_screener_capture(audit_db, monke
         await db.commit()
         assert (await workflow_screeners.start_runs(43, workflow_req, db, OWNER, selected))["csv"]["waiting_for_fresh_scan"]
         assert await workflow_screeners.read_runs(42, db, OWNER) == accepted
+        assert (await workflow_screeners.read_runs(43, db, OWNER, include_fresh_scan_email=True))[
+            "fresh_scan_email_status"] is None
         assert len(calls) == 3
         next_run.status = "cancelled"
         await db.commit()
@@ -498,6 +512,8 @@ async def test_fresh_capture_timeout_freezes_missing_sibling_and_keeps_valid_cap
     from datetime import timedelta, timezone
     from sqlalchemy import select
     from app.domains.auth.models import ActivityLog
+    from app.domains.mails import scorecard_wakeup
+    from app.domains.mails.completion_events import RESOURCE
     from app.domains.scorecards import fresh_scan, workflow_screeners as workflow, csv_imports, tight_base_refresh
 
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(screener_wake=asyncio.Event())))
@@ -511,6 +527,10 @@ async def test_fresh_capture_timeout_freezes_missing_sibling_and_keeps_valid_cap
             await workflow.fresh_scan.storage.append(db, key, fresh_scan.KIND,
                 str(key) if scan == "csv" else f"{key}:{scan}",
                 {"scan": scan, "requested_at": (now - timedelta(minutes=31)).isoformat(), "selected": chosen})
+        first = await fresh_scan.request_for(db, key, "csv")
+        db.add(ActivityLog(user_id=OWNER.id, resource_id=key, resource_type=RESOURCE, action="completion.processed",
+                           details=json.dumps({"kind": scorecard_wakeup.FRESH_SCAN_KIND,
+                                               "request_id": first.id, "delivery_status": "sent"})))
         await db.commit()
         accepted = {"id": 91, "uploaded_at": now.isoformat(), "valid": 2, "data_as_of": now.isoformat()}
         monkeypatch.setattr(fresh_scan, "accepted_capture", AsyncMock(side_effect=lambda db, owner, rid, data:
@@ -521,6 +541,7 @@ async def test_fresh_capture_timeout_freezes_missing_sibling_and_keeps_valid_cap
         result = await workflow.start_runs(42, request, db, OWNER, selected)
         assert result["csv"]["status"] == "completed" and result["csv"]["count"] == 2
         assert result["tight-base"]["status"] == "failed" and "timed out" in result["tight-base"]["error"]
+        assert await fresh_scan.gmail_status(db, OWNER.id, key) == "sent"
         assert await workflow.start_runs(42, request, db, OWNER, selected) == result
         assert await fresh_scan.pending(db, OWNER.id) == []
         with pytest.raises(HTTPException, match="no longer waiting"):
@@ -530,19 +551,22 @@ async def test_fresh_capture_timeout_freezes_missing_sibling_and_keeps_valid_cap
 
 
 @pytest.mark.anyio
-async def test_terminal_india_capture_retry_appends_receipts_under_containment(audit_db, monkeypatch):
+@pytest.mark.parametrize("analysis_only", [False, True])
+async def test_terminal_india_capture_retry_appends_receipts_under_containment(audit_db, monkeypatch, analysis_only):
     import csv
     import io
     from datetime import timedelta, timezone
 
     import httpx
     from fastapi import FastAPI, Response
+    from sqlalchemy import select
 
     from app.core.recovery import RecoveryMiddleware
     from app.domains.auth.dependencies import get_current_user
     from app.domains.auth.models import ActivityLog
     from app.domains.mails import scorecard_wakeup, tasks
     from app.domains.mails.service import MAIL_PREFERENCES_ACTION, MAIL_PREFERENCES_RESOURCE_TYPE
+    from app.domains.runs.models import AutoRebalanceWorkflowEvent
     from app.domains.scorecards import fresh_scan, gpt_csv_output, og_advice_sources, storage, workflow_screeners
     from app.domains.scorecards.csv_scorecard_schema import CSV_HEADERS, EDITION_PREFIX
     from app.infrastructure.database.session import get_async_db
@@ -572,6 +596,8 @@ async def test_terminal_india_capture_retry_appends_receipts_under_containment(a
         workflow = await db.get(storage.Workflow, workflow_id)
         workflow.status = "failed"
         workflow.completed_at = now - timedelta(hours=1)
+        if analysis_only:
+            workflow.side_effect_policy_json = {"version": 1, "mode": "analysis_only"}
         db.add(ActivityLog(user_id=OWNER.id, action=MAIL_PREFERENCES_ACTION, resource_type=MAIL_PREFERENCES_RESOURCE_TYPE,
                            details=json.dumps({"preferences": {scorecard_wakeup.PREFERENCE: True}})))
         for index, scan in enumerate(scans, 1):
@@ -597,7 +623,7 @@ async def test_terminal_india_capture_retry_appends_receipts_under_containment(a
         assert all(item["sequence"] == 42 and item["request_id"] != original_ids[item["scan"]] for item in requests)
         assert [item["query"] for item in requests] == [f"Current price > {i}" for i in range(1, 4)]
         assert (await client.post(route, json=retry)).json() == response.json()
-        assert len(wakeups) == 1
+        assert len(wakeups) == (0 if analysis_only else 1)
 
         async with audit_db.sessions() as db:
             assert await fresh_scan.pending(db, OWNER.id) == requests
@@ -629,7 +655,13 @@ async def test_terminal_india_capture_retry_appends_receipts_under_containment(a
         assert await fresh_scan.pending(db, OWNER.id) == []
         assert await workflow_screeners.read_runs(42, db, OWNER) == failures
         assert (await db.get(storage.Workflow, workflow_id)).status == "failed"
-        assert len(wakeups) == 1
+        assert len(wakeups) == (0 if analysis_only else 1)
+        recovery_events = (await db.scalars(select(AutoRebalanceWorkflowEvent).where(
+            AutoRebalanceWorkflowEvent.workflow_id == workflow_id,
+            AutoRebalanceWorkflowEvent.event_type == "fresh_scan.recovery_requested",
+        ))).all()
+        assert len(recovery_events) == len(scans)
+        assert {event.details["retry_of_request_id"] for event in recovery_events} == set(original_ids.values())
 
 
 @pytest.mark.anyio

@@ -171,6 +171,10 @@ def record_artifact(db, row, kind: str):
         record(db, row.workflow_id, "portfolio.snapshot_saved", "sync", **details,
                snapshot_id=snapshot["id"], snapshot_at=snapshot["captured_at"],
                holdings=snapshot["holdings_count"], available_margin_present=snapshot["available_margin"] is not None)
+    elif kind == "fresh_scan_recovery":
+        record(db, row.workflow_id, "fresh_scan.recovery_requested", data["scan"],
+               **details, request_id=row.id, retry_of_request_id=data["retry_of_request_id"],
+               requested_at=data["requested_at"])
     elif kind == "revision":
         manifest = data.get("manifest") or {}
         csv = (manifest.get("run_parameters") or {}).get("csv")
