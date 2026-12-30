@@ -13,6 +13,9 @@ from .og_chart_advice import (
 
 POLICY = "og-setup-gates-v2"
 TREND_PULLBACK = "trend-pullback"
+PULLBACK_SESSIONS = 21
+PULLBACK_HIGH_END = -3
+MAX_PULLBACK_PCT = 10
 SCANS = (TREND_PULLBACK, TIGHT_BASE, BASE_RECLAIM)
 FIELDS = {scan: f"{scan.replace('-', ' ')} verified setup" for scan in SCANS}
 REQUIREMENTS = {
@@ -26,10 +29,23 @@ def result(scan, status, reasons, metrics=None):
     return dict(setup=scan, policy=POLICY, status=status, reasons=reasons, metrics=metrics or {})
 
 
+def pullback_depth_floor(prices, sessions):
+    """Bound the regular gate's depth using observed highs and subsequent lows."""
+    days = sessions[-PULLBACK_SESSIONS:]
+    if len(days) < PULLBACK_SESSIONS or days[-1] not in prices:
+        return None
+    # The actual swing high cannot be lower than an observed high in its
+    # search window. The final three sessions always follow that swing.
+    high = max((prices[day][1] for day in days[:PULLBACK_HIGH_END] if day in prices), default=None)
+    low = min(prices[day][2] for day in days[PULLBACK_HIGH_END:] if day in prices)
+    return 100 * (1 - low / high) if high else None
+
+
 def trend_pullback(bars):
     prices = [bar for _, bar in bars]
     # Swing high precedes the completed pullback and the decision candle.
-    index = max(range(len(prices) - 21, len(prices) - 3), key=lambda i: prices[i][1])
+    index = max(range(len(prices) - PULLBACK_SESSIONS, len(prices) + PULLBACK_HIGH_END),
+                key=lambda i: prices[i][1])
     high = prices[index][1]
     correction = prices[index + 1:]
     low = min(bar[2] for bar in correction)
@@ -51,7 +67,8 @@ def trend_pullback(bars):
                    pullback_pct=depth, decision_drawdown_pct=last_drawdown, sma50=support,
                    volume_ratio=contraction, higher_low=higher_low, bounce=bounce)
     checks = [
-        (3 <= depth <= 10 and 0 < last_drawdown <= 10, "Pullback is not a contained 3–10% correction."),
+        (3 <= depth <= MAX_PULLBACK_PCT and 0 < last_drawdown <= MAX_PULLBACK_PCT,
+         "Pullback is not a contained 3–10% correction."),
         (contraction <= .95, "Pullback volume has not contracted."),
         (.97 * support <= low <= 1.05 * support and
          all(bar[3] >= .98 * support for bar in prices[-2:]), "50 DMA support is not intact or nearby."),
