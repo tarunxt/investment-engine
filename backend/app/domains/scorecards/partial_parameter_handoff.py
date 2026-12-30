@@ -1,4 +1,4 @@
-"""Owner-scoped CSV handoff for the latest drained terminal partial merge."""
+"""Owner-scoped CSV handoff and archive-only rechecks for terminal partial merges."""
 import json
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -34,7 +34,7 @@ def validate_capture_time(base, as_of):
         raise HTTPException(422, "Capture a current CSV after this merge revision was frozen.")
 
 
-async def current(db, parent, base):
+async def current(db, parent, base, *, latest_workflow_only=True):
     if (not parent or parent.status not in TERMINAL or parent.completed_at is None
             or base.row.workflow_id != parent.id or not qualified(base.manifest)
             or digest(base.manifest) != base.digest
@@ -42,12 +42,10 @@ async def current(db, parent, base):
             or base.manifest.get("sequence") != parent.sequence
             or base.manifest.get("market") != ("india" if parent.portfolio == "india" else "us")):
         return False
-    newest = await db.scalar(select(storage.Workflow.id).where(
-        storage.Workflow.user_id == parent.user_id, storage.Workflow.portfolio == parent.portfolio
-    ).order_by(storage.Workflow.sequence.desc()).limit(1))
-    if newest != parent.id:
+    from .screener_parameters_routes import base_revision, latest_workflow
+
+    if latest_workflow_only and not await latest_workflow(db, parent):
         return False
-    from .screener_parameters_routes import base_revision
     return (await base_revision(db, parent.user_id, parent.portfolio, parent.sequence)).id == base.id
 
 
@@ -191,6 +189,7 @@ def fenced(rows, expected):
 
 
 async def saved_final(db, parent, base, source, request):
+    # A later run does not invalidate a fully saved, analysis-only CSV and its frozen scorecards.
     if (base.manifest["market"] != "india" or source.data.get("parameters_base_revision_id") != base.id
             or source.manifest.get("analysis_only") is not True
             or source.manifest.get("stage2_coverage") != base.manifest.get("stage2_coverage")
@@ -198,7 +197,7 @@ async def saved_final(db, parent, base, source, request):
             or not source.manifest.get("run_parameters", {}).get("csv")
             or not request or request.data.get("qualified_partial") is not True
             or request.data.get("manifest_sha256") != base.digest
-            or not await current(db, parent, base)):
+            or not await current(db, parent, base, latest_workflow_only=False)):
         return None
     final = await storage.latest_final(db, parent.user_id, parent.portfolio, parent.sequence)
     result = (final.result_json or {}) if final else {}

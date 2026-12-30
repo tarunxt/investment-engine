@@ -468,6 +468,10 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
             unchanged = await parameter_routes.recover_saved_run(portfolio, 99, None, Response(), db, owner)
             assert unchanged["revision_id"] == saved["revision_id"]
             assert unchanged["saved_recovery"]["status"] == "unchanged"
+            db.add(AutoRebalanceWorkflow(user_id=7, portfolio=portfolio, sequence=100, label="Newer run"))
+            await db.commit()
+            historical = await parameter_routes.read_run(portfolio, Response(), 99, db, owner)
+            assert historical["saved_recovery"] == {"available": True}
             available_listings.add("NSE:HELD")
             repaired = await parameter_routes.recover_saved_run(portfolio, 99, None, Response(), db, owner)
             assert repaired["analysis_only"] and repaired["revision_id"] != saved["revision_id"]
@@ -490,15 +494,19 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
                 assert attempt.data["recovered_from"] == enriched_final.result_json["attempts"][card]
                 assert attempt.result_json["scored"] == 2 and attempt.result_json["jobs"] == 0
                 assert all(row["coverage"] == "Provisional" for row in attempt.result_json["rows"])
-            repeated = await parameter_routes.publish_run(portfolio, 99, body, Response(), db, owner)
-            assert repeated["revision_id"] == repaired["revision_id"]
+            reread = await parameter_routes.read_run(portfolio, Response(), 99, db, owner)
+            assert "saved_recovery" not in reread
+            retry = await parameter_routes.recover_saved_run(portfolio, 99, None, Response(), db, owner)
+            assert retry["revision_id"] == repaired["revision_id"]
+            assert await storage.latest_final(db, 7, portfolio, 100) is None
 
         assert parent.status == terminal_status and failed.details == source_hash
         assert await financial_activity() == before
         audit_db.dispatch.assert_not_called()
-        # A later run cannot retrigger even the byte-identical older recovery.
-        db.add(AutoRebalanceWorkflow(user_id=7, portfolio=portfolio, sequence=100, label="Newer run"))
-        await db.commit()
+        # A later run still prevents a fresh upload to an older run.
+        if not archive_test:
+            db.add(AutoRebalanceWorkflow(user_id=7, portfolio=portfolio, sequence=100, label="Newer run"))
+            await db.commit()
         with pytest.raises(HTTPException) as superseded:
             await parameter_routes.publish_run(portfolio, 99, body, Response(), db, owner)
         assert superseded.value.status_code == 409
