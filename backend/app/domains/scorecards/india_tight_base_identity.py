@@ -1,5 +1,6 @@
 """Exchange-verified ISIN transitions for India Tight Base price history."""
 
+from collections import defaultdict
 from dataclasses import dataclass
 
 from . import market_archive
@@ -12,19 +13,29 @@ class Split:
     effective: str
     multiplier: float
     sources: tuple[str, ...]
+    earlier: tuple["Split", ...] = ()
+
+    def steps(self):
+        return (*self.earlier, self)
 
     def isin_on(self, day):
-        return self.previous_isin if day < self.effective else self.new_isin
+        for step in reversed(self.steps()):
+            if day >= step.effective:
+                return step.new_isin
+        return self.steps()[0].previous_isin
 
     def adjust_ledger(self, ledger):
-        # Prefer the exchange's verified face values for this specific split.
+        # Prefer verified face values for each dated transition.
+        steps = {step.effective: step for step in self.steps()}
         actions = [event for event in ledger["actions"] if not (
-            event["date"] == self.effective
+            event["date"] in steps
             and any(kind in event.get("kind", "").lower() for kind in ("split", "sub-division", "subdivision"))
         )]
-        actions.append({"date": self.effective, "kind": "split", "multiplier": self.multiplier})
+        actions.extend({"date": step.effective, "kind": "split", "multiplier": step.multiplier}
+                       for step in steps.values())
         return {"actions": sorted(actions, key=lambda event: event["date"]),
-                "sources": list(dict.fromkeys([*ledger["sources"], *self.sources]))}
+                "sources": list(dict.fromkeys([*ledger["sources"],
+                                              *(url for step in steps.values() for url in step.sources)]))}
 
 
 SPLITS = {
@@ -53,6 +64,25 @@ SPLITS = {
         "INE00M901018", "INE00M901026", "2026-11-30", 5,
         ("https://nsearchives.nseindia.com/content/circulars/CMPT77615.pdf",
          "https://nsearchives.nseindia.com/content/circulars/CML77622.pdf"),
+    ),
+    "NSE:JSWDULUX": Split(
+        "INE133A01011", "INE133A01029", "2026-10-22", 10,
+        ("https://nsearchives.nseindia.com/content/circulars/CML77001.pdf",
+         "https://www.msei.in/SX-Content/Circulars/2026/October/Circular-19832.pdf"),
+    ),
+    # BSE trading ex-date precedes the depository's accounting effective date.
+    "BSE:REMAGNET": Split(
+        "INE519N01014", "INE519N01022", "2026-09-25", 10,
+        ("https://www.bseindia.com/downloads/UploadDocs/Notices/20260923-44/20260923-44.pdf",
+         "https://www.cdslindia.com/eservices/Publications/DownloadFile?eventID=DP2026-662&method=communique"),
+    ),
+    "BSE:JOJO": Split(
+        "INE312M01024", "INE312M01032", "2026-12-11", 5,
+        ("https://www.bseindia.com/downloads/UploadDocs/Notices/20261208-6/20261208-6.pdf",
+         "https://www.msei.in/SX-Content/Circulars/2026/December/Circular-20236.pdf"),
+        earlier=(Split("INE312M01016", "INE312M01024", "2026-08-07", 2,
+                       ("https://www.cdslindia.com/eservices/Publications/DownloadFile?eventID=DP2026-535&method=communique",
+                        "https://noticeblue.com/circulars/2200c404-044d-4740-a8fb-fb60045eea09")),),
     ),
     "NSE:JLHL": Split(
         "INE682M01012", "INE682M01020", "2026-07-24", 5,
@@ -134,9 +164,15 @@ async def read_bars(db, identities, schedule, observed, splits, *, include_feed=
     current = await market_archive.read_bars(db, "india", identities, schedule, observed, **options)
     if not splits:
         return current
-    prior = await market_archive.read_bars(db, "india", {key: split.previous_isin for key, split in splits.items()},
-                                          schedule, observed, **options)
+    prior_identities = defaultdict(dict)
     for key, split in splits.items():
         current[key] = {day: row for day, row in current.get(key, {}).items() if day >= split.effective}
-        current[key].update({day: row for day, row in prior.get(key, {}).items() if day < split.effective})
+        used = {split.isin_on(day) for day in schedule}
+        for vintage, step in enumerate(reversed(split.steps())):
+            if step.previous_isin in used:
+                prior_identities[vintage][key] = step.previous_isin
+    for exact in prior_identities.values():
+        prior = await market_archive.read_bars(db, "india", exact, schedule, observed, **options)
+        for key, history in prior.items():
+            current[key].update({day: row for day, row in history.items() if splits[key].isin_on(day) == exact[key]})
     return current

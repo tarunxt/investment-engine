@@ -117,6 +117,7 @@ from test_auto_rebalance_audit_durability import anyio_backend, audit_db
 @pytest.mark.anyio
 @pytest.mark.parametrize("portfolio,retrospective,mode", [
     ("india", False, "mixed"), ("indmoney_us", False, "mixed"), ("indmoney_us", True, "mixed"),
+    ("indmoney_us", "pre_run", "mixed"),
     ("india", False, "all_failed"), ("indmoney_us", False, "all_failed"),
     ("india", False, "missing"), ("indmoney_us", False, "missing"),
     ("india", False, "source_only"), ("indmoney_us", False, "source_only"),
@@ -177,6 +178,12 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
 
         monkeypatch.setattr(market_archive, "read_india_identities", AsyncMock(return_value={}))
     monkeypatch.setattr(us_official_identity, "retrospective_identity_rows", replay)
+    pre_run = retrospective == "pre_run"
+    prior_proof = {**proof, "observed_at": (sync_at - timedelta(seconds=1)).isoformat()}
+    prior_lookup = AsyncMock(return_value=[
+        {**row, "identity_proof": prior_proof} for row in replay.return_value
+    ] if pre_run else [])
+    monkeypatch.setattr(us_official_identity, "pre_run_identity_rows", prior_lookup)
     # No external identity recovery or active broker sync may be reached.
     monkeypatch.setattr(universe, "add_us_input_directory", AsyncMock(side_effect=AssertionError("network identity lookup")))
     monkeypatch.setattr(board, "read_board", AsyncMock(return_value={"version": 1, "enabled": [csv_scorecard.CARD]}))
@@ -346,7 +353,16 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
             assert all(row["position_status"] == "unknown" and all(row[key] is None for key in ("units", "settled", "value", "weight"))
                        for row in final.result_json["rows"])
         assert revision.manifest["stage2_coverage"]["admitted"] == admitted
-        if retrospective:
+        if pre_run:
+            prior_lookup.assert_awaited_once()
+            assert prior_lookup.await_args.args[1:] == (sync_at, now, {"HELD"})
+            receipt = revision.manifest["pre_run_identity"]
+            assert receipt["receipts"] == {"NASDAQ:HELD": prior_proof}
+            assert receipt["snapshot_at"] == sync_at.isoformat()
+            assert final.result_json["stage2_coverage"]["pre_run_identity"] == receipt
+            assert "retrospective_identity" not in revision.manifest
+            assert all(row["listing"] != "NASDAQ:OUTSIDE" for row in revision.manifest["stocks"])
+        elif retrospective:
             replay.assert_awaited_once()
             assert replay.await_args.args[2] == {"HELD"}
             receipt = revision.manifest["retrospective_identity"]

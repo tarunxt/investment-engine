@@ -267,23 +267,14 @@ async def official_identity_rows(client, cache, now, requested=()):
         LOG.warning("Official identity-only directory unavailable; no identity evidence admitted", exc_info=True)
         return []
 
-async def read_retrospective_identity_rows(cache, now, completed_at, requested):
-    """Read existing checksummed identity-only evidence; never acquire or renew it.
-
-    This corroborates identity for a *new analysis-only observation*, not at
-    the original run time. Limit to exact held requests and the immediate
-    recovery window. No Redis writes/locks, external requests or cap/price data.
-    """
-    if not requested or completed_at is None or completed_at.tzinfo is None:
-        return []
-    if not 0 <= (now - completed_at).total_seconds() <= 86400:
-        return []
+async def _read_held_identity_rows(cache, as_of, requested, *, observed_after=None):
+    """Use only cached identity and filing receipts knowable at the given time."""
     try:
         payload = snapshot_payload(await cache.get(CACHE))
-        earliest = completed_sessions(now, 1)[0][-1]
-        rows = validated(payload, now, earliest)
+        earliest = completed_sessions(as_of, 1)[0][-1]
+        rows = validated(payload, as_of, earliest)
         observed = datetime.fromisoformat(payload["observed_at"])
-        if not completed_at <= observed <= now:
+        if observed_after is not None and observed < observed_after:
             return []
         receipt = rows[0]["identity_proof"]
         rows = [row for row in rows if row["symbol"] in requested]
@@ -291,7 +282,7 @@ async def read_retrospective_identity_rows(cache, now, completed_at, requested):
             if row["symbol"] not in requested:
                 continue
             try:
-                proof = valid_cover(snapshot_payload(await cache.get(CACHE + ":cover:" + digest(row["identity"]))), row, now)
+                proof = valid_cover(snapshot_payload(await cache.get(CACHE + ":cover:" + digest(row["identity"]))), row, as_of)
             except (ValueError, TypeError, KeyError, IndexError, AttributeError):
                 continue
             # Its independently validated filing may predate the replay; the
@@ -299,7 +290,30 @@ async def read_retrospective_identity_rows(cache, now, completed_at, requested):
             rows.append({**row, "identity_proof": {**receipt, "filing_cover": proof}})
         return rows
     except (RedisError, OSError, TimeoutError, ValueError, TypeError, KeyError, IndexError, AttributeError):
-        LOG.warning("Saved retrospective US identity evidence unavailable", exc_info=True)
+        LOG.warning("Saved US holding identity evidence unavailable", exc_info=True)
+        return []
+
+
+async def read_retrospective_identity_rows(cache, now, completed_at, requested):
+    """Read separate post-run identity evidence for an analysis-only replay."""
+    if (not requested or completed_at is None or completed_at.tzinfo is None
+            or not 0 <= (now - completed_at).total_seconds() <= 86400):
+        return []
+    return await _read_held_identity_rows(cache, now, requested, observed_after=completed_at)
+
+
+async def pre_run_identity_rows(now, captured_at, completed_at, requested):
+    """Read official identity evidence already known at the exact Stage 1 capture."""
+    from app.domains.zerodha.upstox_quote_guard import redis_client
+
+    if (not requested or captured_at is None or captured_at.tzinfo is None
+            or not captured_at <= completed_at <= now or (now - completed_at).total_seconds() > 86400):
+        return []
+    try:
+        async with asyncio.timeout(5), redis_client() as cache:
+            return await _read_held_identity_rows(cache, captured_at, requested)
+    except (RedisError, OSError, TimeoutError):
+        LOG.warning("Pre-run US holding identity cache could not be read", exc_info=True)
         return []
 
 

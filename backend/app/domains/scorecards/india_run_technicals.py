@@ -18,6 +18,7 @@ from .us_rule_metrics import PRICE_LOOKBACKS, price_metrics
 log = logging.getLogger(__name__)
 SESSIONS = max(PRICE_LOOKBACKS[key] for key in REQUIRED_TECHNICAL_INPUTS)
 PARTIAL_INDICATORS = frozenset(("dma 50", "rsi"))
+PARTIAL_WINDOW = max(PRICE_LOOKBACKS[key] for key in PARTIAL_INDICATORS)
 POSITIONS = {key: index for index, (key, _, _) in enumerate(INPUTS)}
 UNITS = {"price": "INR", "%": "%", "number": "number", "shares": "shares"}
 
@@ -165,11 +166,19 @@ async def recover_partial_indicators(db, manifest, rows, as_of):
             )
             master = (directory.payload.get("instruments") or {}) if directory else {}
             verified = _verified_listings([stock for stock in stocks if stock.get("isin")], master)
-            windows = await archived_windows(
-                db, "india", dict(verified.values()), cutoff, datetime.now(timezone.utc),
-                schedules=schedules, gaps=gaps, required_sessions=PRICE_LOOKBACKS["rsi"],
-                allowed_feeds={"nse-bhavcopy", "bse-bhavcopy"},
-            )
+            identities = dict(verified.values())
+            known_at = datetime.now(timezone.utc)
+            options = {"gaps": gaps, "allowed_feeds": {"nse-bhavcopy", "bse-bhavcopy"}}
+            windows = await archived_windows(db, "india", identities, cutoff, known_at, schedules=schedules,
+                                             required_sessions=PRICE_LOOKBACKS["rsi"], **options)
+            # A longer gap in the corporate-action ledger can coexist with a
+            # complete, contiguous exchange window for both requested indicators.
+            pending_actions = {key: isin for key, isin in identities.items() if gaps.get(key) == "actions"}
+            if pending_actions:
+                recent = {venue: dict(list(schedule.items())[-PARTIAL_WINDOW:])
+                          for venue, schedule in schedules.items()}
+                windows.update(await archived_windows(db, "india", pending_actions, cutoff, known_at,
+                                                      schedules=recent, required_sessions=PARTIAL_WINDOW, **options))
     except (SQLAlchemyError, TimeoutError, OSError, TypeError, ValueError, KeyError):
         log.warning("India partial indicator archive unavailable for run %s", manifest["sequence"], exc_info=True)
         return rows, dict.fromkeys(pending, "The verified exchange archive could not be read.")

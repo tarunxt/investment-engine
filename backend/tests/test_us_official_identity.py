@@ -294,3 +294,22 @@ class RetrospectiveIdentityTests(unittest.IsolatedAsyncioTestCase):
         cache.values[mod.CACHE] = mod.canonical({"payload": {}, "sha256": "0"*64})
         self.assertEqual(await mod.read_retrospective_identity_rows(cache, NOW, NOW, {"AAA"}), [])
         self.assertEqual(await mod.read_retrospective_identity_rows(Cache(), NOW, NOW, {"AAA"}), [])
+
+    async def test_pre_run_evidence_uses_only_information_available_at_capture(self):
+        from datetime import timedelta
+
+        cache, _ = self.cache_fixture()
+        original = dict(cache.values)
+
+        @asynccontextmanager
+        async def read_cache():
+            yield cache
+
+        with patch("app.domains.zerodha.upstox_quote_guard.redis_client", read_cache):
+            completed = NOW + timedelta(minutes=2)
+            current = completed + timedelta(minutes=1)
+            rows = await mod.pre_run_identity_rows(current, NOW, completed, {"AAA", "V", "UNKNOWN"})
+            earlier = await mod.pre_run_identity_rows(current, NOW - timedelta(seconds=1), completed, {"AAA", "V"})
+        self.assertEqual({row["symbol"] for row in rows}, {"AAA", "V"})
+        self.assertEqual(earlier, [])
+        self.assertEqual(cache.values, original)
