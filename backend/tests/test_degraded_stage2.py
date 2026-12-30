@@ -455,8 +455,11 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         assert enriched_final.result_json["analysis_only"] and enriched_final.row.status == "partial"
         assert all(not row["trade_eligible"] and row["suggested_units"] is None for row in enriched_final.result_json["rows"])
         if archive_test:
+            from app.domains.runs.router import verify_saved_india_score
             from app.domains.scorecards.india_run_technicals import POSITIONS
 
+            before_replay = await verify_saved_india_score(99, db, owner, portfolio)
+            assert before_replay["verified"] is False and "analysis_only_replay" not in before_replay
             readiness = saved["input_readiness"]["coverage"]
             assert readiness["ready"] == 1
             assert [(row["listing"], row["missing"]) for row in readiness["unavailable"]] == [
@@ -494,6 +497,25 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
                 assert attempt.data["recovered_from"] == enriched_final.result_json["attempts"][card]
                 assert attempt.result_json["scored"] == 2 and attempt.result_json["jobs"] == 0
                 assert all(row["coverage"] == "Provisional" for row in attempt.result_json["rows"])
+            verified = await verify_saved_india_score(99, db, owner, portfolio)
+            assert verified["verified"] is False
+            assert verified["analysis_only_replay"] == {
+                "final_id": rechecked_final.id, "revision_id": corrected.id,
+                "prior_revision_id": original.id, "attempts": rechecked_final.result_json["attempts"],
+                "listings": 2,
+            }
+            with pytest.raises(HTTPException) as wrong_owner:
+                await verify_saved_india_score(99, db, SimpleNamespace(id=8), portfolio)
+            assert wrong_owner.value.status_code == 404
+            prior_summary = rechecked_final.data
+            changed_rows = [{**rechecked_final.result_json["rows"][0], "final": -1},
+                            *rechecked_final.result_json["rows"][1:]]
+            rechecked_final.row.summary_json = {
+                **prior_summary, "result": {**rechecked_final.result_json, "rows": changed_rows},
+            }
+            rejected = await verify_saved_india_score(99, db, owner, portfolio)
+            assert "analysis_only_replay" not in rejected
+            rechecked_final.row.summary_json = prior_summary
             reread = await parameter_routes.read_run(portfolio, Response(), 99, db, owner)
             assert "saved_recovery" not in reread
             retry = await parameter_routes.recover_saved_run(portfolio, 99, None, Response(), db, owner)
