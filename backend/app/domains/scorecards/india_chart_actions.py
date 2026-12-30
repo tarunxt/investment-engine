@@ -7,7 +7,7 @@ _DEMERGERS = {
     ("NSE:TRIVENI", "INE256C01024"): (
         "2026-07-22", "2026-08-04T00:00:00+05:30", 0.866,
         "https://nsearchives.nseindia.com/corporate/TRIVENI_03082026144221_COST_OF_ACQUISITION_TPTL.pdf",
-        "https://niftyindices.com/Press_Release/ind_prs17072026.pdf",
+        "https://nsearchives.nseindia.com/content/circulars/CML75242.pdf",
     ),
 }
 

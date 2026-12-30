@@ -359,6 +359,7 @@ async def test_repair_uses_retained_bse_file_for_historical_isin_during_network_
 
 @pytest.mark.asyncio
 async def test_chart_uses_published_triveni_price_basis_without_adjusting_volume(db_factory):
+    from app.domains.runs.log_safety import safe_details
     from app.domains.scorecards.og_advice_sources import archived_windows
 
     listing, isin = "NSE:TRIVENI", "INE256C01024"
@@ -383,7 +384,10 @@ async def test_chart_uses_published_triveni_price_basis_without_adjusting_volume
     assert bars[days[0]] == pytest.approx((*expected_pre, 30))
     assert bars[days[1]][3:] == (102, 30)
     assert details[listing]["normalized_sessions"] == len(days)
-    assert details[listing]["action_receipts"][0]["price_factor"] == 0.866
+    audit = safe_details({"listing_coverage": [details[listing]]})["listing_coverage"][0]
+    assert audit["action_receipts"][0]["price_factor"] == 0.866
+    assert audit["action_receipts"][0]["volume_factor"] == 1
+    assert any(source["url"].endswith("_COST_OF_ACQUISITION_TPTL.pdf") for source in audit["action_sources"])
     assert days[0] not in dict(early[listing]["bars"])
 
 
