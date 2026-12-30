@@ -434,6 +434,31 @@ async def test_india_archive_preserves_all_share_bases_across_successive_verifie
         assert [normalized[day][3] for day in schedule] == [10, 10, 10]
 
 
+def test_fully_paid_camlin_rights_use_exact_nse_close_and_keep_share_volume():
+    from app.domains.scorecards import india_tight_base_identity, technical_v3
+
+    listing, isin = "NSE:CAMLINFINE", "INE052I01032"
+    before, ex_date = "2026-12-17", "2026-12-18"
+    days = (before, ex_date)
+    rows = tuple((day, {**dict.fromkeys(("open", "high", "low", "close"), price),
+                        "kind": "daily_bar", "volume": 4000, "isin": isin, "basis": "venue-raw",
+                        "as_of": day + "T15:30:00+05:30", "url": market_archive.india_bar_url("NSE", day)})
+                 for day, price in zip(days, (125, 115), strict=True))
+    ledger = {"actions": [{"date": ex_date, "kind": "Rights Issue of Equity Shares", "multiplier": None}],
+              "sources": []}
+    adjusted, receipt = india_tight_base_identity.adjust_rights(listing, isin, ledger, rows)
+    prices, faults = technical_v3.normalise([row for _, row in rows], days, adjusted["actions"],
+                                           ex_date + "T15:31:00+05:30")
+    assert not faults and receipt["session"] == ex_date
+    assert prices[before][3] == pytest.approx((125 * 290 + 74 * 51) / 341)
+    assert prices[before][4] == prices[ex_date][4] == 4000
+    assert prices[ex_date][3] == 115
+    wrong_venue = ((before, {**rows[0][1], "url": market_archive.india_bar_url("BSE", before)}), rows[1])
+    assert india_tight_base_identity.adjust_rights(listing, isin, ledger, wrong_venue) == (ledger, None)
+    assert india_tight_base_identity.adjust_rights(listing, "INE052I20024", ledger, rows) == (ledger, None)
+    assert ledger["actions"][0]["multiplier"] is None
+
+
 @pytest.mark.asyncio
 async def test_tight_base_crosses_a_verified_split_on_the_exchange_share_basis(db_factory):
     from app.domains.scorecards import india_tight_base_identity, technical_v3

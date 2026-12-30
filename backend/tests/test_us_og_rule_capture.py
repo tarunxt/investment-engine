@@ -31,6 +31,41 @@ from test_auto_rebalance_audit_durability import anyio_backend, audit_db
 
 
 @pytest.mark.anyio
+async def test_partial_us_archive_reuses_only_same_session_exact_technical_inputs(monkeypatch):
+    from app.domains.scorecards import market_archive, us_run_parameters
+    from app.domains.scorecards.csv_scorecard_schema import US_INPUTS
+    from app.domains.scorecards.run_parameter_coverage import missing_keys
+
+    at = datetime.fromisoformat("2026-12-30T03:55:23+00:00")
+    published = datetime.fromisoformat("2026-12-30T04:21:49+00:00")
+    replay = datetime.fromisoformat("2026-12-30T08:55:23+00:00")
+    listing = "NASDAQ:HELD"
+    stock = {"listing": listing, "identity": 'us:["SEC:7:HELD","XNAS","HELD"]', "origin": "holding", "units": 1}
+    fields = {"current price": (100, "USD"), "dma 50": (90, "USD"), "rsi": (65, "number"),
+              "market capitalization": (1234567890, "USD")}
+    cells = [fields.get(key, (None, None)) for key, _, _ in US_INPUTS]
+    prior_rows = {listing: {"as_of": published.isoformat(), "reported_listing": listing,
+                            "values": [value for value, _ in cells], "units": [unit for _, unit in cells]}}
+    manifest = {"market": "us", "stocks": [stock], "run_parameters": {"sources": {}, "rows": {}}}
+    previous = SimpleNamespace(id=11, manifest={**manifest, "run_parameters": {
+        "rows": prior_rows, "csv": {"data_as_of": published.isoformat()}}})
+    archive = AsyncMock(return_value={})
+    monkeypatch.setattr(market_archive, "read_us_coherent_captures", archive)
+    monkeypatch.setattr(market_archive, "read_bars", archive)
+
+    recovered = (await us_run_parameters.recover_archived(None, manifest, {}, at, replay, [previous]))[listing]
+    assert not missing_keys(recovered)
+    assert recovered["technical_backfill"]["revision_id"] == previous.id
+    assert recovered["technical_backfill"]["observed_at"] == published.isoformat()
+    assert recovered["values"][1] is None
+    archive.assert_not_awaited()
+
+    previous.manifest["stocks"] = [{**stock, "identity": 'us:["SEC:8:HELD","XNAS","HELD"]'}]
+    rejected = await us_run_parameters.recover_archived(None, manifest, {}, at, replay, [previous])
+    assert missing_keys(rejected[listing])
+
+
+@pytest.mark.anyio
 async def test_legacy_basket_recovers_tier_only_from_exact_account_capture(audit_db):
     def capture(tier):
         return ActivityLog(user_id=7, resource_type=us_rule_screeners.RESOURCE, action=screener_runs.FINISHED,

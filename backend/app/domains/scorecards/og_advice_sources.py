@@ -154,6 +154,9 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                     gaps[listing] = "actions"
                 continue
             days, raw = zip(*rows, strict=True)
+            rights_receipt = None
+            if market == "india" and gaps is not None:
+                actions, rights_receipt = india_tight_base_identity.adjust_rights(listing, exact[listing], actions, rows)
             basis = actions["actions"] if market == "india" else ()
             prices, faults = technical_v3.normalise(raw, days, basis, decision.isoformat())
             session, last = rows[-1]
@@ -187,6 +190,9 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                                 "previous_isin": step.previous_isin, "isin": step.new_isin, "multiplier": step.multiplier,
                             })
                     gap_details[listing]["action_sources"] = [{"url": url} for url in actions.get("sources", [])]
+                if rights_receipt:
+                    gap_details[listing].setdefault("action_receipts", []).append(rights_receipt)
+                    gap_details[listing]["action_sources"] = [{"url": url} for url in actions["sources"]]
             if session not in prices or prices[session][4] == 0:
                 if gaps is not None and len(rows) >= required_sessions:
                     gaps[listing] = "basis_or_volume"
