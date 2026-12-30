@@ -292,11 +292,13 @@ async def read_run(portfolio: Portfolio, response: Response, sequence: Sequence 
     source = await latest_for_source(db, base)
     receipt = await find_request(db, base)
     result = present(base, source, receipt)
-    if portfolio == "india" and partial_parameter_handoff.qualified(base.manifest):
+    if partial_parameter_handoff.qualified(base.manifest):
         from .india_run_technicals import partial_indicator_stocks
 
         rows = source.manifest.get("run_parameters", {}).get("rows", {})
-        if partial_indicator_stocks(source.manifest, rows):
+        missing = (partial_indicator_stocks(source.manifest, rows) if portfolio == "india"
+                   else assess(source.manifest, rows)["unavailable"])
+        if missing:
             parent = await db.get(Workflow, base.row.workflow_id)
             if await partial_parameter_handoff.saved_final(db, parent, base, source, receipt):
                 result["saved_recovery"] = {"available": True}
@@ -312,12 +314,11 @@ async def recover_saved_run(portfolio: Portfolio, sequence: Sequence, request: R
     from . import og_saved_recovery
 
     response.headers["Cache-Control"] = "private, no-store"
-    if portfolio == "india":
-        await lock(db, user.id)
+    await lock(db, user.id)
     parent = await workflow(db, user.id, portfolio, sequence)
     base = await base_revision(db, user.id, portfolio, sequence)
     source = await latest_for_source(db, base)
-    if portfolio == "india" and partial_parameter_handoff.qualified(base.manifest):
+    if partial_parameter_handoff.qualified(base.manifest):
         receipt = await find_request(db, base)
         revision, status = await partial_parameter_handoff.recover_saved(db, parent, base, source, receipt)
         result = present(base, revision, receipt)

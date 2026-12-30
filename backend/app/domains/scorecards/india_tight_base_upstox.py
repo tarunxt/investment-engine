@@ -216,25 +216,41 @@ class PrivateRecovery:
                 self.failures[listing] = "candle_basis"
                 return
 
-            async def read_prices():
-                instrument = f"{listing.split(':', 1)[0]}_EQ|{isin}"
-                candles, url = await upstox_data.daily_candles(
-                    self.client, self.guard, self.token, instrument, first, last)
-                observed = datetime.now(INDIA).isoformat()
-                return {day: {**dict(zip(OHLCV, values[1:6], strict=True)), "received_at": observed, "url": url}
-                        for day, values in candles.items() if day in schedule and values[5] is not None}
+            async def candle_window(window, window_isin):
+                start, end = next(iter(window)), next(reversed(window))
+                instrument = f"{listing.split(':', 1)[0]}_EQ|{window_isin}"
 
-            candles, failure = await self.load(f"candles:{listing}:{isin}:{first}:{last}", read_prices)
-            if not candles:
-                self.failures[listing] = f"candles_{failure or 'missing_sessions'}"
-                return
+                async def read_prices():
+                    candles, url = await upstox_data.daily_candles(
+                        self.client, self.guard, self.token, instrument, start, end)
+                    observed = datetime.now(INDIA).isoformat()
+                    return {day: {**dict(zip(OHLCV, values[1:6], strict=True)), "received_at": observed, "url": url}
+                            for day, values in candles.items() if day in window and values[5] is not None}
+
+                return await self.load(f"candles:{listing}:{window_isin}:{start}:{end}", read_prices)
+
+            candles, failure = await candle_window(schedule, isin)
             ex_dates = set(provider["ex_dates"]) | {event["date"] for event in action_windows[listing]["actions"]}
-            if splits and listing in splits:
-                ex_dates.add(splits[listing].effective)
-            recovered = compatible_daily_bars(rows, candles, schedule, sorted(ex_dates))
+            split = (splits or {}).get(listing)
+            if split:
+                ex_dates.update(step.effective for step in split.steps())
+            recovered = compatible_daily_bars(rows, candles or {}, schedule, sorted(ex_dates))
+            missing = schedule.keys() - rows.keys()
+            if split and not recovered:
+                eras = {}
+                for day, close in schedule.items():
+                    eras.setdefault(split.isin_on(day), {})[day] = close
+                # A current ISIN's history can be absent or already adjusted
+                # before a split. Try the dated ISIN only for its own sessions.
+                for era_isin, window in eras.items():
+                    if era_isin == isin or not missing & window.keys():
+                        continue
+                    prior, _ = await candle_window(window, era_isin)
+                    if prior:
+                        recovered.update(compatible_daily_bars(rows, prior, window, sorted(ex_dates)))
             if not recovered:
-                self.failures[listing] = ("candle_basis" if schedule.keys() - rows.keys() <= candles.keys()
-                                          else "candles_missing_sessions")
+                self.failures[listing] = ("candle_basis" if candles and missing <= candles.keys()
+                                          else f"candles_{failure or 'missing_sessions'}")
                 return
             archive.setdefault(listing, {}).update({
                 day: {**row, "kind": "daily_bar", "as_of": schedule[day], "basis": "venue-raw",

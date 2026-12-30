@@ -159,8 +159,10 @@ async def publish(db, parent, base, request, filename, raw, as_of, rows):
         raise HTTPException(422, "CSV must include every exact merged listing.")
     content_hash = sha256(raw).hexdigest()
     latest = await latest_for_source(db, base)
-    if latest.id != base.id:
-        csv = latest.manifest.get("run_parameters", {}).get("csv") or {}
+    latest_parameters = latest.manifest.get("run_parameters", {})
+    csv = latest_parameters.get("csv") or {}
+    archive_only = (parent.portfolio == "indmoney_us" and not csv and latest_parameters.get("archive_recovery"))
+    if latest.id != base.id and not archive_only:
         if csv.get("content_sha256") == content_hash:
             final = await storage.latest_final(db, parent.user_id, parent.portfolio, parent.sequence)
             if final and final.data.get("revision_id") == latest.id and final.result_json.get("analysis_only"):
@@ -190,12 +192,16 @@ def fenced(rows, expected):
 
 
 async def saved_final(db, parent, base, source, request):
-    # A later run does not invalidate a fully saved, analysis-only CSV and its frozen scorecards.
-    if (base.manifest["market"] != "india" or source.data.get("parameters_base_revision_id") != base.id
+    market = base.manifest["market"]
+    params = source.manifest.get("run_parameters", {})
+    initial_us = market == "us" and source.id == base.id
+    saved_source = (source.data.get("parameters_base_revision_id") == base.id
+                    and (params.get("csv") or (market == "us" and params.get("archive_recovery"))))
+    # An immutable analysis-only baseline may be scored without a new capture.
+    if (not (initial_us or saved_source)
             or source.manifest.get("analysis_only") is not True
             or source.manifest.get("stage2_coverage") != base.manifest.get("stage2_coverage")
             or source.digest != digest(source.manifest)
-            or not source.manifest.get("run_parameters", {}).get("csv")
             or not request or request.data.get("qualified_partial") is not True
             or request.data.get("manifest_sha256") != base.digest
             or not await current(db, parent, base, latest_workflow_only=False)):
@@ -209,7 +215,7 @@ async def saved_final(db, parent, base, source, request):
             and set(result.get("attempts", {})) == set(RULES)
             and final.digest == digest([source.digest, result["attempts"], result.get("policy")])
             and fenced(result.get("rows"), expected)
-            and set(source.manifest["run_parameters"]["rows"]) == expected):
+            and (initial_us or set(params["rows"]) == expected)):
         return final
     return None
 
@@ -276,27 +282,59 @@ async def verify_recovered_scores(db, parent):
             "attempts": published["attempts"], "listings": len(rows)}
 
 
+async def previous_us_captures(db, parent, source):
+    stages = await db.scalars(select(storage.Stage).where(
+        storage.Stage.workflow_id == parent.id,
+        storage.Stage.id < source.id, storage.of_kind("revision"),
+        storage.Stage.summary_json["manifest"]["run_parameters"]["csv"]["data_as_of"].as_string().is_not(None),
+    ).order_by(storage.Stage.id.desc()).limit(12))
+    for stage in stages:
+        record = storage.Document(stage)
+        manifest = record.manifest
+        if (manifest.get("owner_id") == parent.user_id and manifest.get("sequence") == parent.sequence
+                and manifest.get("market") == "us" and manifest.get("analysis_only") is True
+                and record.digest == digest(manifest)):
+            yield record
+
+
 async def recover_saved(db, parent, base, source, request):
     from .degraded_stage2 import ensure_terminal_replay_drained
     from .india_run_technicals import partial_indicator_stocks, recover_partial_indicators
 
     final = await saved_final(db, parent, base, source, request)
     if not final:
-        raise HTTPException(409, "The latest India analysis-only input revision and its four saved scorecards are required.")
+        raise HTTPException(409, "The latest analysis-only input revision and its four saved scorecards are required.")
     await ensure_terminal_replay_drained(db, parent)
     await validate_initial_final(db, parent, base)
     parameters = source.manifest["run_parameters"]
-    rows, reasons = await recover_partial_indicators(
-        db, source.manifest, parameters["rows"], parameters["csv"]["data_as_of"],
-    )
+    market = source.manifest["market"]
+    if market == "india":
+        rows, reasons = await recover_partial_indicators(
+            db, source.manifest, parameters["rows"], parameters["csv"]["data_as_of"],
+        )
+        changed = rows != parameters["rows"]
+        provenance = {"csv": {**parameters["csv"], "recovered_from": source.id}}
+    else:
+        from .market_archive import utc_stamp
+        from .us_run_parameters import recover_archived
+
+        replay_at = datetime.now(timezone.utc)
+        prior = [record async for record in previous_us_captures(db, parent, source)]
+        rows = await recover_archived(db, source.manifest, parameters["rows"],
+                                      utc_stamp(parent.created_at), replay_at, prior)
+        reasons = {}
+        changed = any(row["values"] != parameters["rows"].get(listing, {}).get("values", [None] * len(row["values"]))
+                      for listing, row in rows.items())
+        provenance = {"archive_recovery": {"recovered_from": source.id, "replayed_at": replay_at.isoformat()}}
     coverage = assess(source.manifest, rows, reasons)
-    status = {"available": bool(partial_indicator_stocks(source.manifest, rows)),
+    status = {"available": (bool(partial_indicator_stocks(source.manifest, rows)) if market == "india"
+                            else bool(coverage["unavailable"])),
               "missing": len(coverage["unavailable"])}
-    if rows == parameters["rows"] and (not reasons or coverage == parameters.get("input_coverage")):
+    if not changed and (not reasons or coverage == parameters.get("input_coverage")):
         return source, {**status, "status": "unchanged",
                         "error": "No additional verified indicators were available."}
     manifest = {**source.manifest, "run_parameters": {**parameters, "rows": rows, "input_coverage": coverage,
-                "csv": {**parameters["csv"], "recovered_from": source.id}}}
+                **provenance}}
     revised, recalculated = await save_scores(
         db, parent, base, request, manifest, f"parameters-recovery-{source.id}-{digest(manifest)}", previous=final,
     )

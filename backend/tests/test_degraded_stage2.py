@@ -186,7 +186,10 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
     monkeypatch.setattr(us_official_identity, "pre_run_identity_rows", prior_lookup)
     # No external identity recovery or active broker sync may be reached.
     monkeypatch.setattr(universe, "add_us_input_directory", AsyncMock(side_effect=AssertionError("network identity lookup")))
-    monkeypatch.setattr(board, "read_board", AsyncMock(return_value={"version": 1, "enabled": [csv_scorecard.CARD]}))
+    from app.domains.scorecards.partial_parameter_handoff import RULES
+
+    enabled = list(RULES) if not india and mode == "mixed" else [csv_scorecard.CARD]
+    monkeypatch.setattr(board, "read_board", AsyncMock(return_value={"version": 1, "enabled": enabled}))
     from app.domains.portfolio_events import native_threat
 
     native_branch = AsyncMock(return_value=None)
@@ -395,12 +398,44 @@ async def test_partial_revision_persists_own_source_and_never_promotes_failed_wo
         # failure, CSV revision, four deterministic cards and zero eligibility.
         from fastapi import Response
         from app.domains.scorecards import screener_parameters_routes as parameter_routes
-        from app.domains.scorecards.partial_parameter_handoff import RULES
         from test_run_screener_parameters import upload
 
         owner = SimpleNamespace(id=7)
         requested = await parameter_routes.pending_runs(portfolio, Response(), db, owner)
         assert requested == [{"sequence": 99, "base_revision_id": revision.id}]
+        if not india and mode == "mixed":
+            from app.domains.scorecards import market_archive, us_market
+
+            schedule = us_market.sessions(universe.utc(parent.created_at), 50)
+            quote_history = {day: {"kind": "daily_bar", "as_of": close, "received_at": close,
+                                   "url": "https://query1.finance.yahoo.com/v8/finance/chart/HELD",
+                                   "basis": "provider-split-adjusted", "feed": "yahoo-venue-chart",
+                                   "open": 100 + index, "low": 100 + index, "high": 100 + index,
+                                   "close": 100 + index, "volume": 1000}
+                             for index, (day, close) in enumerate(schedule.items())}
+            vintage = next(reversed(schedule.values()))
+            for candle in quote_history.values():
+                candle["received_at"] = vintage
+            saved_bars = AsyncMock(return_value={"NASDAQ:HELD": [quote_history]})
+            monkeypatch.setattr(market_archive, "read_us_coherent_captures", saved_bars)
+            monkeypatch.setattr(market_archive, "read_bars", AsyncMock(return_value={}))
+            view = await parameter_routes.read_run(portfolio, Response(), 99, db, owner)
+            assert view["saved_recovery"] == {"available": True}
+            replay = await parameter_routes.recover_saved_run(portfolio, 99, None, Response(), db, owner)
+            saved_bars.assert_awaited_once()
+            assert "NASDAQ:HELD" in saved_bars.await_args.args[1]
+            assert replay["saved_recovery"]["status"] == "completed", replay
+            assert replay["revision_id"] != revision.id
+            scored = await storage.latest_final(db, 7, portfolio, 99)
+            assert scored.row.status == "partial" and len(scored.result_json["attempts"]) == 4
+            assert all(row["action"] is None and not row["trade_eligible"] for row in scored.result_json["rows"])
+            replayed = await storage.lookup(db, 7, portfolio, "revision", replay["revision_id"])
+            recovered = replayed.manifest["run_parameters"]["rows"]["NASDAQ:HELD"]
+            from app.domains.scorecards.run_parameter_coverage import missing_keys
+            assert not missing_keys(recovered)
+            assert not replayed.manifest["run_parameters"].get("csv")
+            again = await parameter_routes.recover_saved_run(portfolio, 99, None, Response(), db, owner)
+            assert again["revision_id"] == replay["revision_id"]
         captured = datetime.now(timezone.utc)
         timestamp = captured.isoformat()
         archive_test = india and mode == "mixed"

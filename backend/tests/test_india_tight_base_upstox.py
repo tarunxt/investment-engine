@@ -49,6 +49,31 @@ def test_upstox_ledger_preserves_dates_to_check_the_candle_basis():
 
 
 @pytest.mark.asyncio
+async def test_known_bse_split_uses_dated_isin_to_fill_a_raw_candle(monkeypatch):
+    from app.domains.scorecards.india_tight_base_identity import SPLITS
+
+    split = SPLITS["BSE:JOJO"]
+    days = ("2026-08-06", "2026-08-07", "2026-09-18", "2026-12-11")
+    schedule = {day: f"{day}T15:30:00+05:30" for day in days}
+
+    async def history(_client, _guard, _token, instrument, first, last):
+        price, volume = (200, 250) if instrument.endswith(split.previous_isin) else (40, 1250)
+        return ({day: [schedule[day], price, price + 2, price - 1, price + 1, volume]
+                 for day in days if first <= day <= last}, "https://api.upstox.com/dated-exact-history")
+
+    get_prices = AsyncMock(side_effect=history)
+    monkeypatch.setattr(recovery.upstox_data, "corporate_actions", AsyncMock(return_value=[]))
+    monkeypatch.setattr(recovery.upstox_data, "daily_candles", get_prices)
+    archive = {"BSE:JOJO": {days[0]: candle(400, 125), days[1]: candle(200, 250), days[3]: candle(40, 1250)}}
+    async with FakeRedis(decode_responses=True) as cache:
+        worker = recovery.PrivateRecovery(None, cache, 42, "private-token")
+        await worker.fill({"BSE:JOJO": split.new_isin}, schedule, archive, {}, splits={"BSE:JOJO": split})
+    assert archive["BSE:JOJO"][days[2]]["provider_verified"]
+    assert archive["BSE:JOJO"][days[2]]["close"] == 201
+    assert get_prices.await_args_list[-1].args[3:] == (f"BSE_EQ|{split.previous_isin}", days[1], days[2])
+
+
+@pytest.mark.asyncio
 async def test_private_recovery_can_reuse_verified_evidence_only_for_the_same_owner(monkeypatch):
     data = recovery.upstox_data
     events = AsyncMock(return_value=[])

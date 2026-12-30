@@ -3,19 +3,21 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timezone
+from math import isclose
 
 import httpx
 
 from app.domains.dashboard.distribution_reference import us_directory, us_ticker
 from app.domains.zerodha.upstox_quote_guard import redis_client
-from .csv_scorecard_schema import US_INPUTS
+from . import market_archive
+from .csv_scorecard_schema import REQUIRED_TECHNICAL_INPUTS, US_INPUTS
 from .market_archive import identity_matches, timestamp
 from .research import NEW_YORK
-from .run_parameter_coverage import missing_keys
+from .run_parameter_coverage import REQUIRED_POSITIONS, missing_keys
 from .screener_parameters import actual_number
 from .us_bottom_screener import REQUEST_HEADERS
-from .us_market import sessions
-from .us_rule_metrics import PRICE_LOOKBACKS
+from .us_market import archive_observation_cutoff, sessions
+from .us_rule_metrics import PRICE_LOOKBACKS, price_metrics
 from .us_rule_screeners import collect
 
 RESOURCE = "us-og-run-parameters"  # Receipts queued before the shared worker.
@@ -65,6 +67,93 @@ def merge_row(row, fields, close):
         result["technical_backfill"] = {"source": "Verified US daily history", "as_of": timestamp(close).isoformat(),
                                          "headers": list(dict.fromkeys([*earlier.get("headers", ()), *history_headers]))}
     return result
+
+
+def coherent_tail(history, schedule):
+    """Use one archived capture and one basis ending at the pinned close."""
+    tail = {}
+    vintage = None
+    for day in reversed(schedule):
+        row = history.get(day)
+        if not row or (row.get("basis"), row.get("feed")) not in market_archive.US_FEEDS:
+            break
+        observed = (row["basis"], row["feed"], row.get("received_at"))
+        if not observed[2] or (vintage is not None and vintage != observed):
+            break
+        vintage = observed
+        tail[day] = row
+    return tail
+
+
+def merge_archived_row(row, fields, close):
+    price = row["values"][REQUIRED_POSITIONS["current price"]]
+    if ("current price" in fields and "current price" not in missing_keys(row)
+            and not isclose(price, fields["current price"], rel_tol=0, abs_tol=0.005)):
+        return row
+    return merge_row(row, fields, close)
+
+
+async def recover_archived(db, manifest, rows, cutoff, replay_at, prior):
+    """Recover the frozen technical inputs from saved evidence only."""
+    from .run_parameter_work import initial_rows
+
+    schedule = sessions(cutoff, max(PRICE_LOOKBACKS.values()))
+    if not schedule:
+        return rows
+    close = next(reversed(schedule.values()))
+    close_stamp = timestamp(close)
+    if (pinned := timestamp(manifest.get("us_rule_market_as_of"))) and close_stamp != pinned:
+        return rows
+    known_at = archive_observation_cutoff(close_stamp, schedule, replay_at)
+    seeded = initial_rows(manifest, {"rows": rows}, {}, replay_at)
+    identities = {stock["listing"]: stock.get("identity") for stock in manifest["stocks"]
+                  if missing_keys(seeded[stock["listing"]])}
+    for revision in prior:
+        old = revision.manifest
+        capture = old.get("run_parameters", {}).get("csv") or {}
+        capture_at = timestamp(capture.get("data_as_of"))
+        if (not capture_at or capture_at > known_at
+                or timestamp(next(reversed(sessions(capture_at, 1).values()), None)) != close_stamp):
+            continue
+        for stock in old["stocks"]:
+            listing = stock["listing"]
+            identity = identities.get(listing)
+            if not identity_matches("us", listing, identity) or stock.get("identity") != identity:
+                continue
+            old_row = old["run_parameters"]["rows"].get(listing, {})
+            values, units = old_row.get("values", ()), old_row.get("units", ())
+            if (old_row.get("reported_listing") != listing or timestamp(old_row.get("as_of")) != capture_at
+                    or len(values) != len(US_INPUTS) or len(units) != len(US_INPUTS) or missing_keys(old_row)):
+                continue
+            fields = {field: value for (field, _, measure), value, unit in zip(US_INPUTS, values, units, strict=True)
+                      if field in REQUIRED_TECHNICAL_INPUTS and actual_number(value, unit, measure, "us")}
+            current = seeded[listing]
+            updated = merge_archived_row(current, fields, close)
+            if fields and updated["values"] != current["values"]:
+                seeded[listing] = {**updated, "technical_backfill": {**updated["technical_backfill"],
+                    "source": "Same-run accepted technical inputs", "revision_id": revision.id,
+                    "observed_at": old_row["as_of"]}}
+            if not missing_keys(seeded[listing]):
+                identities.pop(listing)
+    identities = {listing: identity for listing, identity in identities.items()
+                  if identity_matches("us", listing, identity)}
+    if not identities:
+        return seeded
+    captures = await market_archive.read_us_coherent_captures(db, identities, schedule, known_at)
+    latest = await market_archive.read_bars(db, "us", identities, schedule, known_at)
+    for listing in identities:
+        tail = max((coherent_tail(history, schedule) for history in [*captures.get(listing, ()), latest.get(listing, {})]),
+                   key=len)
+        if not tail:
+            continue
+        fields = {key: value for key, value in price_metrics(tail, schedule).items() if key in REQUIRED_TECHNICAL_INPUTS}
+        current = seeded[listing]
+        updated = merge_archived_row(current, fields, close)
+        if updated["values"] != current["values"]:
+            last = tail[next(reversed(schedule))]
+            seeded[listing] = {**updated, "technical_backfill": {**updated["technical_backfill"],
+                "source": last["url"], "observed_at": last["received_at"]}}
+    return seeded
 
 
 async def recover(owner, manifest, rows, cutoff):
