@@ -20,7 +20,7 @@ from .og_chart_advice import TIGHT_BASE, TIGHT_BASE_CHANNEL_POLICY
 from .og_setup_gate import FIELDS as SETUP_FIELDS, POLICY as SETUP_POLICY
 from .us_bottom_edition import next_window
 from .us_market import sessions as completed_sessions
-from .us_rule_directory import DirectoryUnavailable, MAX_AGE_DAYS, digest, prefetch
+from .us_rule_directory import DirectoryUnavailable, MAX_AGE_DAYS, digest, observation_window, prefetch
 
 ARCHIVE_RESOURCE = "us-og-closing-bars"
 PUBLICATION_DELAY = timedelta(minutes=17)
@@ -109,12 +109,13 @@ def usable_prepared_roster(prepared, cutoff, close):
         return False
     receipt = prepared.get("directory_provenance", {})
     try:
-        observed = datetime.fromisoformat(receipt["observed_at"])
+        observed, available = observation_window(receipt)
         observed_day = observed.astimezone(rules.NEW_YORK).date()
         decision_day = cutoff.astimezone(rules.NEW_YORK).date()
         return (receipt.get("policy") == "nasdaq-sec-complete-v1"
                 and receipt["status"] in {"live", "cached-current", "last-known-good"}
-                and observed <= cutoff and datetime.fromisoformat(close).date() <= observed_day
+                and "available_at" in receipt
+                and datetime.fromisoformat(close) <= observed <= available <= cutoff
                 and 0 <= (decision_day - observed_day).days <= MAX_AGE_DAYS
                 and receipt["roster_size"] == len(prepared["universe"])
                 and receipt["roster_sha256"] == digest(prepared["universe"]))

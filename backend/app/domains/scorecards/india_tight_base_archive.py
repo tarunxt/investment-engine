@@ -163,12 +163,26 @@ async def index_action_history(db, identities, schedules, master, known_at):
     return await retain_closing_action_windows(db, wanted, first, last, known_at)
 
 
-async def bar_file(client, cache, venue, day, close, identities, *, trace=None):
+def cache_file_key(venue, day):
     # Use a different key for the BSE CSV so existing consumers can still read the ZIP cache.
     version = 2 if venue == "BSE" else 1
-    file_key = f"venue-file:v{version}:{venue}:{day}"
+    return f"tech3:venue-file:v{version}:{venue}:{day}"
+
+
+async def cached_archive_dates(cache, planned):
+    if not planned:
+        return set()
+    async with cache.pipeline(transaction=False) as pipeline:
+        for venue, day in planned:
+            pipeline.exists(cache_file_key(venue, day))
+        exists = await pipeline.execute()
+    return {item for item, found in zip(planned, exists, strict=True) if found}
+
+
+async def bar_file(client, cache, venue, day, close, identities, *, trace=None, cache_only=False):
+    file_key = cache_file_key(venue, day)
     url = market_archive.india_bar_url(venue, day)
-    saved = await cache.get("tech3:" + file_key)
+    saved = await cache.get(file_key)
     if trace is not None:
         trace["cache"] = "hit" if saved else "miss"
     if saved:
@@ -178,11 +192,15 @@ async def bar_file(client, cache, venue, day, close, identities, *, trace=None):
         if venue == "BSE":
             raw = await asyncio.to_thread(gzip.decompress, raw)
     else:
+        if cache_only:
+            if trace is not None:
+                trace["reason"] = "cached_receipt_expired"
+            return None
         if not await cache.set(f"bottom:archive-prep:v1:{venue}:{day}", "1", nx=True, ex=RETRY_DELAY):
             if trace is not None:
                 trace["reason"] = "shared_archive_lease"
             return None
-        if not await cache.set("tech3:fetch:" + file_key, "1", nx=True, ex=25):
+        if not await cache.set("tech3:fetch:" + file_key.removeprefix("tech3:"), "1", nx=True, ex=25):
             if trace is not None:
                 trace["reason"] = "archive_fetch_lease"
             return None
@@ -202,15 +220,18 @@ async def bar_file(client, cache, venue, day, close, identities, *, trace=None):
         # different capture. Short-lived, capped reuse; never cache bad bytes.
         if found or len(payload) <= chart_receipts.MAX_EMPTY_CACHE_BYTES:
             receipt["gzip" if venue == "BSE" else "zip"] = base64.b64encode(payload).decode("ascii")
-            await cache.set("tech3:" + file_key, json.dumps(receipt), ex=86400 * 7 if found else RETRY_DELAY)
+            await cache.set(file_key, json.dumps(receipt), ex=86400 * 7 if found else RETRY_DELAY)
     return {key: {**rows[0], "received_at": receipt["received_at"], "published_at": receipt.get("published_at")}
             for key, rows in found.items() if len(rows) == 1}
 
 
-async def recover_bar_file(client, cache, venue, day, close, identities, *, trace=None):
+async def recover_bar_file(client, cache, venue, day, close, identities, *, trace=None, cache_only=False):
     try:
         async with asyncio.timeout(12):
-            rows = await bar_file(client, cache, venue, day, close, identities, trace=trace)
+            rows = await bar_file(client, cache, venue, day, close, identities, trace=trace, cache_only=cache_only)
+        if trace is not None and trace.get("reason") == "cached_receipt_expired":
+            trace["status"] = "deferred"
+            return {}, "The retained archive expired before reading"
         if rows:
             if trace is not None:
                 trace.update(status="received", matched=len(rows))
@@ -396,9 +417,11 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
                                        for venue, day in planned]) if planned else []
             attempt_keys = [chart_receipts.archive_attempt_key(venue, day) for venue, day in planned]
             attempts = await cache.mget(attempt_keys) if planned else []
+            cached = await cached_archive_dates(cache, planned)
             now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
             preferred = {(venue, days[-1]) for venue, days in recent.items() if prioritize_close and days}
-            ready = chart_receipts.fair_ready_dates(planned, deferred, scoped, attempts, now_ms, preferred=preferred)
+            ready = chart_receipts.fair_ready_dates(planned, deferred, scoped, attempts, now_ms,
+                                                   preferred=preferred, cached=cached)
             report["session_files_deferred"] = len(planned) - len(ready)
             traces = {}
             for venue, day in ready[:MAX_DATES_PER_CHECK]:
@@ -412,7 +435,8 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
                          "attempts": [], "listings": chart_receipts.listing_receipt(exact, dict.fromkeys(exact, "not_checked"), {})}
                 traces[venue, day] = trace
                 tasks[venue, day] = asyncio.create_task(
-                    recover_bar_file(client, cache, venue, day, schedules[venue][day], exact, trace=trace))
+                    recover_bar_file(client, cache, venue, day, schedules[venue][day], exact, trace=trace,
+                                     cache_only=(venue, day) in cached))
             report["session_file_receipts"] = list(traces.values())
             report["session_files_attempted"] = len(tasks)
             if missing_actions:

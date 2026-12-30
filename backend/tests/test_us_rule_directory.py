@@ -3,6 +3,7 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
+from time import monotonic
 from unittest.mock import AsyncMock
 
 import httpx
@@ -20,6 +21,7 @@ SEC_EXCHANGE = {"NASDAQ": "Nasdaq", "NYSE": "NYSE", "NYSEAMERICAN": "NYSE Americ
 class Cache:
     def __init__(self):
         self.data = {}
+        self.expires = {}
         self.mutex = asyncio.Lock()
 
     @asynccontextmanager
@@ -28,10 +30,17 @@ class Cache:
             yield
 
     async def get(self, key):
+        if key in self.expires and self.expires[key] <= monotonic():
+            self.data.pop(key, None)
+            self.expires.pop(key)
         return self.data.get(key)
 
     async def set(self, key, value, **kwargs):
+        if kwargs.get("nx") and await self.get(key) is not None:
+            return False
         self.data[key] = value
+        if kwargs.get("px"):
+            self.expires[key] = monotonic() + kwargs["px"] / 1000
         return True
 
 
@@ -95,7 +104,7 @@ async def test_concurrent_acquisition_uses_one_complete_directory_and_persists_p
 @pytest.mark.asyncio
 async def test_previous_verified_complete_snapshot_falls_back_without_relabeling():
     cache, calls, receipt = Cache(), [], {}
-    old = NOW - timedelta(days=1)
+    old = NOW - timedelta(hours=12)
     roster, _ = await acquire(cache, now=old, earliest=old.date())
     recovered, _ = await acquire(cache, calls=calls, failures={"SEC": 403}, receipt=receipt)
     assert recovered == roster
@@ -157,6 +166,32 @@ async def test_historical_cutoff_never_fetches_or_uses_later_directory():
 
 
 @pytest.mark.asyncio
+async def test_post_close_refresh_replaces_pre_close_cache_and_preserves_first_complete_snapshot():
+    cache, calls, receipt = Cache(), [], {}
+    before_close = datetime(2026, 12, 24, 17, tzinfo=timezone.utc)
+    after_close = before_close + timedelta(hours=2)
+    await acquire(cache, now=before_close, earliest=date(2026, 12, 23))
+    await acquire(cache, now=after_close, calls=calls, prefer_cached=True, receipt=receipt)
+    assert sorted(calls) == ["NASDAQ", "NYSE", "NYSEAMERICAN", "SEC"]
+    assert receipt["status"] == "live" and receipt["observed_at"] == after_close.isoformat()
+    archived = cache.data[directory.session_archive_key(LAST_CLOSE)]
+
+    later = after_close + timedelta(hours=2)
+    await acquire(cache, now=later, refresh=True)
+    assert cache.data[directory.CACHE_KEY] != archived
+    assert cache.data[directory.session_archive_key(LAST_CLOSE)] == archived
+
+    async with httpx.AsyncClient(transport=sources(calls := [])) as client:
+        await directory.acquire(client, cache, after_close + timedelta(minutes=1), LAST_CLOSE, limit=6,
+                                receipt=receipt, observed_at=NOW, prefer_cached=True)
+        assert receipt["archived_session"] == LAST_CLOSE.isoformat() and receipt["observed_at"] == after_close.isoformat()
+        with pytest.raises(directory.DirectoryUnavailable, match="historical decision"):
+            await directory.acquire(client, cache, after_close - timedelta(minutes=1), LAST_CLOSE, limit=6,
+                                    receipt=receipt, observed_at=NOW, prefer_cached=True)
+    assert not calls
+
+
+@pytest.mark.asyncio
 async def test_wrong_exchange_ambiguity_or_truncated_roster_never_becomes_valid_zero():
     cache = Cache()
     await acquire(cache)
@@ -198,9 +233,11 @@ async def test_prepared_closing_roster_checks_hash_and_observed_cutoff():
     receipt = {}
     rows, _ = await acquire(Cache(), receipt=receipt)
     prepared = {"universe": rows, "directory_provenance": receipt}
-    assert recovery.usable_prepared_roster(prepared, NOW, "2026-12-24T13:00:00-05:00")
-    prepared["universe"][0]["identity"]["share_class"] = "WRONG"
     assert not recovery.usable_prepared_roster(prepared, NOW, "2026-12-24T13:00:00-05:00")
+    verified_cutoff = NOW + timedelta(seconds=1)
+    assert recovery.usable_prepared_roster(prepared, verified_cutoff, "2026-12-24T13:00:00-05:00")
+    prepared["universe"][0]["identity"]["share_class"] = "WRONG"
+    assert not recovery.usable_prepared_roster(prepared, verified_cutoff, "2026-12-24T13:00:00-05:00")
 
 
 @pytest.mark.parametrize("alias", ["AMEX", "NYSEAMER", "NYSE American LLC", "NYSE MKT", "NYSE MKT LLC", "NYSE Amex"])
@@ -219,31 +256,29 @@ def test_sec_amex_alias_is_exact_and_preserves_thresholds(alias):
 @pytest.mark.asyncio
 async def test_usable_fallback_avoids_live_provider_and_refresh_lock():
     cache, calls, receipt = Cache(), [], {}
-    saved, _ = await acquire(cache, now=NOW-timedelta(days=1), earliest=LAST_CLOSE)
+    close_day_observation = NOW - timedelta(hours=12)
+    saved, _ = await acquire(cache, now=close_day_observation, earliest=LAST_CLOSE)
     async with cache.mutex:
         recovered, _ = await asyncio.wait_for(
             acquire(cache, calls=calls, receipt=receipt, prefer_cached=True), timeout=1)
     assert recovered == saved and calls == []
     assert receipt["status"] == "last-known-good"
-    assert receipt["observed_at"] == (NOW-timedelta(days=1)).isoformat()
+    assert receipt["observed_at"] == close_day_observation.isoformat()
     assert receipt["sources"] == {} and receipt["snapshot_sources"]["SEC"]
 
 
 @pytest.mark.asyncio
 async def test_prefetch_single_fleet_attempt_uses_verified_cache_and_never_overwrites_failure():
-    class ThrottledCache(Cache):
-        async def set(self, key, value, **kwargs):
-            if key == directory.PREFETCH_KEY and kwargs.get("nx") and key in self.data:
-                return False
-            return await super().set(key, value, **kwargs)
-
-    cache, calls = ThrottledCache(), []
+    cache, calls = Cache(), []
     async with httpx.AsyncClient(transport=sources(calls)) as client:
+        before_close = datetime(2026, 12, 24, 17, tzinfo=timezone.utc)
+        assert await directory.prefetch(client, cache, before_close, date(2026, 12, 23)) == "live"
+        calls.clear()
         assert await directory.prefetch(client, cache, NOW, LAST_CLOSE) == "live"
         assert await directory.prefetch(client, cache, NOW, LAST_CLOSE) == "deferred"
     assert sorted(calls) == ["NASDAQ", "NYSE", "NYSEAMERICAN", "SEC"]
     original = cache.data[directory.CACHE_KEY]
-    cache.data.pop(directory.PREFETCH_KEY)
+    cache.data.pop(f"{directory.PREFETCH_KEY}:{LAST_CLOSE.isoformat()}")
     async with httpx.AsyncClient(transport=sources(calls, {"SEC": 403})) as client:
         assert await directory.prefetch(client, cache, NOW + timedelta(days=1), LAST_CLOSE) == "last-known-good"
     assert cache.data[directory.CACHE_KEY] == original

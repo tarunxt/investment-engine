@@ -47,10 +47,10 @@ failed_llms portfolio_stock_count recommended_stocks common_stocks cancelled_job
 search_result_count tariff_estimated_cost_usd token_cost cost_paise row_count source_rows source_count source_record_id successful_sources failed_sources admitted_listings
 batch_index batch_count total_rows assessed schema_version details_omitted fields_omitted
 session_files_checked session_files_waiting session_files_no_match cached_session_files
-missing_bars completed required multiplier sizing_version line valid_rows rejected_rows duplicate_rows identity_conflicts duration_seconds source_row private_cached_action_windows""".split())
+missing_bars completed required multiplier price_factor volume_factor sizing_version line valid_rows rejected_rows duplicate_rows identity_conflicts duration_seconds source_row private_cached_action_windows""".split())
 _CODES = frozenset("""status previous_status reason error_type error_code phase source stage screener_id
 requested_provider actual_provider requested_model actual_model provider venue cache session market_as_of
-started_at finished_at checked_at capture_at received_at retry_at next_retry_at requested_at uploaded_at
+started_at finished_at checked_at capture_at received_at retry_at next_retry_at requested_at uploaded_at known_by
 chart_checked_at csv_as_of session_start session_end snapshot_at snapshot_date market strategy policy_mode
 listing reported_listing isin previous_isin identity listing_date provider_issue action analysis_action sizing_reason allocation_state currency price_as_of cash_as_of basis feed series action_kind attempt_id parent_attempt_id retry_of_attempt_id duplicate_of_attempt_id trace_id task_id
 first_trade parent_id threat_request_id trigger result_digest file function transaction_status instrumentation_scope finish_reason prompt_hash schema_hash evidence_hash
@@ -107,6 +107,7 @@ def _url(value):
                     "/corporate/KAPSTON_08122026115209_KSLISINACTIVATION_FINAL.pdf",
                     "/corporate/BANSALWIRE_27082025195159_Annual_Report_2025.pdf",
                     "/corporate/JUPITER2023_25032026143446_Intimation_of_closure_of_trading_window_revised.pdf",
+                    "/corporate/TRIVENI_03082026144221_COST_OF_ACQUISITION_TPTL.pdf",
                     "/corporate/ixbrl/INTEGRATED_FILING_INDAS_174003_13072026123528_iXBRL_WEB.html",
                 })):
         return f"https://{parts.hostname}{parts.path}"

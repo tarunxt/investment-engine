@@ -144,37 +144,33 @@ _FULLY_PAID_RIGHTS = {
 _RIGHTS_METHOD = "https://nsearchives.nseindia.com/content/circulars/FAOP60154.pdf"
 
 
-def adjust_rights(listing, isin, ledger, rows):
+def rights_price_receipt(listing, isin, actions, rows):
     terms = _FULLY_PAID_RIGHTS.get(listing)
     if not terms or isin != terms[0]:
-        return ledger, None
+        return None
     _, ex_date, rights, existing, issue_price, *sources = terms
-    events = [event for event in ledger["actions"] if event["date"] == ex_date]
+    events = [event for event in actions if event["date"] == ex_date]
     if len(events) != 1 or "rights" not in events[0].get("kind", "").casefold() or events[0].get("multiplier") is not None:
-        return ledger, None
+        return None
     dates = [day for day, _ in rows]
     if ex_date not in dates[1:]:
-        return ledger, None
+        return None
     pos = dates.index(ex_date)
     cum_date, cum_bar = rows[pos - 1]
     _, ex_bar = rows[pos]
     for day, candle in ((cum_date, cum_bar), (ex_date, ex_bar)):
         if (candle.get("isin") != isin or candle.get("basis") != "venue-raw"
                 or candle.get("url") not in market_archive.india_bar_sources("NSE", day)):
-            return ledger, None
+            return None
     cum_close = cum_bar.get("close")
     if type(cum_close) not in (int, float) or not isfinite(cum_close) or cum_close <= issue_price:
-        return ledger, None
+        return None
     # The NSE formula uses the last cum-rights close. Share volume stays in
     # the same units because the rights offer did not subdivide old shares.
     ex_price = (cum_close * existing + issue_price * rights) / (existing + rights)
-    action = {**events[0], "multiplier": cum_close / ex_price, "volume_multiplier": 1.0}
-    return {
-        **ledger,
-        "actions": [action if event is events[0] else event for event in ledger["actions"]],
-        "sources": list(dict.fromkeys([*ledger["sources"], *sources, _RIGHTS_METHOD, cum_bar["url"], ex_bar["url"]])),
-    }, {"session": ex_date, "reason": "verified_rights_terms", "action_kind": "rights",
-        "isin": isin, "multiplier": action["multiplier"]}
+    return {"session": ex_date, "reason": "verified_rights_terms", "action_kind": "rights",
+            "price_factor": ex_price / cum_close, "volume_factor": 1, "isin": isin,
+            "sources": [*sources, _RIGHTS_METHOD, cum_bar["url"], ex_bar["url"]]}
 
 
 def verified_listing_starts(identities):
