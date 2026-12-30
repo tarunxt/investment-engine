@@ -1226,6 +1226,12 @@ async def verify_saved_india_score(sequence: int, db: AsyncSession = Depends(get
     corrected = summary.get("corrected_final_v2")
     record = corrected or summary.get("frozen_final")
     if not record:
+        from app.domains.scorecards.partial_parameter_handoff import verify_recovered_scores
+
+        replay = await verify_recovered_scores(db, workflow)
+        if replay:
+            return {"verified": False, "reason": "Original full calculation incomplete",
+                    "analysis_only_replay": replay}
         return {"verified": False, "reason": "No completed original calculation or saved replay"}
     if not isinstance(record, dict):
         return {"verified": False, "reason": "Saved score revision has an invalid format"}

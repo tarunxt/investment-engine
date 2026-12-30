@@ -1191,7 +1191,9 @@ class apiServiceClass implements IApiService {
   getScoreVerification(portfolio: AutoRebalancePortfolioKey, sequence: number) {
     return this.get<
       | { verified: true; record: Record<string, unknown>; replayed: boolean; evidence: Record<string, { job_id: number; threat_reason?: string | null; comparisons: number | null; pairwise: number | null; stock_threat: number | null }> }
-      | { verified: false; reason: string }
+      | { verified: false; reason: string; analysis_only_replay?: {
+          final_id: number; revision_id: number; prior_revision_id: number; attempts: Record<string, number>; listings: number;
+        } }
     >(URLs.runs.autoRebalanceHistoryDetail(portfolio, sequence) + "/score-verification", {
       timeoutMs: CAPTURED_DETAILS_READ_TIMEOUT_MS,
     });

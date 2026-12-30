@@ -1,4 +1,5 @@
 """Owner-scoped CSV handoff and archive-only rechecks for terminal partial merges."""
+import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -211,6 +212,68 @@ async def saved_final(db, parent, base, source, request):
             and set(source.manifest["run_parameters"]["rows"]) == expected):
         return final
     return None
+
+
+async def verify_recovered_scores(db, parent):
+    """Validate an analysis-only replay against its frozen inputs and four saved scorecards."""
+    if parent.portfolio != "india" or parent.status not in TERMINAL or parent.completed_at is None:
+        return None
+
+    from .screener_parameters_routes import base_revision, find_request, latest_for_source
+
+    try:
+        base = await base_revision(db, parent.user_id, parent.portfolio, parent.sequence)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        return None
+    if not qualified(base.manifest):
+        return None
+    source = await latest_for_source(db, base)
+    previous_id = (source.manifest.get("run_parameters", {}).get("csv") or {}).get("recovered_from")
+    if type(previous_id) is not int or not 0 < previous_id < source.id:
+        return None
+    previous = await storage.lookup(db, parent.user_id, parent.portfolio, "revision", previous_id,
+                                    sequence=parent.sequence)
+    if (not previous or previous.data.get("parameters_base_revision_id") != base.id
+            or previous.digest != digest(previous.manifest)):
+        return None
+    request = await find_request(db, base)
+    final = await saved_final(db, parent, base, source, request)
+    if not final or request.data.get("final_id") != final.id:
+        return None
+
+    published = final.result_json
+    if request.data.get("rule_receipts") != published["attempts"]:
+        return None
+    outputs = {}
+    for card, attempt_id in published["attempts"].items():
+        identity = f"{card}/workflow-{parent.sequence}"
+        attempt = await storage.by_key(db, "attempt", identity, workflow_id=parent.id, revision_id=source.id)
+        result = attempt.result_json if attempt else None
+        if (not result or attempt.id != attempt_id or attempt.row.status != "partial"
+                or attempt.row.completed_at is None or result.get("card") != card
+                or result.get("revision_id") != source.id or result.get("analysis_only") is not True
+                or result.get("jobs") != 0 or result.get("method") != csv_scorecard.method_version(source.manifest, card)):
+            return None
+        weights = (request.data.get("rule_preferences") or {}).get(card, {}).get("weights")
+        if not weights or result.get("weights") != weights:
+            return None
+        try:
+            recalculated = await asyncio.to_thread(csv_scorecard.calculate, source.manifest, weights, card)
+        except ValueError:
+            return None
+        saved_rows = result.get("rows") or []
+        if (len(recalculated) != len(saved_rows) or not any(row["score"] is not None for row in recalculated)
+                or [(row.get("listing"), row.get("score")) for row in saved_rows] !=
+                [(row["listing"], row["score"]) for row in recalculated]):
+            return None
+        outputs[card] = result
+    rows = await asyncio.to_thread(calculate_final, source.manifest, outputs, published["policy"])
+    if rows != published["rows"]:
+        return None
+    return {"final_id": final.id, "revision_id": source.id, "prior_revision_id": previous.id,
+            "attempts": published["attempts"], "listings": len(rows)}
 
 
 async def recover_saved(db, parent, base, source, request):
