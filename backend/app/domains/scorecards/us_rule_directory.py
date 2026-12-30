@@ -9,9 +9,9 @@ import hashlib
 import json
 import logging
 import re
-from time import monotonic
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
+from time import monotonic
 
 import httpx
 from redis.exceptions import RedisError
@@ -19,6 +19,7 @@ from redis.exceptions import RedisError
 from app.domains.dashboard.distribution_reference import NASDAQ_HEADERS, number, us_ticker
 from app.domains.dashboard.distribution_us import SEC_VENUES, sec_download
 from .research import NEW_YORK, SEC_NAMES, download
+from .us_market_sessions import completed_sessions
 
 log = logging.getLogger(__name__)
 CACHE_KEY = "screeners:us-og:directory:v1"
@@ -238,6 +239,18 @@ def snapshot_payload(raw):
     return payload
 
 
+def session_archive_key(session):
+    return f"{CACHE_KEY}:session:{session.isoformat()}"
+
+
+def observation_window(payload):
+    observed = datetime.fromisoformat(payload["observed_at"])
+    available = datetime.fromisoformat(payload.get("available_at", payload["observed_at"]))
+    if observed.tzinfo is None or available.tzinfo is None or available < observed:
+        raise ValueError("Invalid directory observation interval")
+    return observed, available
+
+
 def error_label(exc):
     if isinstance(exc, httpx.HTTPStatusError):
         return f"HTTP {exc.response.status_code}"
@@ -292,8 +305,12 @@ async def acquire(client, cache, cutoff, earliest, *, limit, receipt, refresh=Fa
     """
     supplied_observation = observed_at is not None
     observed_at = observed_at or datetime.now(timezone.utc)
+    started = monotonic()
     today = cutoff.astimezone(NEW_YORK).date()
     observation_day = observed_at.astimezone(NEW_YORK).date()
+    sessions, last_close = completed_sessions(cutoff, 1)
+    session_close = last_close if sessions[-1] == earliest else None
+    historical = observation_day != today
     receipt.clear()
     receipt.update(policy="nasdaq-sec-complete-v1", requested_at=cutoff.isoformat(),
                    attempted_at=observed_at.isoformat(), earliest=earliest.isoformat(),
@@ -301,15 +318,31 @@ async def acquire(client, cache, cutoff, earliest, *, limit, receipt, refresh=Fa
     prior = None
 
     def use(payload, status, *, previous=None):
+        seen, available = observation_window(payload)
+        if session_close and seen < session_close:
+            raise ValueError("Directory observation predates the required session close")
+        if historical and ("available_at" not in payload or available > cutoff):
+            raise ValueError("Fallback availability was unverified at the historical decision")
         rows, counts = validated(payload, today, earliest, limit=limit, prior_counts=previous)
         receipt.update(status=status, observed_at=payload["observed_at"], sha256=digest(payload),
                        coverage=counts, roster_size=len(rows), roster_sha256=digest(rows),
                        snapshot_sources=payload["sources"])
+        if "available_at" in payload:
+            receipt["available_at"] = payload["available_at"]
         if payload.get("sec_venue_reconciliation"):
             receipt["sec_venue_reconciliation"] = payload["sec_venue_reconciliation"]
         log.info("US OG directory status=%s observed=%s roster=%d coverage=%s",
                  status, payload["observed_at"], len(rows), counts)
         return rows, set()
+
+    if historical and session_close:
+        try:
+            payload = snapshot_payload(await cache.get(session_archive_key(earliest)))
+            output = use(payload, "last-known-good")
+            receipt["archived_session"] = earliest.isoformat()
+            return output
+        except (RedisError, ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError) as exc:
+            receipt["archive_error"] = str(exc) if type(exc) is ValueError else type(exc).__name__
 
     # A foreground workflow need not wait behind the network refresh when a
     # complete, checksummed snapshot already covers the last completed session.
@@ -320,8 +353,6 @@ async def acquire(client, cache, cutoff, earliest, *, limit, receipt, refresh=Fa
             seen = datetime.fromisoformat(payload["observed_at"])
             if seen.tzinfo is None or seen > (observed_at if supplied_observation else datetime.now(timezone.utc)):
                 raise ValueError("Directory cache observation is future-dated")
-            if observation_day != today and seen > cutoff:
-                raise ValueError("Fallback was observed after the historical decision")
             status = "cached-current" if seen.astimezone(NEW_YORK).date() == today else "last-known-good"
             return use(payload, status)
         except (RedisError, ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError):
@@ -349,12 +380,11 @@ async def acquire(client, cache, cutoff, earliest, *, limit, receipt, refresh=Fa
                 prior, prior_counts = None, None
             if prior:
                 try:
-                    if previous_day == today and not refresh and (
-                            observation_day == today or datetime.fromisoformat(prior["observed_at"]) <= cutoff):
+                    if previous_day == today and not refresh:
                         return use(prior, "cached-current")
                 except (ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError) as exc:
                     receipt["cache_error"] = str(exc) if type(exc) is ValueError else type(exc).__name__
-            if observation_day == today:
+            if not historical:
                 async def nasdaq(venue, param):
                     url = f"https://api.nasdaq.com/api/screener/stocks?tableonly=true&limit=0&exchange={param}&download=true"
                     return parse_nasdaq(json.loads(await download(client, url, 12_000_000,
@@ -400,7 +430,8 @@ async def acquire(client, cache, cutoff, earliest, *, limit, receipt, refresh=Fa
                 if official and results["SEC"] is not None:
                     receipt["sources"]["SEC"][-1]["venue_reconciliation_sha256"] = digest(official)
                 if all(value is not None for value in results.values()):
-                    payload = {"observed_at": observed_at.isoformat(),
+                    available_at = observed_at + timedelta(seconds=monotonic() - started)
+                    payload = {"observed_at": observed_at.isoformat(), "available_at": available_at.isoformat(),
                                "nasdaq": {v: results[v] for v in VENUES}, "sec": results["SEC"],
                                "sources": receipt["sources"]}
                     if official:
@@ -410,14 +441,16 @@ async def acquire(client, cache, cutoff, earliest, *, limit, receipt, refresh=Fa
                     except (ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError) as exc:
                         receipt.update(status="failed", validation_error=str(exc))
                     else:
-                        await cache.set(CACHE_KEY, canonical({"payload": payload, "sha256": digest(payload)}), ex=CACHE_TTL)
+                        snapshot = canonical({"payload": payload, "sha256": receipt["sha256"]})
+                        if session_close:
+                            # Retain the first complete post-close observation before replacing the live cache.
+                            await cache.set(session_archive_key(earliest), snapshot, nx=True, ex=CACHE_TTL)
+                        await cache.set(CACHE_KEY, snapshot, ex=CACHE_TTL)
                         return output
             else:
                 receipt["live_skip"] = "Historical decision date; live directory would be backdated"
             if prior:
                 try:
-                    if observation_day != today and datetime.fromisoformat(prior["observed_at"]) > cutoff:
-                        raise ValueError("Fallback was observed after the historical decision")
                     return use(prior, "last-known-good")
                 except (ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError) as exc:
                     receipt["cache_error"] = str(exc) if type(exc) is ValueError else type(exc).__name__
@@ -429,7 +462,8 @@ async def acquire(client, cache, cutoff, earliest, *, limit, receipt, refresh=Fa
         (" (" + ", ".join(f"{venue}={count}" for venue, count in attempts[-1]["coverage"].items()) + ")"
          if "coverage" in attempts[-1] else "")
         for source, attempts in receipt["sources"].items())
-    diagnostic = "; ".join(filter(None, (outcomes, receipt.get("official_venue_error"), receipt.get("validation_error"), receipt.get("cache_error"), receipt.get("live_skip"))))
+    diagnostic = "; ".join(filter(None, (outcomes, receipt.get("official_venue_error"), receipt.get("validation_error"),
+                                         receipt.get("cache_error"), receipt.get("archive_error"), receipt.get("live_skip"))))
     log.warning("US OG directory unavailable: %s", diagnostic)
     raise DirectoryUnavailable(f"US listing universe unavailable; no trusted complete snapshot. {diagnostic}")
 
@@ -441,7 +475,9 @@ async def prefetch(client, cache, now, earliest):
     A failed prefetch never overwrites the complete last-known-good snapshot.
     No workflow, portfolio, broker or paid analysis is dispatched here.
     """
-    if not await cache.set(PREFETCH_KEY, "1", nx=True, ex=PREFETCH_INTERVAL):
+    # A refresh of the previous session just before the close cannot defer the
+    # first opportunity to retain the new session's complete post-close roster.
+    if not await cache.set(f"{PREFETCH_KEY}:{earliest.isoformat()}", "1", nx=True, ex=PREFETCH_INTERVAL):
         return "deferred"
     receipt = {}
     try:

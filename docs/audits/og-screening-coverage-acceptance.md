@@ -92,6 +92,33 @@ Recurring mandatory checks (every US rule capture and each release):
   are verified and no active production workflow was interrupted.
 
 
+### Replay acceptance for India #369 and US #199 — 30 December 2026
+
+- India chart repair gives retained, exact venue/date files priority within the
+  existing eight-file cap. A network cooldown does not hide a retained file.
+  An expired file incurs no network request when scheduled as cache-only, and
+  an empty match only defers the exact roster already checked. Test a BSE bar
+  under an earlier ISIN through the split ledger and actual archive parser.
+- Verify NSE TRIVENI by original ISIN, 22 July ex-date and the issuer's filed
+  86.60% cost allocation for the surviving share. Kite uses the published cost
+  allocation for demerger charts. Apply the factor only to pre-event OHLC in
+  the India chart screeners. Keep the actual share volume and raw bars, require
+  the action ledger and a decision after publication, and test the pre- and
+  post-event series. Do not generalize to other actions or infer factors from
+  post-event prices. Incomplete 127-session or price/volume evidence stays open.
+- US directory prefetch runs once per existing interval for each completed
+  session, including the first opportunity after an early close. Retain the
+  first fully validated and checksummed three-venue Nasdaq + SEC snapshot for
+  each session. Check observation and availability against the actual close
+  and original historical cutoff, including after a newer successful refresh.
+  Historical recovery makes no live source requests. Wrong-session, late,
+  partial, identity-only and absent rosters must fail without a zero result.
+- Verify the existing capture and its current chart progress after reload
+  independently of the revision pinned to the merge. Verify both basket
+  versions in both markets against the saved final and their missing-evidence
+  gates. Record the served release, scheduler and source evidence and retain
+  guarded outcomes as preview-only. No paid run or broker order is needed.
+
 ## 26 December 2026 — chart coverage and run-log investigation (OPEN)
 
 Read-only saved India #360 evidence: Trend & Pullback capture 6515, partial
