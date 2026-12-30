@@ -156,7 +156,7 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
             days, raw = zip(*rows, strict=True)
             basis = actions["actions"] if market == "india" else ()
             receipts = []
-            action_sources = actions["sources"] if market == "india" else ()
+            action_sources = actions.get("sources", []) if market == "india" else ()
             if market == "india" and gaps is not None and raw[-1].get("basis") == "venue-raw":
                 demerger = india_chart_actions.demerger_price_receipt(listing, exact[listing], days, basis, decision)
                 rights = india_tight_base_identity.rights_price_receipt(listing, exact[listing], basis, rows)
