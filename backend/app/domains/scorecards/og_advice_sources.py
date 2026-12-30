@@ -8,6 +8,7 @@ from redis.exceptions import RedisError
 
 from . import india_chart_actions, india_tight_base_identity, market_archive, technical_v3
 from .india_chart_recovery import ChartRecovery
+from .og_setup_gate import MAX_PULLBACK_PCT, PULLBACK_SESSIONS, TREND_PULLBACK, pullback_depth_floor
 from .og_setup_gate import POLICY as SETUP_POLICY
 from .og_chart_advice import (
     CHANNEL_HISTORY_SESSIONS, POLICY, SETUPS, TIGHT_BASE, TIGHT_BASE_SESSIONS, TIGHT_BASE_WIDTH_SESSIONS, chart_summary,
@@ -44,9 +45,36 @@ def _contiguous_same_feed(history, schedule, coherent_adjusted=False):
     return rows[::-1]
 
 
+async def _verified_trend_rejections(db, exact, archive, schedule, decision, observed):
+    """Resolve only failures forced by actual exchange trades within the recent gate window."""
+    days = tuple(schedule)[-PULLBACK_SESSIONS:]
+    if len(days) < PULLBACK_SESSIONS:
+        return {}
+    bounds = {}
+    for listing in exact:
+        venue = listing.split(":", 1)[0]
+        history = archive.get(listing, {})
+        records = [row for day in days if (row := history.get(day)) and row["basis"] == "venue-raw"
+                   and row["url"] in market_archive.india_bar_sources(venue, day)]
+        prices, _ = technical_v3.normalise(records, days, (), decision.isoformat())
+        depth = pullback_depth_floor({day: row for day, row in prices.items() if row[4] and row[4] > 0}, days)
+        if depth is not None and depth > MAX_PULLBACK_PCT:
+            bounds[listing] = depth
+    covering = dict.fromkeys(bounds, (days[0], days[-1]))
+    ledgers = await market_archive.read_action_windows(db, exact, covering, observed, combine=True) if covering else {}
+    # The bound above used raw trades. A corporate action within this window
+    # would require a separate basis check before those prices can be compared.
+    return {listing: {"short_rejection": True, "reasons": ["Verified trades prove the pullback exceeds 10%."],
+                      "rejection_session_start": days[0], "rejection_session_end": days[-1],
+                      "pullback_depth_floor_pct": round(bounds[listing], 4),
+                      "action_sources": [{"url": url} for url in ledger["sources"]]}
+            for listing, ledger in ledgers.items() if not ledger["actions"]}
+
+
 async def archived_windows(db, market, identities, decision_cutoff, known_at, *, calendar_events=None, schedules=None,
                            gaps=None, private=None, cached_owner=None, cached_report=None, allow_short=False, allowed_feeds=None,
-                           required_sessions=CHANNEL_HISTORY_SESSIONS, decision_window=False, gap_details=None):
+                           required_sessions=CHANNEL_HISTORY_SESSIONS, decision_window=False, gap_details=None,
+                           trend_rejections=None):
     decision = market_archive.timestamp(decision_cutoff)
     observed = market_archive.timestamp(known_at)
     if not decision or not observed or observed < decision:
@@ -220,6 +248,12 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                     result[listing]["action_receipts"] = receipts
                 if sources := sorted({bar["url"] for bar in raw if bar.get("provider_verified")}):
                     result[listing]["history_sources"] = sources
+        if market == "india" and trend_rejections is not None:
+            incomplete = {key: isin for key, isin in exact.items()
+                          if len(result.get(key, {}).get("bars", ())) < required_sessions}
+            trend_rejections.update(await _verified_trend_rejections(
+                db, incomplete, archive, schedule, decision, observed,
+            ))
     return result
 
 
@@ -264,10 +298,13 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
 
         async def read(candidates, observed, private=None, use_cached=False):
             cache_args = {"cached_owner": owner, "cached_report": private_report} if use_cached else {}
+            trend_rejections = {} if recover and setup == TREND_PULLBACK else None
             windows = await archived_windows(db, "india", candidates, captured_at, observed, schedules=schedules,
                                              gaps=gaps, gap_details=gap_details if recover else None, allow_short=recover and setup in (None, TIGHT_BASE), private=private,
-                                             **cache_args)
+                                             trend_rejections=trend_rejections, **cache_args)
             state.record_windows(windows, setup)
+            for listing, evidence in (trend_rejections or {}).items():
+                state.decisions.setdefault(listing, evidence)
             return {key: isin for key, isin in candidates.items() if key not in state.decisions}
 
         # Evaluate every pending listing against saved evidence before choosing which can use network calls.
@@ -342,6 +379,8 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
                                                "normalized_sessions", "session_start", "session_end",
                                                "action_receipts", "action_sources", "listing_date",
                                                "listing_sources") if key in detail},
+                **{key: decision[key] for key in ("rejection_session_start", "rejection_session_end",
+                                                 "pullback_depth_floor_pct", "action_sources") if key in decision},
             })
     if private_report or (unresolved and archive_check):
         coverage["archive_check"] = {**archive_check, **private_report}
