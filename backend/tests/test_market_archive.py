@@ -139,6 +139,46 @@ async def test_india_tight_base_can_reject_a_verified_local_range_without_longer
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("close_price,has_action_window,unverified", [(76, True, 0), (101, True, 1), (76, False, 1)])
+async def test_india_trend_rechecks_sparse_verified_bars_without_admitting_short_history(
+    db_factory, monkeypatch, close_price, has_action_window, unverified,
+):
+    from app.domains.bottom_fishing import archive_readiness
+    from app.domains.scorecards import og_advice_sources
+    from app.domains.scorecards.og_setup_gate import TREND_DEPTH_REASON, TREND_PRICE_SESSIONS, TREND_PULLBACK
+
+    end = date(2026, 12, 11)
+    schedule = {day.isoformat(): day.isoformat() + "T15:30:00+05:30"
+                for day in (end - timedelta(days=offset) for offset in reversed(range(127)))}
+    capture = STAMP("2026-12-12T12:00:00+05:30")
+    recent = list(schedule)[-TREND_PRICE_SESSIONS:]
+    observations = {day: india_candle(INDIA, ISIN, day, schedule[day], capture.isoformat())
+                    for day in recent if day != recent[-3]}
+    observations[recent[-1]].update(open=close_price, low=close_price, close=close_price)
+    monkeypatch.setattr(archive_readiness, "archive_scope", AsyncMock(return_value=({"NSE": schedule}, None, None, None)))
+    resolution = {"exchange": "NSE", "symbol": "ENRIN", "isin": ISIN}
+    identities = {INDIA: ISIN}
+    receipts = []
+    async with db_factory.begin() as db:
+        await market_archive.store_bars(db, "india", identities, {INDIA: observations})
+        if has_action_window:
+            source = market_archive.nse_action_url(date.fromisoformat(recent[0]), end)
+            await market_archive.store_action_windows(db, identities, recent[0], recent[-1], {ISIN: []}, source, capture)
+        charts, coverage = await og_advice_sources.india_tight_base_assessment(
+            db, [(resolution, None, None)], capture, recover=True, allow_network=False,
+            setup=TREND_PULLBACK, resolved_receipts=receipts)
+    assert charts == {}
+    assert coverage["unverified"] == unverified
+    assert coverage.get("verified_short_window_rejections", 0) == 1 - unverified
+    if receipts:
+        assert receipts[0]["status"] == "short_window_rejected"
+        assert receipts[0]["reason_codes"] == [TREND_DEPTH_REASON]
+        assert receipts[0]["normalized_sessions"] == len(recent) - 1
+    else:
+        assert unverified == 1
+
+
+@pytest.mark.asyncio
 async def test_india_tight_base_reads_127_saved_sessions_on_the_split_adjusted_basis(db_factory, monkeypatch):
     from app.domains.bottom_fishing.archive_calendar import reviewed_events
     from app.domains.scorecards import india_tight_base_archive

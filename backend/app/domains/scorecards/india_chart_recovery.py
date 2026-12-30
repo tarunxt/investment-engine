@@ -7,7 +7,7 @@ from .og_chart_advice import (
     CHANNEL_HISTORY_SESSIONS, TIGHT_BASE, eligible_tight_base_channel, exceeds_tight_base_width,
     tight_base, tight_base_channel,
 )
-from .og_setup_gate import chart_gate
+from .og_setup_gate import TREND_PULLBACK, chart_gate, short_trend_rejection
 
 BATCH_SIZE = 100
 
@@ -42,6 +42,9 @@ class ChartRecovery:
 
     def record_windows(self, windows, setup):
         for listing, observation in windows.items():
+            if setup == TREND_PULLBACK and (proof := observation.get("trend_price_rejection")):
+                self.decisions[listing] = {"short_rejection": True, "reasons": proof}
+                continue
             bars = observation["bars"]
             if setup:
                 gate = chart_gate(setup, bars)
@@ -51,6 +54,9 @@ class ChartRecovery:
                     continue
                 if gate["status"] != "Unverified":
                     self.decisions[listing] = {"reasons": gate["reasons"]}
+                    continue
+                if setup == TREND_PULLBACK and (reasons := short_trend_rejection(bars)):
+                    self.decisions[listing] = {"short_rejection": True, "reasons": reasons}
                     continue
                 if setup != TIGHT_BASE or len(bars) >= CHANNEL_HISTORY_SESSIONS:
                     continue

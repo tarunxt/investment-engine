@@ -1,7 +1,10 @@
 """Regression and walk-forward fixtures for the shared India/US admission gate."""
 import unittest
 
-from app.domains.scorecards.og_setup_gate import chart_gate, SCANS
+from app.domains.scorecards.india_chart_recovery import ChartRecovery
+from app.domains.scorecards.og_setup_gate import (
+    SCANS, TREND_DEPTH_REASON, TREND_PRICE_SESSIONS, TREND_PULLBACK, chart_gate, sparse_trend_rejection,
+)
 from app.domains.scorecards.og_chart_advice import tight_base_channel
 from app.domains.scorecards.og_setup_replay import replay
 
@@ -45,6 +48,36 @@ class SetupGateTests(unittest.TestCase):
         self.check("trend-pullback", bars[:-1] + [candle(89)], "Does not fit")
         self.check("trend-pullback", bars[:-4] + [candle(101, volume=200)] * 4, "Does not fit")
         self.check("trend-pullback", bars[:-1] + [candle(102, volume=None)], "Fits")
+
+    def test_short_verified_trend_tail_proves_rejection_but_cannot_qualify(self):
+        fitting = dated(trend())
+        rejected = dated(trend()[:-1] + [candle(89)])
+        full_result = chart_gate(TREND_PULLBACK, rejected)
+        state = ChartRecovery()
+        state.record_windows({"fits": {"bars": fitting[-TREND_PRICE_SESSIONS:]},
+                              "rejected": {"bars": rejected[-TREND_PRICE_SESSIONS:]},
+                              "too_short": {"bars": rejected[-(TREND_PRICE_SESSIONS - 1):]}}, TREND_PULLBACK)
+        self.assertEqual(set(state.decisions), {"rejected"})
+        proof = state.decisions["rejected"]
+        self.assertTrue(proof["short_rejection"])
+        self.assertIn("Pullback is not a contained 3–10% correction.", proof["reasons"])
+        self.assertTrue(set(proof["reasons"]) <= set(full_result["reasons"]))
+
+    def test_sparse_trend_prices_can_prove_a_lower_bound_but_never_a_fit(self):
+        tail = dated(trend()[:-1] + [candle(89)])[-TREND_PRICE_SESSIONS:]
+        sessions = [day for day, _ in tail]
+        prices = dict(tail)
+        prices.pop(sessions[-3])
+        proof = sparse_trend_rejection(sessions, prices)
+        self.assertEqual(proof, [TREND_DEPTH_REASON])
+        state = ChartRecovery()
+        state.record_windows({"rejected": {"trend_price_rejection": proof}}, TREND_PULLBACK)
+        self.assertTrue(state.decisions["rejected"]["short_rejection"])
+
+        prices.pop(sessions[-1])
+        self.assertFalse(sparse_trend_rejection(sessions, prices))
+        complete_fit = dated(trend())[-TREND_PRICE_SESSIONS:]
+        self.assertFalse(sparse_trend_rejection([day for day, _ in complete_fit], dict(complete_fit)))
 
     def test_lower_channel_stable_and_breakdown(self):
         bars = base()

@@ -106,6 +106,14 @@ Recurring mandatory checks (every US rule capture and each release):
   the action ledger and a decision after publication, and test the pre- and
   post-event series. Do not generalize to other actions or infer factors from
   post-event prices. Incomplete 127-session or price/volume evidence stays open.
+- A Trend & Pullback price-rule failure can be recorded from a verified ending
+  21-session window. When an intermediate candle is missing, use observations
+  on their exact scheduled dates only to prove a lower bound on drawdown or
+  pullback depth. The decision candle and corporate-action coverage must be
+  verified. A bound above the existing 10% ceiling proves rejection. Passing
+  these checks still requires all 127 sessions and the normal scoring gates.
+  Keep the receipt separate from recovered six-month trading history and expose
+  its rejection reason under `chart.listing_outcome`.
 - US directory prefetch runs once per existing interval for each completed
   session, including the first opportunity after an early close. Retain the
   first fully validated and checksummed three-venue Nasdaq + SEC snapshot for

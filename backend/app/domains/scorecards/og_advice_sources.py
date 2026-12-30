@@ -9,6 +9,7 @@ from redis.exceptions import RedisError
 from . import india_chart_actions, india_tight_base_identity, market_archive, technical_v3
 from .india_chart_recovery import ChartRecovery
 from .og_setup_gate import POLICY as SETUP_POLICY
+from .og_setup_gate import TREND_PRICE_SESSIONS, TREND_PULLBACK, sparse_trend_rejection
 from .og_chart_advice import (
     CHANNEL_HISTORY_SESSIONS, POLICY, SETUPS, TIGHT_BASE, TIGHT_BASE_SESSIONS, TIGHT_BASE_WIDTH_SESSIONS, chart_summary,
     fit, setup_fit,
@@ -46,11 +47,16 @@ def _contiguous_same_feed(history, schedule, coherent_adjusted=False):
 
 async def archived_windows(db, market, identities, decision_cutoff, known_at, *, calendar_events=None, schedules=None,
                            gaps=None, private=None, cached_owner=None, cached_report=None, allow_short=False, allowed_feeds=None,
-                           required_sessions=CHANNEL_HISTORY_SESSIONS, decision_window=False, gap_details=None):
+                           required_sessions=CHANNEL_HISTORY_SESSIONS, decision_window=False, gap_details=None,
+                           trend_rejection=False):
     decision = market_archive.timestamp(decision_cutoff)
     observed = market_archive.timestamp(known_at)
     if not decision or not observed or observed < decision:
         return {}
+    trend_rejection = market == "india" and trend_rejection
+    lookbacks = (TIGHT_BASE_SESSIONS, TIGHT_BASE_WIDTH_SESSIONS) if allow_short else (
+        (TREND_PRICE_SESSIONS,) if trend_rejection else ())
+    shortest = min(lookbacks) if lookbacks else required_sessions
     if market == "india" and schedules is None and calendar_events is None:
         from .technical_sources import read_verified_calendar_events
 
@@ -74,6 +80,7 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
             continue
         if not schedule:
             continue
+        trend_days = list(schedule)[-TREND_PRICE_SESSIONS:] if trend_rejection else ()
         splits = {}
         options = {"include_feed": True} if market == "india" and allowed_feeds is not None else {}
         if market == "india" and gaps is not None:
@@ -87,8 +94,10 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                 dates = dict.fromkeys(exact, (next(iter(schedule)), next(reversed(schedule))))
             else:
                 dates = {listing: (rows[0][0], rows[-1][0]) for listing, rows in windows.items()
-                         if rows and (gaps is None or len(rows) >= (
-                             TIGHT_BASE_WIDTH_SESSIONS if allow_short else required_sessions))}
+                         if rows and (gaps is None or len(rows) >= shortest)}
+                if len(trend_days) == TREND_PRICE_SESSIONS:
+                    dates.update({listing: (trend_days[0], trend_days[-1])
+                                  for listing, rows in windows.items() if 0 < len(rows) < TREND_PRICE_SESSIONS})
             action_windows = await market_archive.read_action_windows(
                 db, exact, dates, observed, combine=gaps is not None or decision_window,
             )
@@ -104,9 +113,9 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                 await private.fill(exact, schedule, archive, action_windows, splits=splits)
                 observed = datetime.now(timezone.utc)
                 windows = {listing: _contiguous_same_feed(archive.get(listing, {}), schedule) for listing in exact}
-            if allow_short:
-                # A recent, verified window can rule out a base even when an older action interval is missing.
-                for size in (TIGHT_BASE_SESSIONS, TIGHT_BASE_WIDTH_SESSIONS):
+            if lookbacks:
+                # Recent action coverage can support rejection even when the full ledger is incomplete.
+                for size in lookbacks:
                     recent = {key: (rows[-size][0], rows[-1][0]) for key, rows in windows.items()
                               if key not in action_windows and len(rows) >= size}
                     recovered = await market_archive.read_action_windows(db, exact, recent, observed, combine=True)
@@ -127,8 +136,8 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                 if listing in action_windows:
                     action_windows[listing] = split.adjust_ledger(action_windows[listing])
         for listing, rows in windows.items():
+            raw_rows = archive.get(listing, {})
             if gap_details is not None:
-                raw_rows = archive.get(listing, {})
                 gap_details[listing] = {
                     "required_sessions": required_sessions, "calendar_sessions": len(schedule),
                     "contiguous_sessions": len(rows),
@@ -140,10 +149,23 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                 }
             if allowed_feeds is not None and rows and rows[-1][1].get("feed") not in allowed_feeds:
                 continue
+            if (trend_days and 0 < len(rows) < TREND_PRICE_SESSIONS
+                    and (ledger := action_windows.get(listing))):
+                latest = rows[-1][1]
+                comparable = [raw_rows[day] for day in trend_days if day in raw_rows
+                              and raw_rows[day].get("basis") == latest.get("basis")
+                              and raw_rows[day].get("feed") == latest.get("feed")]
+                prices, _ = technical_v3.normalise(comparable, trend_days, ledger["actions"], decision.isoformat())
+                if proof := sparse_trend_rejection(trend_days, prices):
+                    result[listing] = {"trend_price_rejection": proof}
+                    if gap_details is not None:
+                        gap_details[listing]["normalized_sessions"] = len(prices)
+                        gap_details[listing]["action_sources"] = [{"url": url} for url in ledger.get("sources", [])]
+                    continue
             if gaps is not None:
                 if len(rows) < required_sessions:
                     gaps[listing] = "bars"
-                    if not (allow_short and len(rows) >= TIGHT_BASE_WIDTH_SESSIONS and listing in action_windows):
+                    if not (lookbacks and len(rows) >= shortest and listing in action_windows):
                         continue
                 else:
                     gaps.pop(listing, None)
@@ -266,7 +288,7 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
             cache_args = {"cached_owner": owner, "cached_report": private_report} if use_cached else {}
             windows = await archived_windows(db, "india", candidates, captured_at, observed, schedules=schedules,
                                              gaps=gaps, gap_details=gap_details if recover else None, allow_short=recover and setup in (None, TIGHT_BASE), private=private,
-                                             **cache_args)
+                                             trend_rejection=recover and setup == TREND_PULLBACK, **cache_args)
             state.record_windows(windows, setup)
             return {key: isin for key, isin in candidates.items() if key not in state.decisions}
 
