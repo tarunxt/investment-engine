@@ -551,6 +551,120 @@ async def test_fresh_capture_timeout_freezes_missing_sibling_and_keeps_valid_cap
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("analysis_only", [False, True])
+async def test_terminal_india_capture_retry_appends_receipts_under_containment(audit_db, monkeypatch, analysis_only):
+    import csv
+    import io
+    from datetime import timedelta, timezone
+
+    import httpx
+    from fastapi import FastAPI, Response
+    from sqlalchemy import select
+
+    from app.core.recovery import RecoveryMiddleware
+    from app.domains.auth.dependencies import get_current_user
+    from app.domains.auth.models import ActivityLog
+    from app.domains.mails import scorecard_wakeup, tasks
+    from app.domains.mails.service import MAIL_PREFERENCES_ACTION, MAIL_PREFERENCES_RESOURCE_TYPE
+    from app.domains.runs.models import AutoRebalanceWorkflowEvent
+    from app.domains.scorecards import fresh_scan, gpt_csv_output, og_advice_sources, storage, workflow_screeners
+    from app.domains.scorecards.csv_scorecard_schema import CSV_HEADERS, EDITION_PREFIX
+    from app.infrastructure.database.session import get_async_db
+
+    monkeypatch.setenv("CREDX_RECOVERY_MODE", "1")
+    wakeups = []
+    monkeypatch.setattr(tasks.deliver_scorecard_wakeup, "delay", wakeups.append)
+    monkeypatch.setattr(scorecard_wakeup, "recipient", lambda user: "private-inbox@example.test" if user.id == OWNER.id else None)
+    monkeypatch.setattr(og_advice_sources, "india_tight_base_assessment", AsyncMock(return_value=(
+        {}, {"candidates": 0, "qualified": 0, "unverified": 0, "excluded": 0},
+    )))
+    app = FastAPI()
+    app.add_middleware(RecoveryMiddleware)
+    app.include_router(library.router)
+    app.include_router(gpt_csv_output.router)
+
+    async def db_session():
+        async with audit_db.sessions() as db:
+            yield db
+
+    app.dependency_overrides.update({get_async_db: db_session, get_current_user: lambda: OWNER})
+    now = datetime.now(timezone.utc)
+    scans = fresh_scan.screener_queries.PLAYBOOKS
+    original_ids = {}
+    async with audit_db.sessions() as db:
+        workflow_id = await workflow_screeners.workflow_id(db, OWNER.id, 42)
+        workflow = await db.get(storage.Workflow, workflow_id)
+        workflow.status = "failed"
+        workflow.completed_at = now - timedelta(hours=1)
+        if analysis_only:
+            workflow.side_effect_policy_json = {"version": 1, "mode": "analysis_only"}
+        db.add(ActivityLog(user_id=OWNER.id, action=MAIL_PREFERENCES_ACTION, resource_type=MAIL_PREFERENCES_RESOURCE_TYPE,
+                           details=json.dumps({"preferences": {scorecard_wakeup.PREFERENCE: True}})))
+        for index, scan in enumerate(scans, 1):
+            original = await storage.append(db, workflow_id, fresh_scan.KIND, f"{workflow_id}:{scan}", {
+                "scan": scan, "query": f"Current price > {index}",
+                "requested_at": (now - timedelta(hours=2)).isoformat(),
+                "capture_closed_at": workflow.completed_at.isoformat(),
+            })
+            original_ids[scan] = original.id
+        failures = {scan: {"id": identifier, "status": "failed"} for scan, identifier in original_ids.items()}
+        db.add(ActivityLog(user_id=OWNER.id, resource_id=workflow_id, action=workflow_screeners.BATCH,
+                           details=json.dumps({"screen_ids": list(scans), "capture_failures": failures})))
+        await db.commit()
+
+    route = "/runs/scorecards/india/screeners/workflow/42"
+    retry = {"screen_ids": "retry-expired-captures"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.post(route, json={**retry, "auto_partial_merge": True})).status_code == 422
+        response = await client.post(route, json=retry)
+        assert response.status_code == 202, response.text
+        requests = response.json()["waiting"]
+        assert {item["scan"] for item in requests} == set(scans)
+        assert all(item["sequence"] == 42 and item["request_id"] != original_ids[item["scan"]] for item in requests)
+        assert [item["query"] for item in requests] == [f"Current price > {i}" for i in range(1, 4)]
+        assert (await client.post(route, json=retry)).json() == response.json()
+        assert len(wakeups) == (0 if analysis_only else 1)
+
+        async with audit_db.sessions() as db:
+            assert await fresh_scan.pending(db, OWNER.id) == requests
+            assert await fresh_scan.pending(db, OTHER.id) == []
+            with pytest.raises(HTTPException, match="no longer waiting"):
+                await fresh_scan.validate_publication(db, OWNER.id, "tight-base", original_ids["tight-base"], now)
+            with pytest.raises(HTTPException, match="after this run requested"):
+                await fresh_scan.validate_publication(db, OWNER.id, requests[0]["scan"], requests[0]["request_id"], now)
+
+        data = io.StringIO(newline="")
+        csv.writer(data).writerow(CSV_HEADERS)
+        output2 = "/runs/scorecards/india/gpt-output-2"
+        for item in requests:
+            captured = datetime.now(timezone.utc)
+            result = await client.post(output2, params={"scan": item["scan"]}, json={
+                "filename": f"{EDITION_PREFIX}{captured:%Y-%m-%d-%H%M%S}.csv",
+                "content": base64.b64encode(data.getvalue().encode()).decode(),
+                "request_id": item["request_id"], "empty_as_of": captured.isoformat(),
+            })
+            assert result.status_code == 201, result.text
+            saved = result.json()
+            assert saved["workflow_sequence"] == 42 and saved["retry_of_request_id"] == original_ids[item["scan"]]
+            assert saved["request_id"] == item["request_id"] and saved["records"] == 0
+            assert saved["parameters"] == 33 and saved["query"] == item["query"]
+            assert (await client.get(output2, params={"scan": item["scan"]})).json()[0]["id"] == saved["id"]
+
+        assert (await client.post(route, json=retry)).json() == {"waiting": [], "published": 3}
+    async with audit_db.sessions() as db:
+        assert await fresh_scan.pending(db, OWNER.id) == []
+        assert await workflow_screeners.read_runs(42, db, OWNER) == failures
+        assert (await db.get(storage.Workflow, workflow_id)).status == "failed"
+        assert len(wakeups) == (0 if analysis_only else 1)
+        recovery_events = (await db.scalars(select(AutoRebalanceWorkflowEvent).where(
+            AutoRebalanceWorkflowEvent.workflow_id == workflow_id,
+            AutoRebalanceWorkflowEvent.event_type == "fresh_scan.recovery_requested",
+        ))).all()
+        assert len(recovery_events) == len(scans)
+        assert {event.details["retry_of_request_id"] for event in recovery_events} == set(original_ids.values())
+
+
+@pytest.mark.anyio
 async def test_portfolio_csv_archive_preserves_every_row_and_is_isolated(audit_db, monkeypatch):
     import httpx
     from fastapi import FastAPI

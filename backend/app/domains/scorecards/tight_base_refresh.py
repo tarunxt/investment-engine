@@ -43,6 +43,8 @@ def coverage_for(upload):
 
 
 def repairable(upload):
+    if upload.get("retry_of_request_id"):
+        return False
     coverage = coverage_for(upload)
     supported = (upload.get("tight_base_policy") == TIGHT_BASE_CHANNEL_POLICY
                  or upload.get("setup_policy") == SETUP_POLICY and scoped_scan(upload) in SCANS)

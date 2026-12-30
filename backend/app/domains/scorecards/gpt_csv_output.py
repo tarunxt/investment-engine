@@ -319,11 +319,14 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
             await db.commit()
             return latest
         if request_id:
-            from .fresh_scan import validate_publication
+            from . import fresh_scan
 
-            request = await validate_publication(db, owner, scan, request_id, as_of, details=True)
+            request = await fresh_scan.validate_publication(db, owner, scan, request_id, as_of, details=True)
             query = request.get("query")
             summary.update(request_id=request_id, scan=scan, query=query)
+            if request.get("retry_of_request_id"):
+                summary.update(retry_of_request_id=request["retry_of_request_id"],
+                               workflow_sequence=request["workflow_sequence"])
             setup = scan if request.get("setup_policy") == SETUP_POLICY and scan in REQUIREMENTS else None
             if scan == TIGHT_BASE or setup:
                 from .india_chart_recovery import ChartRecovery
@@ -353,7 +356,7 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
                 if same_upload(latest, digest, request_id, as_of):
                     await db.commit()
                     return latest
-                await validate_publication(db, owner, scan, request_id, as_of)
+                await fresh_scan.validate_publication(db, owner, scan, request_id, as_of)
                 summary.update(valid=coverage["qualified"], chart_checked_at=datetime.now(timezone.utc).isoformat())
                 if scan == TIGHT_BASE:
                     summary.update(tight_base_policy=TIGHT_BASE_CHANNEL_POLICY, tight_base_coverage=coverage,
@@ -373,6 +376,11 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
         summary["chart_recovery_pending"] = True
     record = add(db, owner, market, scope, "upload", summary, request_id)
     await db.flush()
+    if request_id and summary.get("retry_of_request_id"):
+        from . import storage
+
+        recovery = await storage.lookup(db, owner, "india", fresh_scan.RECOVERY_KIND, request_id)
+        fresh_scan.record_upload(db, recovery, {**summary, "id": record.id})
     add(db, owner, market, scope, "raw", {
         "content": body.content, "name_column": name_column, "charts": charts, "warnings": warnings,
         "resolutions": resolutions, "directory_warnings": directory_warnings, "verified_empty": not rows,

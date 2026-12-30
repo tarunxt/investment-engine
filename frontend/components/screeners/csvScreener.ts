@@ -5,7 +5,8 @@ import type { apiService } from "@/services/api";
 export type CsvScope = { market: "india" | "us"; strategy: Strategy };
 export type CsvClient = Pick<typeof apiService, "get" | "post">;
 export type PortfolioCsvUpload = { id: number; filename: string; uploaded_at: string; source: string; records: number;
-  request_id?: number; query?: string; valid?: number; parameters?: number; data_as_of?: string; duration_seconds?: number };
+  request_id?: number; query?: string; valid?: number; parameters?: number; data_as_of?: string; duration_seconds?: number;
+  workflow_sequence?: number; retry_of_request_id?: number };
 export type PortfolioCsvReference = Pick<PortfolioCsvUpload, "filename" | "records"> & { portfolio_upload_id?: number };
 export type TightBaseGapReason = "calendar" | "bars" | "actions" | "basis_or_volume";
 export type TightBaseCoverage = {

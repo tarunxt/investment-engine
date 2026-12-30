@@ -34,7 +34,7 @@ MAX_FIELDS = 160
 # Receipts may contain dates, listing identity, structured codes and counters;
 # arbitrary strings, full request/response payloads, prompts and holdings do not
 # belong in this ledger. Never use user-derived keys as a general log field.
-_NUMERIC = frozenset("""workflow_id sequence record_id capture_id revision_id snapshot_id request_id upload_id
+_NUMERIC = frozenset("""workflow_id sequence record_id capture_id revision_id snapshot_id request_id upload_id retry_of_request_id
 base_revision_id final_id csv_id csv_valid_rows job_id run_id job_attempt attempt listings holdings rows
 qualified unverified excluded candidates universe coverage_count coverage_truncated latency_ms http_status
 duration_ms archive_rows_inserted session_files_needed session_files_used session_files_attempted

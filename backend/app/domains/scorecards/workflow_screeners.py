@@ -1,9 +1,10 @@
 """Freeze and enqueue the non-model screeners installed for one workflow."""
 import json
 from datetime import datetime, timezone
+from typing import Literal
 
 from .universe import utc
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy import select
@@ -29,6 +30,12 @@ class ScreenSelection(BaseModel):
     screen_ids: list[ScreenerId] | None = None
     us_rule_capture: bool = False
     auto_partial_merge: bool = False
+
+
+class CaptureRetry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # Older API versions reject this value instead of starting ordinary dispatch.
+    screen_ids: Literal["retry-expired-captures"]
 
 
 async def workflow_id(db, owner, sequence, portfolio="india"):
@@ -167,7 +174,11 @@ async def read_us_runs(sequence: int, db=Depends(get_async_db), user=Depends(get
 
 @router.post("/workflow/{sequence}", status_code=202)
 async def start_runs(sequence: int, request: Request, db=Depends(get_async_db), user=Depends(get_current_user),
-                     body: ScreenSelection | None = None):
+                     body: ScreenSelection | CaptureRetry | None = None):
+    if isinstance(body, CaptureRetry):
+        result = await fresh_scan.retry_expired(db, user, sequence)
+        await db.commit()
+        return result
     return await start_workflow_runs(sequence, request, db, user, body, "india")
 
 
