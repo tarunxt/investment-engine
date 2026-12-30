@@ -6,7 +6,7 @@ from datetime import datetime
 _DEMERGERS = {
     ("NSE:TRIVENI", "INE256C01024"): (
         "2026-07-22", "2026-08-04T00:00:00+05:30", 0.866,
-        "https://www.bseindia.com/xml-data/corpfiling/AttachLive/d38d3d13-8bda-4c44-9287-9b55d5ca94ea.pdf",
+        "https://nsearchives.nseindia.com/corporate/TRIVENI_03082026144221_COST_OF_ACQUISITION_TPTL.pdf",
         "https://niftyindices.com/Press_Release/ind_prs17072026.pdf",
     ),
 }
