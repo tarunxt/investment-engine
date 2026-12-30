@@ -38,11 +38,12 @@ def summarize(factors, hard_issue=None):
                          "Bullish" if score <= 80 else "Extremely bullish"}
 
 
-def normalise(records, sessions, actions, cutoff):
-    """Use raw venue bars on a common split/bonus basis; invalidate conflicted sessions."""
+def normalise(records, sessions, actions, cutoff, *, price_factors=None):
+    """Normalize split/bonus units and any verified chart-only price factors."""
     prices, faults = {}, {}
     allowed = set(sessions)
     end = datetime.fromisoformat(cutoff)
+    price_factors = price_factors or {}
     for item in records:
         if not isinstance(item, Mapping) or item.get("kind") != "daily_bar":
             continue
@@ -64,15 +65,23 @@ def normalise(records, sessions, actions, cutoff):
             if vol is not None and (not math.isfinite(vol) or vol < 0):
                 vol = None
             ratio = 1.
+            price_factor = 1.
             for action in actions:
                 if day < action["date"] <= sessions[-1]:
+                    if action["date"] in price_factors:
+                        factor = price_factors[action["date"]]
+                        if (item.get("basis") != "venue-raw" or action.get("multiplier") is not None
+                                or not math.isfinite(factor) or not 0 < factor <= 1):
+                            raise ValueError("Corporate action price basis unresolved")
+                        price_factor *= factor
+                        continue
                     multiplier = float(action.get("multiplier") or 0)
                     if not math.isfinite(multiplier) or multiplier <= 0 or item.get("basis") == "unverified-provider":
                         raise ValueError("Corporate action price basis unresolved")
                     ratio *= multiplier
             if not math.isfinite(ratio) or ratio <= 0:
                 raise ValueError("Corporate action price basis unresolved")
-            adjusted = (op/ratio, hi/ratio, lo/ratio, cl/ratio)
+            adjusted = tuple(price * price_factor / ratio for price in (op, hi, lo, cl))
             if not all(math.isfinite(value) and value > 0 for value in adjusted):
                 raise ValueError("Corporate action price basis unresolved")
             volume = None if vol is None else vol * ratio

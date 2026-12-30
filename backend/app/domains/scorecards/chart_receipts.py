@@ -29,9 +29,10 @@ def archive_attempt_key(venue, day):
     return f"tech3:bar-attempt:v1:{venue}:{day}"
 
 
-def fair_ready_dates(planned, deferred, empty, attempts, now_ms, *, preferred=()):
+def fair_ready_dates(planned, deferred, empty, attempts, now_ms, *, preferred=(), cached=()):
     """Retain cooldowns, but give every pending session a turn before retries."""
     preferred = set(preferred)
+    cached = set(cached)
 
     def recency(value):
         try:
@@ -41,9 +42,9 @@ def fair_ready_dates(planned, deferred, empty, attempts, now_ms, *, preferred=()
         return stamp if 0 < stamp <= now_ms else 0
 
     ready = [(item, recency(stamp)) for item, wait, negative, stamp in
-             zip(planned, deferred, empty, attempts, strict=True) if not wait and not negative]
+             zip(planned, deferred, empty, attempts, strict=True) if not negative and (not wait or item in cached)]
     # Stable sort preserves the caller's chart-completion priority among ties.
-    return [item for item, _ in sorted(ready, key=lambda pair: (pair[0] not in preferred, pair[1]))]
+    return [item for item, _ in sorted(ready, key=lambda pair: (pair[0] not in preferred, pair[0] not in cached, pair[1]))]
 
 
 def start_attempt(url):

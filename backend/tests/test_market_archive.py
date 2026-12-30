@@ -1,6 +1,8 @@
+from base64 import b64encode
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from email.utils import format_datetime
+from gzip import compress
 from io import BytesIO
 import json
 from types import SimpleNamespace
@@ -210,6 +212,7 @@ async def test_india_tight_base_reads_127_saved_sessions_on_the_split_adjusted_b
         actions = AsyncMock(return_value=([{"isin": identities[missing],
             "exDate": date.fromisoformat(split).strftime("%d-%b-%Y"), "subject": "Face Value Split from Rs. 10 to Rs. 5"}], source))
         monkeypatch.setattr(india_tight_base_archive, "redis_client", cache)
+        monkeypatch.setattr(india_tight_base_archive, "cached_archive_dates", AsyncMock(return_value=set()))
         monkeypatch.setattr(india_tight_base_archive.closing_market, "download", download)
         monkeypatch.setattr(india_tight_base_archive, "nse_listing_dates", AsyncMock(return_value={fresh: dates[-20]}))
         monkeypatch.setattr(technical_sources, "fetch_nse_action_window", actions)
@@ -315,6 +318,77 @@ async def test_bar_repair_moves_past_failed_dates_within_the_request_cap(monkeyp
     assert second["session_files_used"] == 1
     assert [call.args[3] for call in fetch.await_args_list] == list(days)
     assert market_archive.store_bars.await_args.args[-1] == {INDIA: {days[1]: {"close": 100}}}
+
+
+@pytest.mark.asyncio
+async def test_repair_uses_retained_bse_file_for_historical_isin_during_network_cooldown(monkeypatch, db_factory):
+    from app.domains.scorecards import india_tight_base_archive as repair, india_tight_base_identity as identity
+
+    listing, date_with_archive, missing = "BSE:JOJO", "2026-09-11", "2026-09-10"
+    transition = identity.SPLITS[listing]
+    now = STAMP("2026-12-29T16:00:00+05:30")
+    schedule = {day: day + "T15:30:00+05:30" for day in (missing, date_with_archive, transition.effective)}
+    official = market_archive.bse_bar_csv_url(date_with_archive)
+    raw = ("TradDt,ISIN,TckrSymb,OpnPric,HghPric,LwPric,ClsPric,TtlTradgVol\n"
+           f"{date_with_archive},{transition.previous_isin},JOJO,200,220,190,210,450\n").encode()
+    monkeypatch.setattr(repair, "MAX_DATES_PER_CHECK", 1)
+    monkeypatch.setattr(repair, "nse_listing_dates", AsyncMock(return_value={}))
+    download = AsyncMock(side_effect=AssertionError("Available archives take priority"))
+    monkeypatch.setattr(repair.closing_market, "venue_archive_download", download)
+
+    async with FakeRedis() as redis, db_factory.begin() as db:
+        @asynccontextmanager
+        async def cache():
+            yield redis
+
+        monkeypatch.setattr(repair, "redis_client", cache)
+        await redis.set(repair.cache_file_key("BSE", date_with_archive), json.dumps({
+            "url": official, "received_at": now.isoformat(), "gzip": b64encode(compress(raw)).decode(),
+        }))
+        await redis.set(f"tech3:bar-retry:BSE:{date_with_archive}", "1")
+        exact = {listing: transition.new_isin}
+        report = await repair.repair_india_tight_base_archive(db, exact, {"BSE": schedule}, {}, now)
+        restored = await identity.read_bars(db, exact, schedule, now, {listing: transition})
+
+    download.assert_not_awaited()
+    assert report["session_files_attempted"] == report["session_files_used"] == 1
+    assert report["session_file_receipts"][0]["cache"] == "hit"
+    assert restored[listing][date_with_archive]["close"] == 210
+    assert set(restored[listing]) == {date_with_archive}
+
+
+@pytest.mark.asyncio
+async def test_chart_uses_published_triveni_price_basis_without_adjusting_volume(db_factory):
+    from app.domains.runs.log_safety import safe_details
+    from app.domains.scorecards.og_advice_sources import archived_windows
+
+    listing, isin = "NSE:TRIVENI", "INE256C01024"
+    days = ("2026-07-21", "2026-07-22", "2026-07-23")
+    schedule = {day: day + "T15:30:00+05:30" for day in days}
+    decision = STAMP("2026-12-29T16:00:00+05:30")
+    event = {"date": days[1], "kind": "Demerger", "multiplier": None}
+    source = market_archive.nse_action_url(*(date.fromisoformat(day) for day in (days[0], days[-1])))
+    original = {day: india_candle(listing, isin, day, close, close) for day, close in schedule.items()}
+    identities = {listing: isin}
+    async with db_factory.begin() as db:
+        await market_archive.store_bars(db, "india", identities, {listing: original})
+        await market_archive.store_action_windows(db, identities, days[0], days[-1], {isin: [event]}, source,
+                                                  STAMP(schedule[days[-1]]))
+        opts = {"schedules": {"NSE": schedule}, "required_sessions": len(days)}
+        details = {}
+        windows = await archived_windows(db, "india", identities, decision, decision, gaps={}, gap_details=details, **opts)
+        early = await archived_windows(db, "india", identities, STAMP(schedule[days[-1]]), decision, gaps={}, **opts)
+
+    bars = dict(windows[listing]["bars"])
+    expected_pre = tuple(original[days[0]][field] * 0.866 for field in ("open", "high", "low", "close"))
+    assert bars[days[0]] == pytest.approx((*expected_pre, 30))
+    assert bars[days[1]][3:] == (102, 30)
+    assert details[listing]["normalized_sessions"] == len(days)
+    audit = safe_details({"listing_coverage": [details[listing]]})["listing_coverage"][0]
+    assert audit["action_receipts"][0]["price_factor"] == 0.866
+    assert audit["action_receipts"][0]["volume_factor"] == 1
+    assert any(source["url"].endswith("_COST_OF_ACQUISITION_TPTL.pdf") for source in audit["action_sources"])
+    assert days[0] not in dict(early[listing]["bars"])
 
 
 @pytest.mark.asyncio

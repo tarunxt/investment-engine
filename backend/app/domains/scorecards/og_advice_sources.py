@@ -6,7 +6,7 @@ import logging
 
 from redis.exceptions import RedisError
 
-from . import india_tight_base_identity, market_archive, technical_v3
+from . import india_chart_actions, india_tight_base_identity, market_archive, technical_v3
 from .india_chart_recovery import ChartRecovery
 from .og_setup_gate import POLICY as SETUP_POLICY
 from .og_chart_advice import (
@@ -155,7 +155,11 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                 continue
             days, raw = zip(*rows, strict=True)
             basis = actions["actions"] if market == "india" else ()
-            prices, faults = technical_v3.normalise(raw, days, basis, decision.isoformat())
+            receipt = None
+            if market == "india" and gaps is not None and raw[-1].get("basis") == "venue-raw":
+                receipt = india_chart_actions.demerger_price_receipt(listing, exact[listing], days, basis, decision)
+            factors = {receipt["session"]: receipt["price_factor"]} if receipt else None
+            prices, faults = technical_v3.normalise(raw, days, basis, decision.isoformat(), price_factors=factors)
             session, last = rows[-1]
             if gap_details is not None:
                 gap_details[listing]["normalized_sessions"] = len(prices)
@@ -170,7 +174,7 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                 if market == "india" and faults:
                     action_receipts = []
                     for action in basis:
-                        if action.get("multiplier") is not None:
+                        if action.get("multiplier") is not None or (receipt and action["date"] == receipt["session"]):
                             continue
                         kind = str(action.get("kind", "")).lower()
                         action_kind = ("rights" if "rights" in kind else "demerger" if "demerger" in kind
@@ -179,6 +183,10 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                                                 "action_kind": action_kind})
                     gap_details[listing]["action_receipts"] = action_receipts
                     gap_details[listing]["action_sources"] = [{"url": url} for url in actions.get("sources", [])]
+                if receipt:
+                    gap_details[listing].setdefault("action_receipts", []).append(receipt)
+                    gap_details[listing]["action_sources"] = [{"url": url} for url in
+                        dict.fromkeys([*actions["sources"], *receipt["sources"]])]
                 if split := splits.get(listing):
                     for step in split.steps():
                         if step.effective in schedule:
@@ -203,6 +211,9 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                 result[listing].update(basis=last["basis"], feed=last.get("feed"), session_times=schedule)
             if market == "india" and gaps is not None:
                 result[listing]["action_sources"] = actions["sources"]
+                if receipt:
+                    result[listing]["action_sources"] = list(dict.fromkeys([*actions["sources"], *receipt["sources"]]))
+                    result[listing]["action_receipts"] = [receipt]
                 if sources := sorted({bar["url"] for bar in raw if bar.get("provider_verified")}):
                     result[listing]["history_sources"] = sources
     return result
