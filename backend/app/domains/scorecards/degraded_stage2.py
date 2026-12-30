@@ -491,6 +491,7 @@ async def recover(db, user, workflow):
     # Explicitly a new research observation, not the original run completion.
     # All stock/parameter sources remain fixed by the source receipts above.
     cutoff = now
+    prior_identity = manifest.get("pre_run_identity")
     replay = manifest.get("retrospective_identity")
     reason = BLOCKER
     missing_count = sum(row["status"] == "missing" for row in receipt.values())
@@ -501,6 +502,9 @@ async def recover(db, user, workflow):
         reason += " · Holdings-only saved-input review; no usable screener output"
     if source_only:
         reason += f" · Candidate-only saved-source review; holdings and cash unknown: {holdings_reason}"
+    if prior_identity:
+        reason += (f" · {len(prior_identity['receipts'])} held identities corroborated by official identity-only "
+                   "evidence available at Stage 1 capture")
     if replay:
         observations = sorted({proof["observed_at"] for proof in replay["receipts"].values()})
         reason += (f" · {len(replay['receipts'])} held identities corroborated by a separate "
@@ -517,6 +521,7 @@ async def recover(db, user, workflow):
                         "snapshot_provenance": holdings_reason if source_only else "Exact completed Stage 1 receipt; not a new broker import",
                         "holdings_available": not source_only,
                         **({"rejected_holdings_receipt": rejected_holdings} if rejected_holdings else {}),
+                        **({"pre_run_identity": prior_identity} if prior_identity else {}),
                         **({"retrospective_identity": replay} if replay else {}),
                         "successful": sum(row["status"] in SUCCESS for row in receipt.values()),
                         "failed": sum(row["status"] == "failed" for row in receipt.values()),

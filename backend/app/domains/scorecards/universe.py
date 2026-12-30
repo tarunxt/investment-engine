@@ -168,7 +168,7 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
             raise HTTPException(422, f"Swing job {job.id} has no readable recommendations")
         swing_sources.append((run, job, source))
 
-    identity_sources, replay_receipts = {}, {}
+    identity_sources, prior_receipts, replay_receipts = {}, {}, {}
     if not india:
         from .us_merge_identity import normalized_key
 
@@ -187,11 +187,18 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
             # override known identities, or refresh providers from this path.
             missing_held = {key for key in held if resolve_listing(key, registry)[1].startswith("unresolved:")}
             if allow_retrospective_identity and missing_held and workflow.completed_at:
-                from .us_official_identity import retrospective_identity_rows
+                from .us_official_identity import pre_run_identity_rows, retrospective_identity_rows
 
-                replay_rows = await retrospective_identity_rows(
-                    datetime.now(timezone.utc), utc(workflow.completed_at),
-                    {symbol for _, symbol in missing_held})
+                now, completed_at = datetime.now(timezone.utc), utc(workflow.completed_at)
+                prior_rows = await pre_run_identity_rows(now, utc(snap.captured_at), completed_at,
+                                                         {symbol for _, symbol in missing_held})
+                prior_sources = admit_verified_inputs(registry, missing_held, prior_rows,
+                                                      "Official identity cache observed before Stage 1 capture")
+                identity_sources.update(prior_sources)
+                prior_receipts = {row["identity"]["instrument"]: row["identity_proof"]
+                                  for row in prior_rows if row["identity"]["instrument"] in prior_sources}
+                missing_held = {key for key in missing_held if resolve_listing(key, registry)[1].startswith("unresolved:")}
+                replay_rows = await retrospective_identity_rows(now, completed_at, {symbol for _, symbol in missing_held})
                 replay_sources = admit_verified_inputs(registry, missing_held, replay_rows,
                     "Retrospective official cached identity (not original-run proof)")
                 identity_sources.update(replay_sources)
@@ -315,6 +322,9 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
             **({"holdings_reconciliation": "unavailable", "analysis_only": True} if source_only else {}),
             **({"snapshot_selection": "latest"} if latest else {}),
             **({"identity_coverage": identity_coverage} if not india else {}),
+            **({"pre_run_identity": {"snapshot_at": captured.isoformat(),
+                "mode": "analysis-only; separately dated official identity evidence",
+                "receipts": prior_receipts}} if prior_receipts else {}),
             **({"retrospective_identity": {"original_completed_at": utc(workflow.completed_at).isoformat(),
                 "mode": "analysis-only; current identity corroboration, not historical proof",
                 "receipts": replay_receipts}} if replay_receipts else {}),

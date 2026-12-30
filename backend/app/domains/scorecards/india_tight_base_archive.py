@@ -429,7 +429,7 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
         log.info("Tight Base public history coordination is unavailable", exc_info=True)
         return {**report, "actions": "Public archive coordination unavailable"}
 
-    histories, previous = {}, {}
+    histories, previous = {}, defaultdict(dict)
     received = 0
     failures = Counter()
     for source, outcome in zip(tasks, outcomes, strict=True):
@@ -461,10 +461,14 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
                 _, day = source
                 for listing, row in rows.items():
                     split = splits.get(listing)
-                    target = previous if split and day < split.effective else histories
+                    identity = split.isin_on(day) if split else identities[listing]
+                    target = histories
+                    if identity != identities[listing]:
+                        vintage = [step.previous_isin for step in reversed(split.steps())].index(identity)
+                        target = previous[vintage]
                     target.setdefault(listing, {})[day] = row
     report["archive_rows_inserted"] = await market_archive.store_bars(db, "india", identities, histories)
-    if previous:
+    for history in previous.values():
         report["archive_rows_inserted"] += await market_archive.store_bars(
-            db, "india", {key: splits[key].previous_isin for key in previous}, previous)
+            db, "india", {key: next(iter(rows.values()))["isin"] for key, rows in history.items()}, history)
     return {**report, "session_files_used": received, "session_file_failures": dict(failures)}

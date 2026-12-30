@@ -180,12 +180,13 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                     gap_details[listing]["action_receipts"] = action_receipts
                     gap_details[listing]["action_sources"] = [{"url": url} for url in actions.get("sources", [])]
                 if split := splits.get(listing):
-                    gap_details[listing].setdefault("action_receipts", []).append({
-                        "session": split.effective, "reason": "verified_isin_transition", "action_kind": "split",
-                        "previous_isin": split.previous_isin, "isin": split.new_isin, "multiplier": split.multiplier,
-                    })
-                    gap_details[listing]["action_sources"] = [{"url": url} for url in dict.fromkeys([
-                        *actions.get("sources", []), *split.sources])]
+                    for step in split.steps():
+                        if step.effective in schedule:
+                            gap_details[listing].setdefault("action_receipts", []).append({
+                                "session": step.effective, "reason": "verified_isin_transition", "action_kind": "split",
+                                "previous_isin": step.previous_isin, "isin": step.new_isin, "multiplier": step.multiplier,
+                            })
+                    gap_details[listing]["action_sources"] = [{"url": url} for url in actions.get("sources", [])]
             if session not in prices or prices[session][4] == 0:
                 if gaps is not None and len(rows) >= required_sessions:
                     gaps[listing] = "basis_or_volume"

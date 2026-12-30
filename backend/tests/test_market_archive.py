@@ -368,16 +368,18 @@ async def test_tight_base_reads_and_retains_the_official_uncompressed_bse_archiv
 
 
 @pytest.mark.asyncio
-async def test_partial_bse_indicator_recovery_reads_the_verified_exchange_feed(db_factory, monkeypatch):
+@pytest.mark.parametrize("bar_sessions,action_sessions", [(50, 50), (80, 50), (80, 49)])
+async def test_partial_bse_indicator_recovery_reads_the_verified_exchange_feed(db_factory, monkeypatch,
+                                                                              bar_sessions, action_sessions):
     from app.domains.bottom_fishing import archive_readiness
     from app.domains.scorecards import india_run_technicals as technicals
     from app.domains.scorecards.csv_scorecard_schema import INPUTS
 
     listing, isin = "BSE:ABCAPITAL", "INE674K01013"
     cutoff = datetime.now(timezone.utc) - timedelta(days=1)
-    schedule = technical_sources.session_calendar(cutoff, "BSE", [], 50)
-    assert len(schedule) == 50
-    start, end = next(iter(schedule)), next(reversed(schedule))
+    schedule = technical_sources.session_calendar(cutoff, "BSE", [], bar_sessions)
+    assert len(schedule) == bar_sessions
+    start, end = list(schedule)[-action_sessions], next(reversed(schedule))
     observations = {day: india_candle(listing, isin, day, close, (STAMP(close) + timedelta(minutes=30)).isoformat())
                     for day, close in schedule.items()}
     manifest = {"market": "india", "sequence": 367, "stocks": [{"listing": listing, "isin": isin}]}
@@ -389,16 +391,47 @@ async def test_partial_bse_indicator_recovery_reads_the_verified_exchange_feed(d
     monkeypatch.setattr(httpx.AsyncClient, "send", network)
 
     async with db_factory.begin() as db:
-        assert await market_archive.store_bars(db, "india", {listing: isin}, {listing: observations}) == 50
+        assert await market_archive.store_bars(db, "india", {listing: isin}, {listing: observations}) == bar_sessions
         source = market_archive.nse_action_url(date.fromisoformat(start), date.fromisoformat(end))
         assert await market_archive.store_action_windows(db, {listing: isin}, start, end, {isin: []}, source, cutoff) == 1
         repaired, reasons = await technicals.recover_partial_indicators(db, manifest, rows, cutoff.isoformat())
+    network.assert_not_awaited()
+    if action_sessions < 50:
+        assert repaired == rows
+        assert "Corporate-action coverage" in reasons[listing]
+        return
     assert reasons == {}
     assert repaired[listing]["values"][technicals.POSITIONS["current price"]] == 99
     assert repaired[listing]["values"][technicals.POSITIONS["dma 50"]] == 102
     assert repaired[listing]["values"][technicals.POSITIONS["rsi"]] == 50
     assert repaired[listing]["technical_backfill"]["listing"] == listing
-    network.assert_not_awaited()
+    assert repaired[listing]["technical_backfill"]["first_session"] == start
+
+
+@pytest.mark.asyncio
+async def test_india_archive_preserves_all_share_bases_across_successive_verified_splits(db_factory):
+    from app.domains.scorecards import india_tight_base_identity, technical_v3
+
+    listing = "BSE:JOJO"
+    split = india_tight_base_identity.SPLITS[listing]
+    schedule = {day: f"{day}T15:30:00+05:30" for day in ("2026-08-06", "2026-08-07", "2026-12-11")}
+    checked = STAMP("2026-12-12T18:00:00+05:30")
+    identities = ("INE312M01016", "INE312M01024", "INE312M01032")
+    async with db_factory.begin() as db:
+        for (day, close), isin, price in zip(schedule.items(), identities, (100, 50, 10), strict=True):
+            raw = india_candle(listing, isin, day, close, (STAMP(close) + timedelta(minutes=30)).isoformat())
+            raw.update(dict.fromkeys(("open", "high", "low", "close"), price))
+            assert await market_archive.store_bars(db, "india", {listing: isin}, {listing: {day: raw}}) == 1
+        verified = {listing: split.new_isin}
+        transitions = india_tight_base_identity.split_transitions(verified, schedule)
+        bars = await india_tight_base_identity.read_bars(db, verified, schedule, checked, transitions)
+        assert [bars[listing][day]["isin"] for day in schedule] == list(identities)
+        assert [india_tight_base_identity.archive_identities_on(verified, schedule, day)[listing]
+                for day in schedule] == list(identities)
+        ledger = split.adjust_ledger({"actions": [], "sources": []})
+        normalized, errors = technical_v3.normalise(bars[listing].values(), list(schedule), ledger["actions"], checked.isoformat())
+        assert not errors
+        assert [normalized[day][3] for day in schedule] == [10, 10, 10]
 
 
 @pytest.mark.asyncio
