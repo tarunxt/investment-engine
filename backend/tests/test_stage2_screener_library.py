@@ -1391,16 +1391,18 @@ async def test_india_chart_recovery_pins_a_verified_child_for_the_waiting_run(au
     from fastapi import Response
 
     from app.domains.runs.models import AutoRebalanceWorkflow
-    from app.domains.scorecards import fresh_scan, gpt_csv_output, og_advice_sources, storage, tight_base_refresh
+    from app.domains.scorecards import csv_imports, fresh_scan, gpt_csv_output, og_advice_sources, storage, tight_base_refresh
+    from app.domains.scorecards.basket_screeners import saved_chart_rechecks
     from app.domains.scorecards.csv_imports import add
     from app.domains.scorecards.csv_scorecard_schema import CSV_HEADERS, EDITION_PREFIX
     from app.domains.scorecards.og_setup_gate import POLICY
 
-    verified = {"exchange": "NSE", "symbol": "RELIANCE", "isin": "INE002A01018"}
-    recovered = {"listing": "NSE:RELIANCE", "status": "Fits", "reasons": [], "metrics": {}}
+    verified = {"exchange": "NSE", "symbol": "RELIANCE", "isin": "INE002A01018", "name": "Reliance"}
+    recovered = {"listing": "NSE:RELIANCE", "setup_chart": {"status": "Fits", "reasons": [], "metrics": {}}}
     read = AsyncMock(return_value=({"NSE:RELIANCE": recovered}, {"candidates": 1, "qualified": 1, "unverified": 0}))
     monkeypatch.setattr(og_advice_sources, "india_tight_base_assessment", read)
     monkeypatch.setattr(tight_base_refresh, "redis_client", lambda: FakeRedis(decode_responses=True))
+    monkeypatch.setattr(csv_imports, "prepare", AsyncMock(side_effect=AssertionError("use frozen identities only")))
     now = datetime.now(timezone.utc)
     data = ",".join(CSV_HEADERS) + "\n" + ",".join(["Reliance", "RELIANCE", "", now.isoformat(), *(["100"] * 33)]) + "\n"
     scope = gpt_csv_output.scan_scope(scan)
@@ -1421,9 +1423,14 @@ async def test_india_chart_recovery_pins_a_verified_child_for_the_waiting_run(au
             "charts": ["NSE:RELIANCE"], "warnings": [], "name_column": 0, "resolutions": [(verified, None, None)],
             "setup_charts": {}}, upload.id)
         await db.commit()
-        capture_id, request_id = upload.id, request.id
+        capture_id, request_id, parent_id = upload.id, request.id, parent.id
         capture = await fresh_scan.accepted_capture(db, OWNER.id, request_id, request.data)
         assert fresh_scan.workflow_progress({scan: (request, capture)})[scan]["checking_setup_charts"]
+        analysis = await csv_imports.freeze_portfolio_csv(db, OWNER.id, "india", "og", source=capture, scan=scan)
+        original_state = {scan: {**analysis, "status": "partial", "market_as_of": now.isoformat(),
+                                 "finished_at": now.isoformat()}}
+        assert await tight_base_refresh.repin_completed_workflow_charts(db, OWNER.id, parent_id, original_state) == original_state
+        await db.commit()
     await tight_base_refresh.retry_recent_capture(audit_db.sessions)
     await tight_base_refresh.retry_recent_capture(audit_db.sessions)
     async with audit_db.sessions() as db:
@@ -1432,6 +1439,23 @@ async def test_india_chart_recovery_pins_a_verified_child_for_the_waiting_run(au
         assert len(original["rows"]) == 0 and rebuilt["rows"][0]["listing"] == "NSE:RELIANCE"
         assert original["capture"]["recovered_chart_revision"] == rebuilt["capture"]["chart_revision"]
         assert read.await_count == 1 and read.await_args.kwargs["setup"] == scan
+        checks = await saved_chart_rechecks(db, OWNER.id, original_state,
+                                           {f"{scan}:{analysis['id']}": {"csv": analysis}})
+        assert checks[scan]["revision"] == rebuilt["capture"]["chart_revision"]
+        assert checks[scan]["unverified"] == 0
+        assert await saved_chart_rechecks(db, OTHER.id, original_state,
+                                         {f"{scan}:{analysis['id']}": {"csv": analysis}}) == {}
+        assert await tight_base_refresh.repin_completed_workflow_charts(db, OWNER.id, parent_id + 1, original_state) == original_state
+        wrong_date = {scan: {**original_state[scan], "market_as_of": (now - timedelta(days=1)).isoformat()}}
+        assert await tight_base_refresh.repin_completed_workflow_charts(db, OWNER.id, parent_id, wrong_date) == wrong_date
+        updated = await tight_base_refresh.repin_completed_workflow_charts(db, OWNER.id, parent_id, original_state)
+        assert updated[scan]["status"] == "completed" and updated[scan]["count"] == 1
+        assert updated[scan]["id"] != analysis["id"] and original_state[scan]["status"] == "partial"
+        updated_csv = await csv_imports.output(db, OWNER.id, "india", scan, updated[scan]["id"])
+        assert [row["symbol"] for row in updated_csv["rows"]] == ["RELIANCE"]
+        assert not (await csv_imports.output(db, OWNER.id, "india", scan, analysis["id"]))["rows"]
+        assert (await csv_imports.state(db, OWNER.id, "india", scan))[1]["output"]["id"] == analysis["id"]
+        assert await tight_base_refresh.repin_completed_workflow_charts(db, OWNER.id, parent_id, original_state) == updated
 
 
 @pytest.mark.anyio

@@ -20,7 +20,8 @@ from app.domains.zerodha.upstox_quote_guard import redis_client
 from .csv_import_format import read_csv
 from .csv_imports import add, kind, records
 from .india_chart_recovery import ChartRecovery
-from .og_advice_sources import india_tight_base_error
+from .market_archive import timestamp
+from .og_advice_sources import india_listing, india_tight_base_error
 from .og_chart_advice import TIGHT_BASE_CHANNEL_POLICY, TIGHT_BASE
 from .og_setup_gate import POLICY as SETUP_POLICY, SCANS
 
@@ -180,6 +181,51 @@ async def attach_workflow_progress(db, owner, outputs):
         if "chart_recovery" not in row and checked_at and checked_at > (row.get("finished_at") or row["last_run_at"]):
             row["chart_recovery"] = {"checked_at": checked_at, "unverified": unverified, "qualified": qualified,
                                      "query_unverified": query_unverified or 0, "revision": row_id if terminal else None}
+
+
+async def repin_completed_workflow_charts(db, owner, workflow_id, outputs):
+    """Use terminal chart evidence from the exact frozen capture during a verified merge."""
+    from .csv_imports import freeze_portfolio_csv, output
+    from .fresh_scan import request_for
+    from .gpt_csv_output import scan_scope
+
+    updated = dict(outputs)
+    for scan, pinned in outputs.items():
+        capture_id = pinned.get("portfolio_upload_id")
+        if scan not in SCANS or pinned.get("status") != "partial" or not capture_id:
+            continue
+        saved = await revision(db, owner, capture_id, scan=scan)
+        if not saved:
+            continue
+        coverage = saved["coverage"]
+        checked = timestamp(saved["checked_at"])
+        finished = timestamp(pinned.get("finished_at") or pinned.get("last_run_at"))
+        if (not checked or not finished or not finished < checked <= datetime.now(timezone.utc)
+                or coverage.get("unverified") != 0 or india_tight_base_error(coverage)
+                or coverage.get("qualified") != len(saved["charts"])):
+            continue
+        request = await request_for(db, workflow_id, scan)
+        if request is None:
+            continue
+        raw = await db.scalar(records(owner, "india", scan_scope(scan), "upload").where(
+            ActivityLog.id == capture_id, ActivityLog.resource_id == request.id))
+        if raw is None:
+            continue
+        upload = {**json.loads(raw.details), "id": raw.id}
+        data_as_of = timestamp(upload.get("data_as_of"))
+        if (scoped_scan(upload) != scan or not data_as_of or data_as_of != timestamp(pinned.get("market_as_of"))
+                or not repairable(upload)):
+            continue
+        corrected = apply_evidence(upload, coverage, saved["checked_at"], saved["id"])
+        frozen = await freeze_portfolio_csv(db, owner, "india", "og", source=corrected, scan=scan,
+                                            workflow_only=True)
+        if not frozen:
+            continue
+        source = await output(db, owner, "india", scan, frozen["id"])
+        if {india_listing(row) for row in source["rows"]} == saved["charts"].keys():
+            updated[scan] = {**pinned, **frozen, "count": coverage["qualified"], "status": "completed",
+                             "error": None, "chart_coverage_missing": 0, "finished_at": saved["checked_at"]}
+    return updated
 
 
 def result(charts, coverage, checked_at, revision_id=None):

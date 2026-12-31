@@ -591,7 +591,8 @@ async def publish(portfolio:Portfolio, body:Publication, db:AsyncSession=Depends
         body = body.model_copy(update={"captured_at": strict_inputs[0]})
     if portfolio == "india" and body.use_screeners:
         from .screener_manifest import publish_with_screeners
-        m = await publish_with_screeners(db, user.id, w, body)
+        m = await publish_with_screeners(db, user.id, w, body,
+                                         verified_workflow_outputs=strict_inputs[2] if strict_inputs else None)
     elif portfolio == "indmoney_us" and body.workflow_screen_batch:
         from .screener_manifest import publish_us_with_screeners
         m = await publish_us_with_screeners(db, user.id, w, body)
@@ -616,7 +617,7 @@ async def publish(portfolio:Portfolio, body:Publication, db:AsyncSession=Depends
     if strict_inputs:
         from .workflow_merge_admission import validate_manifest
 
-        validate_manifest(m, *strict_inputs)
+        validate_manifest(m, strict_inputs[0], strict_inputs[1])
         m["strict_workflow_merge"] = True
         if body.parameter_plan is not None:
             m["parameter_plan"] = body.parameter_plan.model_dump()
