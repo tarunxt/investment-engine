@@ -7,7 +7,7 @@ from .og_chart_advice import (
     BASE_RECLAIM, CHANNEL_HISTORY_SESSIONS, TIGHT_BASE, eligible_tight_base_channel, exceeds_tight_base_width,
     tight_base, tight_base_channel,
 )
-from .og_setup_gate import chart_gate, verified_reclaim_rejection
+from .og_setup_gate import TREND_PULLBACK, chart_gate, verified_reclaim_rejection, verified_trend_rejection
 
 BATCH_SIZE = 100
 
@@ -40,7 +40,10 @@ class ChartRecovery:
         self.batches += bool(batch)
         return batch
 
-    def record_windows(self, windows, setup):
+    def record_windows(self, windows, setup, *, recover=False):
+        reject = {BASE_RECLAIM: verified_reclaim_rejection}
+        if recover:
+            reject[TREND_PULLBACK] = verified_trend_rejection
         for listing, observation in windows.items():
             bars = observation["bars"]
             if setup:
@@ -52,10 +55,10 @@ class ChartRecovery:
                 if gate["status"] != "Unverified":
                     self.decisions[listing] = {"reasons": gate["reasons"]}
                     continue
-                if setup == BASE_RECLAIM and len(bars) < CHANNEL_HISTORY_SESSIONS:
-                    if rejection := verified_reclaim_rejection(bars):
-                        self.decisions[listing] = rejection
-                    continue
+                if setup in reject and len(bars) < CHANNEL_HISTORY_SESSIONS:
+                    if rejection := reject[setup](bars):
+                        self.decisions[listing] = {**rejection, "action_sources": [
+                            {"url": url} for url in observation.get("action_sources", ())]}
                 if setup != TIGHT_BASE or len(bars) >= CHANNEL_HISTORY_SESSIONS:
                     continue
             chart = tight_base_channel(bars)

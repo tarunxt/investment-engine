@@ -2,7 +2,7 @@
 import unittest
 
 from app.domains.scorecards.india_chart_recovery import ChartRecovery
-from app.domains.scorecards.og_setup_gate import chart_gate, verified_reclaim_rejection, SCANS
+from app.domains.scorecards.og_setup_gate import chart_gate, verified_reclaim_rejection, verified_trend_rejection, SCANS
 from app.domains.scorecards.og_chart_advice import tight_base_channel
 from app.domains.scorecards.og_setup_replay import replay
 
@@ -90,6 +90,18 @@ class SetupGateTests(unittest.TestCase):
         recovery = ChartRecovery()
         recovery.record_windows({"NSE:TEST": {"bars": good}}, "base-reclaim")
         self.assertEqual(recovery.coverage({"NSE:TEST": "test"}, 0, "base-reclaim")[2], {"NSE:TEST"})
+
+    def test_short_trend_rejection_requires_complete_lookback_and_matches_full_gate(self):
+        bars = trend()
+        failed = bars[:-1] + [candle(87)]
+        full = self.check("trend-pullback", failed, "Does not fit")
+        self.check("trend-pullback", bars[-50:], "Unverified")
+        self.assertIsNone(verified_trend_rejection(dated(bars)[-50:]))
+        self.assertIsNone(verified_trend_rejection(dated(failed)[-49:]))
+        rejection = verified_trend_rejection(dated(failed)[-50:])
+        self.assertEqual(rejection["reasons"], full["reasons"])
+        self.assertEqual(rejection["rejection_session_start"], "077")
+        self.assertEqual(rejection["rejection_session_end"], "126")
 
     def test_replay_uses_next_open_and_only_completed_forward_horizons(self):
         bars = dated(trend() + [candle(110)] * 10)

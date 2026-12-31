@@ -296,12 +296,12 @@ async def fetch_source(name, fetch, diagnostics):
 
 
 async def acquire(client, cache, cutoff, earliest, *, limit, receipt, refresh=False, observed_at=None,
-                  prefer_cached=False):
+                  prefer_cached=False, retained_only=False):
     """Acquire once, with bounded retries and an atomically retained full snapshot.
 
     A fallback must be no older than the latest completed market session and
     four calendar days; the source observation time and cap dates never change.
-    Never acquire a current directory and label it as a historical decision.
+    Frozen replays require evidence available at the exact decision time.
     """
     supplied_observation = observed_at is not None
     observed_at = observed_at or datetime.now(timezone.utc)
@@ -310,7 +310,7 @@ async def acquire(client, cache, cutoff, earliest, *, limit, receipt, refresh=Fa
     observation_day = observed_at.astimezone(NEW_YORK).date()
     sessions, last_close = completed_sessions(cutoff, 1)
     session_close = last_close if sessions[-1] == earliest else None
-    historical = observation_day != today
+    replay = retained_only or observation_day != today
     receipt.clear()
     receipt.update(policy="nasdaq-sec-complete-v1", requested_at=cutoff.isoformat(),
                    attempted_at=observed_at.isoformat(), earliest=earliest.isoformat(),
@@ -321,7 +321,7 @@ async def acquire(client, cache, cutoff, earliest, *, limit, receipt, refresh=Fa
         seen, available = observation_window(payload)
         if session_close and seen < session_close:
             raise ValueError("Directory observation predates the required session close")
-        if historical and ("available_at" not in payload or available > cutoff):
+        if replay and ("available_at" not in payload or available > cutoff):
             raise ValueError("Fallback availability was unverified at the historical decision")
         rows, counts = validated(payload, today, earliest, limit=limit, prior_counts=previous)
         receipt.update(status=status, observed_at=payload["observed_at"], sha256=digest(payload),
@@ -335,19 +335,28 @@ async def acquire(client, cache, cutoff, earliest, *, limit, receipt, refresh=Fa
                  status, payload["observed_at"], len(rows), counts)
         return rows, set()
 
-    if historical and session_close:
+    async def first_snapshot():
+        if not session_close:
+            return None
         try:
             payload = snapshot_payload(await cache.get(session_archive_key(earliest)))
+            seen, available = observation_window(payload)
+            if available > (observed_at if supplied_observation else datetime.now(timezone.utc)):
+                raise ValueError("Directory archive availability is future-dated")
             output = use(payload, "last-known-good")
             receipt["archived_session"] = earliest.isoformat()
             return output
         except (RedisError, ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError) as exc:
             receipt["archive_error"] = str(exc) if type(exc) is ValueError else type(exc).__name__
+        return None
+
+    if replay and (archived := await first_snapshot()):
+        return archived
 
     # A foreground workflow need not wait behind the network refresh when a
     # complete, checksummed snapshot already covers the last completed session.
     # Read the immutable Redis value once; re-run every coverage/time gate.
-    if prefer_cached and not refresh:
+    if (prefer_cached and not refresh) or replay:
         try:
             payload = snapshot_payload(await cache.get(CACHE_KEY))
             seen = datetime.fromisoformat(payload["observed_at"])
@@ -355,9 +364,18 @@ async def acquire(client, cache, cutoff, earliest, *, limit, receipt, refresh=Fa
                 raise ValueError("Directory cache observation is future-dated")
             status = "cached-current" if seen.astimezone(NEW_YORK).date() == today else "last-known-good"
             return use(payload, status)
-        except (RedisError, ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError):
+        except (RedisError, ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError) as exc:
             # The regular locked path records the exact cache or source error.
-            pass
+            if replay:
+                receipt["cache_error"] = str(exc) if type(exc) is ValueError else type(exc).__name__
+            elif archived := await first_snapshot():
+                return archived
+
+    if replay:
+        receipt["live_skip"] = "Frozen decision cutoff; a later directory cannot be substituted"
+        diagnostic = "; ".join(filter(None, (receipt.get("archive_error"), receipt.get("cache_error"), receipt["live_skip"])))
+        log.warning("US OG retained directory unavailable: %s", diagnostic)
+        raise DirectoryUnavailable(f"US listing universe unavailable; no trusted complete snapshot. {diagnostic}")
 
     try:
         # One public roster across concurrent requests/processes. The worst-case
@@ -384,76 +402,75 @@ async def acquire(client, cache, cutoff, earliest, *, limit, receipt, refresh=Fa
                         return use(prior, "cached-current")
                 except (ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError) as exc:
                     receipt["cache_error"] = str(exc) if type(exc) is ValueError else type(exc).__name__
-            if not historical:
-                async def nasdaq(venue, param):
-                    url = f"https://api.nasdaq.com/api/screener/stocks?tableonly=true&limit=0&exchange={param}&download=true"
-                    return parse_nasdaq(json.loads(await download(client, url, 12_000_000,
-                                                                  headers=NASDAQ_HEADERS, timeout=16)),
-                                        venue, observation_day)
+            async def nasdaq(venue, param):
+                url = f"https://api.nasdaq.com/api/screener/stocks?tableonly=true&limit=0&exchange={param}&download=true"
+                return parse_nasdaq(json.loads(await download(client, url, 12_000_000,
+                                                              headers=NASDAQ_HEADERS, timeout=16)),
+                                    venue, observation_day)
 
-                async def sec():
-                    raw = await sec_download(client, cache, SEC_NAMES, 4_000_000)
+            async def sec():
+                raw = await sec_download(client, cache, SEC_NAMES, 4_000_000)
+                try:
+                    return parse_sec(raw)
+                except IncompleteSecDirectory as incomplete:
+                    if not (incomplete.coverage["NYSEAMERICAN"] < MIN_ROWS["NYSEAMERICAN"]
+                            and all(incomplete.coverage[v] >= MIN_ROWS[v] for v in ("NASDAQ", "NYSE"))):
+                        raise
+                    # Live SEC currently groups NYSE American issuers under
+                    # NYSE. Reconcile only an exact, independent listing.
                     try:
-                        return parse_sec(raw)
-                    except IncompleteSecDirectory as incomplete:
-                        if not (incomplete.coverage["NYSEAMERICAN"] < MIN_ROWS["NYSEAMERICAN"]
-                                and all(incomplete.coverage[v] >= MIN_ROWS[v] for v in ("NASDAQ", "NYSE"))):
-                            raise
-                        # Live SEC currently groups NYSE American issuers under
-                        # NYSE. Reconcile only an exact, independent listing.
-                        try:
-                            # The generic US client asks for JSON; the official symbol
-                            # directory is plain text and rejects that Accept type (406).
-                            official_bytes = await download(client, OTHERLISTED, 2_500_000, timeout=8,
-                                                            headers={"Accept": "text/plain, */*;q=0.1"})
-                            symbols, evidence = parse_official_american(official_bytes, observed_at, earliest)
-                        except (httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError, OSError) as exc:
-                            receipt["official_venue_error"] = "Nasdaq Trader venue verification: " + error_label(exc)
-                            log.warning("US OG official venue evidence unavailable: %s", error_label(exc))
-                            raise incomplete from exc
-                        mapped = set()
-                        issuers = parse_sec(raw, official_american=symbols, reconciled=mapped)
-                        evidence.update(reconciled_symbols=sorted(mapped),
-                                        original_sec_coverage=incomplete.coverage,
-                                        original_sec_labels=incomplete.raw_labels)
-                        receipt["attempted_sec_venue_reconciliation"] = evidence
-                        log.info("US OG SEC venue reconciled: %d exact NYSE American matches; file=%s",
-                                 len(mapped), evidence["file_date"])
-                        return issuers
+                        # The generic US client asks for JSON; the official symbol
+                        # directory is plain text and rejects that Accept type (406).
+                        official_bytes = await download(client, OTHERLISTED, 2_500_000, timeout=8,
+                                                        headers={"Accept": "text/plain, */*;q=0.1"})
+                        symbols, evidence = parse_official_american(official_bytes, observed_at, earliest)
+                    except (httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError, OSError) as exc:
+                        receipt["official_venue_error"] = "Nasdaq Trader venue verification: " + error_label(exc)
+                        log.warning("US OG official venue evidence unavailable: %s", error_label(exc))
+                        raise incomplete from exc
+                    mapped = set()
+                    issuers = parse_sec(raw, official_american=symbols, reconciled=mapped)
+                    evidence.update(reconciled_symbols=sorted(mapped),
+                                    original_sec_coverage=incomplete.coverage,
+                                    original_sec_labels=incomplete.raw_labels)
+                    receipt["attempted_sec_venue_reconciliation"] = evidence
+                    log.info("US OG SEC venue reconciled: %d exact NYSE American matches; file=%s",
+                             len(mapped), evidence["file_date"])
+                    return issuers
 
-                keys = [*VENUES, "SEC"]
-                tasks = [fetch_source(f"Nasdaq/{v}", lambda v=v, p=p: nasdaq(v, p), receipt["sources"])
-                         for v, p in VENUES.items()]
-                tasks.append(fetch_source("SEC", sec, receipt["sources"]))
-                results = dict(zip(keys, await asyncio.gather(*tasks), strict=True))
-                official = receipt.get("attempted_sec_venue_reconciliation")
-                if official and results["SEC"] is not None:
-                    receipt["sources"]["SEC"][-1]["venue_reconciliation_sha256"] = digest(official)
-                if all(value is not None for value in results.values()):
-                    available_at = observed_at + timedelta(seconds=monotonic() - started)
-                    payload = {"observed_at": observed_at.isoformat(), "available_at": available_at.isoformat(),
-                               "nasdaq": {v: results[v] for v in VENUES}, "sec": results["SEC"],
-                               "sources": receipt["sources"]}
-                    if official:
-                        payload["sec_venue_reconciliation"] = official
-                    try:
-                        output = use(payload, "live", previous=prior_counts)
-                    except (ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError) as exc:
-                        receipt.update(status="failed", validation_error=str(exc))
-                    else:
-                        snapshot = canonical({"payload": payload, "sha256": receipt["sha256"]})
-                        if session_close:
-                            # Retain the first complete post-close observation before replacing the live cache.
-                            await cache.set(session_archive_key(earliest), snapshot, nx=True, ex=CACHE_TTL)
-                        await cache.set(CACHE_KEY, snapshot, ex=CACHE_TTL)
-                        return output
-            else:
-                receipt["live_skip"] = "Historical decision date; live directory would be backdated"
+            keys = [*VENUES, "SEC"]
+            tasks = [fetch_source(f"Nasdaq/{v}", lambda v=v, p=p: nasdaq(v, p), receipt["sources"])
+                     for v, p in VENUES.items()]
+            tasks.append(fetch_source("SEC", sec, receipt["sources"]))
+            results = dict(zip(keys, await asyncio.gather(*tasks), strict=True))
+            official = receipt.get("attempted_sec_venue_reconciliation")
+            if official and results["SEC"] is not None:
+                receipt["sources"]["SEC"][-1]["venue_reconciliation_sha256"] = digest(official)
+            if all(value is not None for value in results.values()):
+                available_at = observed_at + timedelta(seconds=monotonic() - started)
+                payload = {"observed_at": observed_at.isoformat(), "available_at": available_at.isoformat(),
+                           "nasdaq": {v: results[v] for v in VENUES}, "sec": results["SEC"],
+                           "sources": receipt["sources"]}
+                if official:
+                    payload["sec_venue_reconciliation"] = official
+                try:
+                    output = use(payload, "live", previous=prior_counts)
+                except (ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError) as exc:
+                    receipt.update(status="failed", validation_error=str(exc))
+                else:
+                    snapshot = canonical({"payload": payload, "sha256": receipt["sha256"]})
+                    if session_close:
+                        # Retain the first complete post-close observation before replacing the live cache.
+                        await cache.set(session_archive_key(earliest), snapshot, nx=True, ex=CACHE_TTL)
+                    await cache.set(CACHE_KEY, snapshot, ex=CACHE_TTL)
+                    return output
             if prior:
                 try:
                     return use(prior, "last-known-good")
                 except (ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError) as exc:
                     receipt["cache_error"] = str(exc) if type(exc) is ValueError else type(exc).__name__
+            if archived := await first_snapshot():
+                return archived
     except RedisError as exc:
         receipt["cache_error"] = type(exc).__name__
     receipt["status"] = "failed"
@@ -463,7 +480,7 @@ async def acquire(client, cache, cutoff, earliest, *, limit, receipt, refresh=Fa
          if "coverage" in attempts[-1] else "")
         for source, attempts in receipt["sources"].items())
     diagnostic = "; ".join(filter(None, (outcomes, receipt.get("official_venue_error"), receipt.get("validation_error"),
-                                         receipt.get("cache_error"), receipt.get("archive_error"), receipt.get("live_skip"))))
+                                         receipt.get("cache_error"), receipt.get("archive_error"))))
     log.warning("US OG directory unavailable: %s", diagnostic)
     raise DirectoryUnavailable(f"US listing universe unavailable; no trusted complete snapshot. {diagnostic}")
 

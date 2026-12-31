@@ -1088,21 +1088,19 @@ def test_verified_watchlist_never_enters_recommendations():
 
 
 @pytest.mark.anyio
-async def test_cap_recovery_uses_complete_directory_and_does_not_relabel_future_day(monkeypatch):
+async def test_cap_recovery_reads_exact_frozen_cutoff_and_never_changes_roster(monkeypatch):
     day = datetime.fromisoformat("2026-12-21T15:00:00-05:00")
     listing = {"venue": "NASDAQ", "identity": {"instrument":"NASDAQ:A"}, "cap": 500, "as_of":"2026-12-17"}
     fresh = {**listing, "cap": 600, "as_of":"2026-12-21"}
-    reader = AsyncMock(return_value=([fresh], set()))
+    extra = {**fresh, "identity": {"instrument": "NASDAQ:EXTRA"}}
+    reader = AsyncMock(return_value=([fresh, extra], set()))
     monkeypatch.setattr(us_rule_screeners, "read_universe", reader)
     data = {"universe":[listing], "market_as_of":"2026-12-18T16:00:00-05:00",
             "report":{"scans":{"trend-pullback":{"listing_coverage":[{"listing":"NASDAQ:A","missing_fields":["market capitalization"]}]}}}}
-    await us_rule_recovery.recover_cap_metadata(data, day, day + timedelta(days=1))
-    reader.assert_not_awaited()
-    await us_rule_recovery.recover_cap_metadata(data, day, day)
-    assert reader.await_args.kwargs == {"limit":None, "refresh_venues":["NASDAQ"]}
+    await us_rule_recovery.recover_cap_metadata(data, day)
+    reader.assert_awaited_once_with(day, limit=None, retained_only=True, receipt={})
     assert listing["cap"] == 600
-    await us_rule_recovery.recover_cap_metadata(data, day, day)
-    assert reader.await_args.kwargs["refresh_venues"] == ()
+    assert data["universe"] == [listing]
 
 
 def test_validated_expansion_is_bounded_and_only_on_clean_shortfall():
