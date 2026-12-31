@@ -36,10 +36,17 @@ def pullback_depth_floor(prices, sessions):
     days = sessions[-PULLBACK_SESSIONS:]
     if len(days) < PULLBACK_SESSIONS:
         return None
-    # The actual swing high cannot be lower than an observed high in its
-    # search window. The final three sessions always follow that swing.
-    high = max((prices[day][1] for day in days[:PULLBACK_HIGH_END] if day in prices), default=None)
-    low = min((prices[day][2] for day in days[PULLBACK_HIGH_END:] if day in prices), default=None)
+    peak_days = days[:PULLBACK_HIGH_END]
+    observed = [index for index, day in enumerate(peak_days) if day in prices]
+    if not observed:
+        return None
+    # The regular gate picks the first highest bar. A later peak is possible
+    # only at an unobserved session where the high could exceed the known one.
+    peak = max(observed, key=lambda index: prices[peak_days[index]][1])
+    last_missing = max((index for index, day in enumerate(peak_days) if day not in prices), default=peak)
+    latest_peak = max(peak, last_missing)
+    high = prices[peak_days[peak]][1]
+    low = min((prices[day][2] for day in days[latest_peak + 1:] if day in prices), default=None)
     return 100 * (1 - low / high) if high and low is not None else None
 
 
