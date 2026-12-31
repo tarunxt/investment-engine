@@ -52,7 +52,8 @@ def component_digest(components):
     return digest.hexdigest()
 
 
-def score_history_view(session, *, user_id, market, symbols, days, as_of, timezone_name, basis="run", current=None):
+def score_history_view(session, *, user_id, market, symbols, days, as_of, timezone_name, basis="run", current=None,
+                       analysis_final_id=None):
     if as_of.tzinfo is None: raise ValueError('An offset-aware as-of timestamp is required')
     if days < 1 or days > 3650: raise ValueError('Choose between 1 and 3650 past days')
     try: ZoneInfo(timezone_name)
@@ -60,14 +61,23 @@ def score_history_view(session, *, user_id, market, symbols, days, as_of, timezo
     end = as_of.astimezone(timezone.utc)
     if end > datetime.now(timezone.utc) + timedelta(minutes=1): raise ValueError('The as-of timestamp cannot be in the future')
     start = end - timedelta(days=days)
-    symbols = sorted({normalize_stock_symbol(s) for s in symbols})
+    analysis = basis == "analysis_workflow_final"
+    normalize = (lambda symbol: symbol.strip().upper()) if analysis else normalize_stock_symbol
+    symbols = sorted({normalize(s) for s in symbols})
     if not symbols or len(symbols) > 500: raise ValueError('Select between 1 and 500 stock symbols')
-    if basis == "workflow_final":
+    if analysis != (analysis_final_id is not None):
+        raise ValueError('Select a saved final for analysis-only score history')
+    if basis in {"workflow_final", "analysis_workflow_final"}:
+        from .analysis_basket_history import analysis_basket_history
         from .workflow_final_history import workflow_final_history
         portfolio = "india" if market == "india" else "indmoney_us"
-        finals, truncated = workflow_final_history(session, user_id, set(symbols), start, end, current, portfolio)
+        if analysis:
+            finals, truncated = analysis_basket_history(session, user_id, set(symbols), start, end, analysis_final_id, portfolio)
+        else:
+            finals, truncated = workflow_final_history(session, user_id, set(symbols), start, end, current, portfolio)
         return {"basis": basis, "market": market, "symbols": symbols, "as_of": end.isoformat(),
                 "window_start": start.isoformat(), "timezone": timezone_name, "days": days,
+                **({"analysis_final_id": analysis_final_id} if analysis else {}),
                 "workflow_finals": finals, "observations": [], "truncated": truncated, "notes": []}
     rows = session.execute(select(FinalActionableHistory, Run).outerjoin(Run, and_(Run.id == FinalActionableHistory.rebalance_run_id, Run.user_id == user_id)).where(FinalActionableHistory.user_id == user_id, FinalActionableHistory.market == market, FinalActionableHistory.stock_symbol.in_(symbols), FinalActionableHistory.covered_at > start, FinalActionableHistory.covered_at <= end).order_by(FinalActionableHistory.covered_at, FinalActionableHistory.id).limit(10001)).all()
     observations = []

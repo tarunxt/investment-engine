@@ -607,7 +607,11 @@ async def older_workflow_scores(symbol: str = Query(pattern=r"^[A-Z0-9&._-]{1,64
 
 
 @router.get("/final-actionables/score-history")
-async def basket_score_history(market: str = Query(pattern="^(india|us)$"), symbols: list[str] = Query(), days: int = Query(default=5, ge=1, le=3650), as_of: datetime | None = Query(default=None), basis: Literal["run", "workflow_final"] = "run", db: AsyncSession = Depends(get_async_db), current_user: User = Depends(get_current_user)):
+async def basket_score_history(market: str = Query(pattern="^(india|us)$"), symbols: list[str] = Query(),
+                               days: int = Query(default=5, ge=1, le=3650), as_of: datetime | None = Query(default=None),
+                               basis: Literal["run", "workflow_final", "analysis_workflow_final"] = "run",
+                               analysis_final_id: int | None = Query(default=None, gt=0),
+                               db: AsyncSession = Depends(get_async_db), current_user: User = Depends(get_current_user)):
     from .workflow_score_replay import active_policy
     portfolio = "india" if market == "india" else "indmoney_us"
     current = await active_policy(db, current_user.id, portfolio) if basis == "workflow_final" else None
@@ -617,7 +621,10 @@ async def basket_score_history(market: str = Query(pattern="^(india|us)$"), symb
     if current_user.profile is None or not current_user.profile.timezone:
         raise HTTPException(422, "A profile timezone is required for historical scores")
     try:
-        return await db.run_sync(lambda session: score_history_view(session, user_id=current_user.id, market=market, symbols=symbols, days=days, as_of=as_of or datetime.now(timezone.utc), timezone_name=current_user.profile.timezone, basis=basis, current=current))
+        return await db.run_sync(lambda session: score_history_view(
+            session, user_id=current_user.id, market=market, symbols=symbols, days=days,
+            as_of=as_of or datetime.now(timezone.utc), timezone_name=current_user.profile.timezone,
+            basis=basis, current=current, analysis_final_id=analysis_final_id))
     except ValueError as exc: raise HTTPException(422, str(exc)) from exc
 
 

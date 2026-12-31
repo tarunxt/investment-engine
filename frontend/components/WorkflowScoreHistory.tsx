@@ -22,7 +22,7 @@ function ScoreTable({rows, onSelect}: {rows: TableRow[]; onSelect: (score: Score
     <tbody>{rows.map(({end,score}) => <tr key={score ? "run"+score.sequence : end}>
       <td data-sort-value={end}>{stamp.format(end)}</td>
       <td data-sort-value={score ? Date.parse(score.covered_at) : ""}>{score ? <>{"#"+score.sequence+" · "+stamp.format(Date.parse(score.covered_at))}
-        <small className="block">{score.currentBasket ? "Current basket · " : ""}{score.calculation?.investor_profile ?? "Custom weights"} · {score.calculation?.formula_version ?? "Legacy formula"}</small></> : "No saved score"}</td>
+        <small className="block">{score.currentBasket ? "Current basket · " : ""}{score.source === "analysis_only" ? "Analysis only · " : score.source === "published" ? "Published · " : ""}{score.calculation?.investor_profile ?? "Custom weights"} · {score.calculation?.formula_version ?? "Legacy formula"}</small></> : "No saved score"}</td>
       <td data-sort-value={score?.score}>{score ? <button type="button" className={link} aria-haspopup="dialog" onClick={()=>onSelect(score)}>{num(score.score)}</button> : "—"}</td>
     </tr>)}</tbody></SortableDataTable>;
 }
@@ -133,6 +133,7 @@ export function WorkflowMeanCalculation({history, mean, symbol, exchange, peers=
   const [older,setOlder] = useState<Score[]>();
   const [error,setError] = useState("");
   const [attempt,setAttempt] = useState(0);
+  const analysis = history.basis === "analysis_workflow_final";
   const { as_of: asOf, window_start: before } = history;
   const end = Date.parse(asOf);
   const start = Date.parse(before);
@@ -161,9 +162,11 @@ export function WorkflowMeanCalculation({history, mean, symbol, exchange, peers=
   table.sort((a,b)=>Number(Boolean(b.score))-Number(Boolean(a.score)));
   return <section aria-label="Workflow mean calculation">
     <h3>Scores in the {history.days}-day window</h3>
-    <p>Historical scores use the current Strategy Risk &amp; Horizon settings and each workflow’s saved evidence. {rows.some(row => row.currentBasket) && "This basket contributes its displayed score once."}</p>
+    <p>{analysis ? "The mean uses original saved scores, with one score per workflow. Analysis-only scores are provisional."
+      : "Historical scores use the current Strategy Risk & Horizon settings and each workflow’s saved evidence."} {rows.some(row => row.currentBasket) && "This basket contributes its displayed score once."}</p>
     <ScoreTable rows={table} onSelect={onSelect}/>
     {mean.score != null && <p><strong>Mean</strong> = ({mean.rows.map(r=>num(r.score)).join(" + ")}) ÷ {rows.length} = {num(mean.sum)} ÷ {rows.length} = <strong>{num(mean.score)}</strong> / 100.</p>}
+    {analysis && <p className="mt-4">The chart and older scores show published history under the current Strategy Risk &amp; Horizon settings.</p>}
     <ChartRange asOf={history.as_of} symbol={symbol} exchange={exchange} peers={peers}/>
     <button type="button" className={link} aria-expanded={open} onClick={()=>setOpen(!open)}>{open ? "Hide older scores" : "Show older scores"}</button>
     {open && <div className="mt-3"><h3>Previous 20 saved scores</h3>

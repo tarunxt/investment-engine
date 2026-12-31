@@ -5,7 +5,7 @@ import type { UsVendorDisplayQuotes, ZerodhaBasketReference, ZerodhaDisplayQuote
 import type { LogoutResponse } from "@/lib/logoutOutcome";
 import type { StockSourceObservationPage } from "@/types/api";
 
-import type { BasketScoreHistory, WorkflowFinalObservation, WorkflowScoreChartData } from "@/lib/basketDisplayCalculations";
+import type { BasketScoreHistory, BasketScoreHistoryRequest, WorkflowFinalObservation, WorkflowScoreChartData } from "@/lib/basketDisplayCalculations";
 import { BROWSER_API_PROXY_BASE, resolveApiReadTransportCandidates, URLs } from "@/lib/urls";
 import { apiFailureDiagnostic, dashboardBootstrapReadBudget, deriveApiErrorMessage, SESSION_REFRESH_CONFLICT } from "@/lib/apiErrors";
 import {
@@ -1124,9 +1124,10 @@ class apiServiceClass implements IApiService {
     return this.get<StockSourceObservationPage>(`${URLs.runs.create()}/final-actionables/stock-observations?${query}`, { timeoutMs: FINAL_ACTIONABLE_HISTORY_READ_TIMEOUT_MS });
   }
 
-  getBasketScoreHistory(params: { market: "india" | "us"; symbols: string[]; days: number; as_of?: string; basis?: "workflow_final" }, signal?: AbortSignal): Promise<BasketScoreHistory> {
+  getBasketScoreHistory(params: BasketScoreHistoryRequest, signal?: AbortSignal): Promise<BasketScoreHistory> {
     const query = new URLSearchParams({ market: params.market, days: String(params.days) });
     if (params.basis) query.set("basis", params.basis);
+    if (params.analysis_final_id !== undefined) query.set("analysis_final_id", String(params.analysis_final_id));
     params.symbols.forEach(symbol => query.append("symbols", symbol));
     if (params.as_of) query.set("as_of", params.as_of);
     return this.get<BasketScoreHistory>(`${URLs.runs.create()}/final-actionables/score-history?${query}`, { timeoutMs: FINAL_ACTIONABLE_HISTORY_READ_TIMEOUT_MS, signal });

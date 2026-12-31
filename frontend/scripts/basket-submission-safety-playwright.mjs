@@ -103,10 +103,16 @@ const indiaHistory=apiService.getBasketScoreHistory;
 apiService.getBasketScoreHistory=async p=>{
  if (p.as_of && p.symbols.includes('SAVED')) {
    const exchange=p.market==='india'?'NSE':'NASDAQ';
+   const sequence=p.market==='india'?366:200;
+   const final_id=p.market==='india'?523:624;
+   if (p.basis!=='analysis_workflow_final'||p.analysis_final_id!==final_id) throw Error('Wrong saved final scope');
    return {market:p.market,symbols:p.symbols,days:p.days,as_of:p.as_of,window_start:new Date(Date.parse(p.as_of)-p.days*86400000).toISOString(),
-     timezone:'UTC',truncated:false,notes:[],observations:[],basis:'workflow_final',
-     workflow_finals:[{sequence:1,symbol:'SAVED',exchange,score:54,covered_at:new Date(Date.parse(p.as_of)-3600000).toISOString()},
-       {sequence:2,symbol:'SAVED',exchange,score:62,covered_at:p.as_of}]};
+     timezone:'UTC',truncated:false,notes:[],observations:[],basis:p.basis,analysis_final_id:final_id,
+     workflow_finals:[
+       ...(p.market==='india'?[{sequence:sequence-2,symbol:'SAVED',exchange,score:54,source:'published',covered_at:new Date(Date.parse(p.as_of)-3600000).toISOString()}]:[]),
+       {sequence:sequence-1,symbol:'SAVED',exchange,score:62,source:'analysis_only',final_id:final_id-2,covered_at:new Date(Date.parse(p.as_of)-1800000).toISOString()},
+       {sequence,symbol:'SAVED',exchange,score:75.25,source:'analysis_only',final_id,covered_at:p.as_of},
+       {sequence,symbol:'ZERO',exchange,score:0,source:'analysis_only',final_id,covered_at:p.as_of}]};
  }
  if (p.market!=='us') return indiaHistory(p);
  return {market:'us',symbols:p.symbols,days:p.days,as_of:p.as_of,window_start:new Date(Date.parse(p.as_of)-p.days*86400000).toISOString(),
@@ -361,12 +367,17 @@ try{
    const buy = preview.getByRole('button',{name:'Buy History',exact:true});
    const scores = preview.getByRole('button',{name:'Show scorecard columns',exact:true});
    assert.deepEqual(await headerIds(),initial);
-   const priorMean = saved.getByRole('button',{name:'SAVED Historical Weighted Score calculation',exact:true}).filter({hasText:'58.00000'});
+   const mean = exchange==='NSE'?'63.75000':'68.62500';
+   const priorMean = saved.getByRole('button',{name:'SAVED Historical Weighted Score calculation',exact:true}).filter({hasText:mean});
    await priorMean.waitFor();
+   assert.match(await saved.locator('td[data-basket-column="Historical Weighted Score"]').innerText(),/2 analysis only/);
+   assert.equal(await zero.locator('td[data-basket-column="Historical Weighted Score"]').getAttribute('data-sort-value'),'0');
    await priorMean.click();
    const meanDetail = dialog.page().getByRole('dialog',{name:'5-day mean of Workflow final score',exact:true});
    await meanDetail.getByText('Mean Workflow final score',{exact:true}).waitFor();
-   assert.match(await meanDetail.innerText(),/58 \/ 100/);
+   assert.match(await meanDetail.innerText(),exchange==='NSE'?/63\.75 \/ 100/:/68\.625 \/ 100/);
+   assert.match(await meanDetail.innerText(),/Current basket · Analysis only/);
+   if(exchange==='NSE') assert.match(await meanDetail.innerText(),/Published ·/);
    await meanDetail.getByRole('button',{name:'Done',exact:true}).click();
    await scores.click();
    const technical=preview.locator('th[data-column-label="scorecard:technical"]');

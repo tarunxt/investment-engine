@@ -2,10 +2,10 @@
 
 import Link from "next/link";
 import { Fragment, type ComponentProps, type ReactNode } from "react";
+import { useAnalysisBasketScoreHistory } from "@/components/AnalysisBasketScoreHistory";
 import { BasketColumnTable } from "@/components/BasketColumnPicker";
 import { basketV2CompactColumns } from "@/components/BasketV2Presentation";
 import { buyHistoryCells, buyHistoryColumns, buyHistoryHeaders, buyHistoryTransactionRows } from "@/components/BasketBuyHistory";
-import { useBasketDisplayCalculations } from "@/components/BasketDisplayCalculations";
 import { ScreenerProvenanceDetails } from "@/components/screeners/ScreenerProvenanceDetails";
 import { BasketScorecardToggle, basketScorecardCells, basketScorecardColumns, basketScorecardHeaders } from "@/components/scorecards/BasketScorecardColumns";
 import { SavedBasketScore } from "@/components/scorecards/SavedBasketScore";
@@ -15,7 +15,6 @@ import { formatBasketDisplayCurrency, kiteWeightContext, weightComparison } from
 import type { basketBuyHistory } from "@/lib/basketBuyHistory";
 import { draftDirection } from "@/lib/basketEditableDraft";
 import { basketOrderColumnIds } from "@/lib/basketOrderColumns";
-import { parseApiTimestamp } from "@/lib/datetime";
 import type { BasketFinal, FinalRow } from "@/lib/independentScorecards";
 import { portfolioParameterAssets, portfolioParameterMargin } from "@/lib/portfolioParameters";
 import { basketScorecards } from "@/lib/scorecardBasket";
@@ -62,18 +61,10 @@ export function AnalysisOnlyBasketPreview({
   const scored = rows.filter(row => row.final != null).length;
   const incompleteSources = Object.entries(coverage?.sources ?? {}).filter(([, source]) => source.status !== "completed");
   const currency = market === "india" ? "INR" : "USD";
-  const broker = market === "india" ? "Zerodha" : "IndMoney";
   const run = `${market === "india" ? "India" : "US"} run #${sequence}`;
   const route = market === "india" ? "zerodha" : "indmoneyUs";
   const ids = basketOrderColumnIds(market);
-  const historyAt = parseApiTimestamp(final.updated_at)?.toISOString();
-  // Read the published score archive at this final's timestamp. Partial
-  // scores, quotes, holdings and order sizing never enter this calculation.
-  const historyStocks = rows.map(({ symbol, exchange }) => ({ symbol, exchange, score: null, ltp: null }));
-  const history = useBasketDisplayCalculations(
-    Boolean(historyAt), market, historyStocks, null, null, broker, undefined,
-    "listing-final", undefined, undefined, undefined, historyAt,
-  );
+  const history = useAnalysisBasketScoreHistory(final, market);
   const indiaWeights = snapshot && "holdings_market_value" in snapshot ? kiteWeightContext(snapshot) : null;
   const savedAssets = indiaWeights
     ? indiaWeights.totalAssets
@@ -112,7 +103,7 @@ export function AnalysisOnlyBasketPreview({
                 </tr>
               </thead>
               <tbody id={buyHistory.bodyId} className="divide-y divide-slate-100">
-                {rows.map((row, index) => {
+                {rows.map(row => {
                   const acquired = buyHistory.forListing(row.symbol, row.exchange);
                   const holdingValue = indiaWeights ? indiaWeights.values.get(row.listing) ?? (row.units === 0 ? 0 : null) : row.value;
                   const current = weightComparison(holdingValue, savedAssets, null).current;
@@ -141,7 +132,7 @@ export function AnalysisOnlyBasketPreview({
                     <tr className="bg-white" data-analysis-listing>
                       {ids.map(id => <Fragment key={id}>
                         {id === "Historical Weighted Score"
-                          ? history.historyCell(historyStocks[index])
+                          ? history.cell(row)
                           : <td data-column-label={id} className={cell}
                               data-sort-value={id === "Score" ? row.final ?? "" : id === "Stock" ? row.listing : undefined}>
                               {fields[id] ?? "—"}
@@ -162,7 +153,7 @@ export function AnalysisOnlyBasketPreview({
           </BasketColumnTable>
         </div>
       </section>
-      {history.renderPopup()}
+      {history.popup}
       <p data-basket-v2-section="portfolio allocation" className="my-3 text-sm">
         Portfolio targets and strategy allocations require a verified workflow final.
       </p>
