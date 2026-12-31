@@ -391,6 +391,11 @@ bounds for sparse Trend and Tight Base windows. Prove that a short passing
 window, an unresolved price basis within the evidence interval, an incorrect
 listing or an inconclusive bound leaves no qualified candidate. Retain the
 actual rejection interval and action sources independently of any chart gap.
+For a sparse Trend rejection, the observed correction low must follow the
+latest possible swing-high session. Cover an observed low before the final
+three sessions, equal known highs with the earliest one selected, and a later
+missing high that prevents using that low. Keep the original 10% limit, exact
+venue and action-ledger checks for the complete proof interval.
 
 For frozen US capitalization recovery, require a complete checksummed CAP1
 roster available by the original decision instant, including same-New York-day

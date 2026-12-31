@@ -190,6 +190,58 @@ async def test_india_recheck_can_prove_price_limit_from_sparse_exchange_trades(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("missing_late_peak,action,expected", [
+    (False, False, True),
+    (True, False, False),
+    (False, True, False),
+])
+async def test_india_sparse_trend_can_use_the_low_after_every_possible_peak(
+    db_factory, monkeypatch, missing_late_peak, action, expected,
+):
+    from app.domains.bottom_fishing import archive_readiness
+    from app.domains.scorecards.og_advice_sources import india_tight_base_assessment
+
+    end = date(2026, 12, 29)
+    days = tuple((end - timedelta(days=offset)).isoformat() for offset in reversed(range(127)))
+    schedule = {day: day + "T15:30:00+05:30" for day in days}
+    cutoff = STAMP("2026-12-30T09:30:00+05:30")
+    monkeypatch.setattr(archive_readiness, "archive_scope", AsyncMock(return_value=({"NSE": schedule}, None, None, None)))
+
+    prices = dict.fromkeys(days[-9:], (111, 115))
+    prices.update({days[-16]: (109, 120), days[-6]: (101, 103), days[-4]: (111, 120)})
+    if missing_late_peak:
+        del prices[days[-4]]
+    rows = {
+        day: {**india_candle(INDIA, ISIN, day, schedule[day], cutoff.isoformat(),
+                            open=float(price), high=float(high), low=float(price - 1)), "close": float(price + 1)}
+        for day, (price, high) in prices.items()
+    }
+    identities = {INDIA: ISIN}
+    resolution = {"exchange": "NSE", "symbol": "ENRIN", "isin": ISIN}
+    sources = market_archive.nse_action_url(date.fromisoformat(days[-21]), end)
+    actions = [{"date": days[-7], "kind": "Demerger", "multiplier": None}] if action else []
+    receipts = []
+    async with db_factory.begin() as db:
+        await market_archive.store_bars(db, "india", identities, {INDIA: rows})
+        await market_archive.store_action_windows(db, identities, days[-21], days[-1], {ISIN: actions}, sources, cutoff)
+        charts, coverage = await india_tight_base_assessment(
+            db, [(resolution, None, None)], cutoff, setup="trend-pullback", recover=True,
+            allow_network=False, resolved_receipts=receipts,
+        )
+
+    assert charts == {}
+    assert coverage["unverified"] == int(not expected)
+    if expected:
+        receipt, = receipts
+        assert receipt["status"] == "short_window_rejected"
+        assert receipt["pullback_depth_floor_pct"] == pytest.approx(16.6667)
+        assert receipt["rejection_session_start"] == days[-21]
+        assert receipt["rejection_session_end"] == days[-1]
+    else:
+        assert receipts == []
+
+
+@pytest.mark.asyncio
 async def test_india_demerger_suffix_can_reject_reclaim_without_an_unverified_basis(db_factory, monkeypatch):
     from app.domains.bottom_fishing import archive_readiness
     from app.domains.scorecards.og_advice_sources import india_tight_base_assessment
