@@ -21,7 +21,7 @@ export function indiaBasketSourceNotice(final: BasketFinal, label: (card: string
   return `Basket from saved scorecards${sources ? ` (${sources})` : ""}. Final Actionables publication is pending.`;
 }
 
-function basketScorecards(final: BasketFinal, inputRows: FinalRow[]): BasketScorecard[] {
+export function basketScorecards(final: BasketFinal, inputRows: FinalRow[]): BasketScorecard[] {
   const selected = new Set(final.selected_cards ?? [...Object.keys(final.attempts ?? {}), ...(final.pending_cards ?? [])]);
   const ids = [...coreScorecards.filter(id => selected.has(id)), ...[...selected].filter(id => !coreScorecards.includes(id))];
   const weights = ("preview" in final ? final.assigned_weights : undefined) ?? final.policy?.weights;

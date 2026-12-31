@@ -37,8 +37,14 @@ test('blocked or empty basket retains independent risk exit receipt in both vers
   const end = dialog.indexOf('className="basket-v2-footer', start);
   assert.ok(start >= 0 && end > start);
   const content = dialog.slice(start, end);
-  assert.match(content, /\)\) : orders\.length \|\| allocationUniverse\.length \|\| reviewRows\.length \|\| !error \|\| usBasket \? \(/);
+  const partialStart = content.indexOf(')) : analysisOnly ? (');
+  const regularStart = content.indexOf(') : orders.length || allocationUniverse.length', partialStart);
+  assert.ok(partialStart >= 0 && regularStart > partialStart);
+  const partial = content.slice(partialStart, regularStart);
+  assert.match(partial, /<AnalysisOnlyBasketPreview /);
+  assert.match(partial, /<ExitRiskBanner state=\{exitCoverage\} market=\{exitMarket\} \/>/);
+  assert.match(content, /\) : orders\.length \|\| allocationUniverse\.length \|\| reviewRows\.length \|\| !error \|\| usBasket \? \(/);
   assert.match(content, /\) : \(\s*<>\s*<ExitRiskBanner state=\{exitCoverage\} market=\{exitMarket\} \/>\s*\{error \? \(/);
-  assert.equal([...content.matchAll(/<ExitRiskBanner state=\{exitCoverage\} market=\{exitMarket\} \/>/g)].length, 2);
+  assert.equal([...content.matchAll(/<ExitRiskBanner state=\{exitCoverage\} market=\{exitMarket\} \/>/g)].length, 3);
   assert.match(dialog.slice(end), /\{renderPlaceOrderButton\("ml-auto self-end justify-center"\)\}/);
 });
