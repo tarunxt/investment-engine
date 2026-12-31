@@ -33,6 +33,11 @@ async def verify_inputs(db, owner, parent, body):
     if len(set(selected)) != len(selected):
         raise HTTPException(409, "Duplicate frozen screener selection.")
     states = await outputs(db, owner, parent.id)
+    if parent.portfolio == "india":
+        from .tight_base_refresh import repin_completed_workflow_charts
+
+        frozen_sources = {key: states[key] for key in selected if key in states}
+        states.update(await repin_completed_workflow_charts(db, owner, parent.id, frozen_sources))
     incomplete = []
     for key in selected:
         receipt = states.get(key) or {}
@@ -52,7 +57,7 @@ async def verify_inputs(db, owner, parent, body):
         raise HTTPException(409, "Missing explicit same-run Swing receipt or skipped stage.")
     if body.captured_at is not None and utc(body.captured_at) != captured:
         raise HTTPException(409, "Requested portfolio differs from the exact same-run sync.")
-    return captured, count
+    return captured, count, states
 
 
 def validate_manifest(manifest, captured, count):

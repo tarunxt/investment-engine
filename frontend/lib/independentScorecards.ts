@@ -1,4 +1,5 @@
 import type { CsvCalculation } from "./csvScorecardCalculation";
+import type { WorkflowScreens } from "./screenerLibrary";
 import { URLs } from "@/lib/urls";
 import { apiService } from "@/services/api";
 import type { AutoRebalancePortfolioKey, ProviderModelTarget } from "@/types/api";
@@ -159,7 +160,7 @@ export type ScreenerProvenance = {
 export type FinalRow = StockInput & {basket_reference?:{listing:string;isin:string;price:number;as_of:string;source:string};research_listing?:string;verified_venues?:{isin:string;listings:string[]};investor_profile?:string|null; formula_version?:string; aggregation?:typeof scorecardMean; score_details?:Record<string,ProfileFactor>;screeners?:string[];screener_provenance?:ScreenerProvenance[];trade_eligible?:boolean;symbol:string;exchange:string;scores:Record<string,number|null>;contributions:Record<CardKey,number|null>;technical_method?:"legacy"|"v3";status:string;rank:number|null;final:number|null;signed:number|null;action:string|null;analysis_action?:string|null;suggested_units:number|null;sizing_reason?:string;sizing_plan?:RebalanceSizingPlan;settled:number|null;price:number|null;value:number|null;available_weight:number;threats?:FinalRowThreats};
 type RebalanceSizingShadow = {review_only:true;version:1;rows:Pick<FinalRow,"listing"|"final"|"status"|"action"|"suggested_units"|"sizing_reason"|"sizing_plan">[]};
 export type CardFinal = {analysis_only?:boolean;stage2_coverage?:Stage2PartialCoverage;identity_coverage?:IdentityCoverage;dual_venues?:Record<string,{isin:string;listings:string[]}>;updated_at?:string;snapshot_id?:number|null;snapshot_at?:string|null;id:number;sequence:number;revision_id:number;schema:"independent-scorecards-v1";policy:CardPolicy;rows:FinalRow[];attempts:Partial<Record<CardKey | typeof tightBaseScorecard,number>>;source_runs:Partial<Record<CardKey,number|null>>;pending_cards?:string[];selected_cards?:string[];available_weights?:Record<string,number>;threats?:FinalThreats;rebalance_sizing_shadow?:RebalanceSizingShadow};
-export type BasketFinal = CardFinal | (Omit<CardFinal, "id"> & {
+export type BasketFinal = (CardFinal | (Omit<CardFinal, "id"> & {
   id: null;
   preview: true;
   source_sequences?: Record<string, number>;
@@ -167,7 +168,9 @@ export type BasketFinal = CardFinal | (Omit<CardFinal, "id"> & {
   scorecard_input_count?: number;
   preview_from_final_id?: number;
   recovered_technical_output_id?: number;
-});
+})) & {
+  stage2_chart_rechecks?: Record<string, NonNullable<WorkflowScreens[string]["chart_recovery"]>>;
+};
 // Leave time for the BFF's bounded 20-second scorecard read.
 export const SCORECARD_READ_OPTIONS = { timeoutMs: 22_000 };
 const PAIRWISE_VALIDATION_READ_OPTIONS = { timeoutMs: 50_000 };

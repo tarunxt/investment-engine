@@ -11,7 +11,7 @@ from .universe_scope import full_universe, uses_full_universe
 from .screener_queries import NAMES as CSV_SCAN_NAMES
 
 
-async def publish_with_screeners(db, owner, workflow, body):
+async def publish_with_screeners(db, owner, workflow, body, *, verified_workflow_outputs=None):
     installed = await board.read_board(db, owner)
     cards = [card for card in dict.fromkeys([*board.CARDS, *installed["enabled"]]) if card not in installed.get("removed", [])]
     current = None
@@ -32,7 +32,9 @@ async def publish_with_screeners(db, owner, workflow, body):
             if not swing or not await swing_runs(db, owner, {swing.id}, usable=True):
                 raise HTTPException(409, "Stage 2 is waiting for this workflow's Swing output.")
             current["swing"] = swing.id
-        runs = await screen_outputs(db, owner, workflow.id)
+        runs = verified_workflow_outputs
+        if runs is None:
+            runs = await screen_outputs(db, owner, workflow.id)
         if any(row["status"] not in ("partial", "completed") for row in runs.values()):
             raise HTTPException(409, "All assigned screeners need usable results before merging.")
         if current or runs:

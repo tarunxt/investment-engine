@@ -657,7 +657,7 @@ async def test_strict_complete_merge_checks_frozen_sources_and_latest_run(audit_
         outputs = AsyncMock(return_value=completed)
         monkeypatch.setattr(admission, "outputs", outputs)
         body = SimpleNamespace(workflow_swing_id=None, swing_job_ids=[], captured_at=now)
-        assert await admission.verify_inputs(db, 7, parent, body) == (now, 1)
+        assert await admission.verify_inputs(db, 7, parent, body) == (now, 1, completed)
         listing = "NSE:HELD" if portfolio == "india" else "NASDAQ:HELD"
         manifest = {"snapshot_at": now.isoformat(), "stocks": [
             {"listing": listing, "origin": "holding", "units": 1, "settled": 1}],

@@ -212,8 +212,9 @@ async def save_analysis(db, owner, market, strategy, upload_id, info, data):
     return {**data["summary"], "id": record.id}
 
 
-async def freeze_portfolio_csv(db, owner, market, strategy, saved=None, *, source=None, scan=CSV_SCREENER):
-    """Pin the selected portfolio file in the caller's Stage 2 transaction."""
+async def freeze_portfolio_csv(db, owner, market, strategy, saved=None, *, source=None, scan=CSV_SCREENER,
+                               workflow_only=False):
+    """Pin a portfolio file. Corrections reuse parsed identities and leave the active file alone."""
     from .gpt_csv_output import archived_file, latest_upload, scan_scope
     from . import tight_base_refresh
 
@@ -223,6 +224,8 @@ async def freeze_portfolio_csv(db, owner, market, strategy, saved=None, *, sourc
     scope = scan_scope(scan)
     if scan != CSV_SCREENER:
         strategy = scan
+    if workflow_only and source is None:
+        return None
     if source is None:
         source = await latest_upload(db, owner, market, scope=scope)
     if source is None:
@@ -233,6 +236,8 @@ async def freeze_portfolio_csv(db, owner, market, strategy, saved=None, *, sourc
     existing = json.loads(previous.details) if previous else None
     evidence_id = source.get("tight_base_evidence_id") or source.get("chart_evidence_id")
     usable = existing and not existing.get("directory_unavailable")
+    if workflow_only and not usable:
+        return None
     previous_evidence = (existing or {}).get("summary", {})
     if usable and (previous_evidence.get("tight_base_evidence_id") or previous_evidence.get("chart_evidence_id")) == evidence_id:
         active = {**existing["summary"], "id": previous.id}
@@ -279,6 +284,8 @@ async def freeze_portfolio_csv(db, owner, market, strategy, saved=None, *, sourc
                     data["setup_charts"] = revision["charts"]
                     info["chart_evidence_id"] = evidence_id
         active = await save_analysis(db, owner, market, strategy, upload_id, info, data)
+    if workflow_only:
+        return active
     if saved is None:
         _, saved = await state(db, owner, market, strategy)
     if saved["active"] == active and saved["output"] and saved["output"]["id"] == active["id"]:

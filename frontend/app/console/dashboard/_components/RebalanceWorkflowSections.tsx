@@ -9009,12 +9009,16 @@ ${zerodhaExecutionMode === "direct_market"
                     undefined, traceRetry("screeners", "screener_results"));
                 showScreens(outputs);
               }
-              // Missing or incomplete receipts qualify the merge, never Swing admission.
-              // Full executable merges still require every selected source.
+              // The server can verify a later chart revision of the same frozen India capture.
+              // Other partial and failed sources still use the existing recovery path.
               const mandatory = assignedScreens.filter(key => market === "india" || (key !== "bottom" && key !== "bottom-bulk"));
               const requireComplete = mergeSelected;
-              const incomplete = (mergeSelected ? assignedScreens : mandatory).filter(key =>
-                !["completed", ...(requireComplete ? [] : ["partial"])].includes(outputs[key]?.status));
+              const incomplete = (mergeSelected ? assignedScreens : mandatory).filter(key => {
+                const result = outputs[key];
+                if (market === "india" && requireComplete && result?.status === "partial" &&
+                    result.portfolio_upload_id && (result.chart_coverage_missing ?? 0) > 0) return false;
+                return !["completed", ...(requireComplete ? [] : ["partial"])].includes(result?.status);
+              });
               return {blocked: incomplete.length > 0,
                 error: incomplete.length ? incomplete.map(key => key + ": " + (outputs[key]?.error || outputs[key]?.status || "missing receipt")).join("\n") : null};
             };

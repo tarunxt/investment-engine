@@ -51,6 +51,19 @@ def basket_price_references(rows, parameters, now=None):
                                        "as_of": as_of.isoformat(), "source": "Saved workflow price"}
 
 
+async def saved_chart_rechecks(db, owner, sources, refs):
+    from .tight_base_refresh import attach_workflow_progress
+
+    pinned = {}
+    for scan, receipt in sources.items():
+        csv = refs.get(f"{scan}:{receipt.get('id')}", {}).get("csv") or {}
+        published_at = receipt.get("finished_at") or receipt.get("last_run_at") or csv.get("uploaded_at")
+        if receipt.get("status") == "partial" and csv and published_at:
+            pinned[scan] = {**csv, "finished_at": published_at}
+    await attach_workflow_progress(db, owner, pinned)
+    return {scan: row["chart_recovery"] for scan, row in pinned.items() if "chart_recovery" in row}
+
+
 async def final_response(db, item, owner, portfolio):
     result = {"id": item.id, "updated_at": item.row.created_at.replace(tzinfo=timezone.utc), **item.result_json}
     if not result.get("revision_id"):
@@ -82,6 +95,11 @@ async def final_response(db, item, owner, portfolio):
              "screener_provenance": row_provenance(row, refs, names, portfolio, tiers)} for row in result["rows"]]
     if portfolio == "indmoney_us":
         return {**result, "snapshot_id": revision[3], "snapshot_at": revision[4], "rows": rows}
+    coverage = result.get("stage2_coverage")
+    if result.get("analysis_only") and coverage:
+        checks = await saved_chart_rechecks(db, owner, coverage.get("sources", {}), refs)
+        if checks:
+            result["stage2_chart_rechecks"] = checks
     basket_price_references(rows, revision[3] or {})
     from .rebalance_identity import verified_dual_venues
     groups = {r["listing"]: {"isin": r["isin"], "listings": r["venue_listings"]}

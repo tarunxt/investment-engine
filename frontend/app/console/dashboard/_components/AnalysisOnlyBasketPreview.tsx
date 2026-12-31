@@ -165,12 +165,18 @@ export function AnalysisOnlyBasketPreview({
         {coverage && <p>Stage 2 has usable results from {coverage.successful} of {coverage.selected} selected sources.</p>}
         {incompleteSources.length > 0 && (
           <ul aria-label="Incomplete Stage 2 sources" className="list-disc space-y-1 pl-5">
-            {incompleteSources.map(([key, source]) => (
-              <li key={key}>
+            {incompleteSources.map(([key, source]) => {
+              const check = final.stage2_chart_rechecks?.[key];
+              return <li key={key}>
                 <span className="font-medium">{screenerNames[key] ?? key}</span>
                 {" · "}{source.error || source.status}
-              </li>
-            ))}
+                {check && <div className="text-slate-600" title={check.checked_at}>
+                  Latest chart check · {check.revision && !check.unverified && !check.query_unverified
+                    ? "Evidence complete. Verified publication required."
+                    : `${check.unverified} chart gaps${check.query_unverified ? ` · ${check.query_unverified} query gaps` : ""}`}
+                </div>}
+              </li>;
+            })}
           </ul>
         )}
         <Link href={`/console/auto-rebalance-runs/${route}/${sequence}`} prefetch={false} className="text-blue-700 underline">
