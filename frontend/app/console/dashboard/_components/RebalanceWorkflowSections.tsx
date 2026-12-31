@@ -1,5 +1,6 @@
 "use client";
 import { ExitRiskCell, ExitRiskBanner, useExitCoverage } from "../../_components/broker/ExitScans";
+import { AnalysisOnlyBasketPreview } from "./AnalysisOnlyBasketPreview";
 import { BasketV2Navigation, basketV2Enabled, basketV2CompactColumns, type BasketPresentation, type BasketV2Tab } from "@/components/BasketV2Presentation";
 import { deliveryCostPaise, fundedZerodhaSelection, zerodhaMinimumCashPaise } from "@/lib/zerodhaCashAllocation";
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
@@ -20,7 +21,7 @@ import { additionalBoardCards, boardApi, boardChanged, boardEvent, boardWeights,
 import { useScorecardBoard } from "@/components/scorecards/useScorecardBoard";
 import { useScorecardRemoval } from "@/components/scorecards/useScorecardRemoval";
 import { CustomBoardTiles } from "@/components/scorecards/CustomBoardTiles";
-import { cards, isCard, migratedPolicy, scorecardApi, type AvailableOutput, type FinalRow, type CardFinal, type CardKey, type CardPolicy, type CardResult, type FinalCounts } from "@/lib/independentScorecards";
+import { cards, isCard, migratedPolicy, scorecardApi, type AvailableOutput, type FinalRow, type BasketFinal, type CardFinal, type CardKey, type CardPolicy, type CardResult, type FinalCounts } from "@/lib/independentScorecards";
 import { ScorecardReview } from "./ScorecardReview";
 import { useReviewDialog } from "@/hooks/useReviewDialog";
 import { ZerodhaRunGate } from "@/components/shared/ZerodhaRunGate";
@@ -2950,64 +2951,13 @@ function BasketThreats({source, rows}: {source: NonNullable<CardFinal["threats"]
   </details>;
 }
 
-type AnalysisOnlyBasket = Pick<CardFinal, "sequence" | "stage2_coverage">;
 type BasketDetailsData = StockDetailsData & {
   buyHistorySnapshot?: StockDetailsData["portfolioSnapshot"];
   partialBuyHistory?: PartialUsBuyHistoryReceipt | null;
-  analysisOnly?: AnalysisOnlyBasket;
+  analysisOnly?: BasketFinal;
 };
 
-const basketScreenerNames: Record<string, string> = {
-  "trend-pullback": "Trend & Pullback Scan",
-  "tight-base": "Tight Base Scan",
-  "base-reclaim": "Base & Reclaim Scan",
-  swing: "Swing Scan",
-  csv: "CSV Screener",
-};
-
-function ZerodhaAnalysisOnlyOrderPreview({ sequence, stage2_coverage: coverage }: AnalysisOnlyBasket) {
-  const incompleteSources = Object.entries(coverage?.sources ?? {}).filter(([, source]) => source.status !== "completed");
-
-  return (
-    <section data-basket-v2-section="orders blocked" className="mt-3 rounded-xl border border-slate-200 bg-white text-sm">
-      <div className="overflow-x-auto">
-        <table aria-label="Order preview" className="w-full min-w-96 text-left">
-          <thead className="border-b border-slate-200 bg-slate-50">
-            <tr>
-              <th scope="col" className="px-4 py-2 font-semibold">Stock</th>
-              <th scope="col" className="px-4 py-2 font-semibold">Side</th>
-              <th scope="col" className="px-4 py-2 text-right font-semibold">Units</th>
-              <th scope="col" className="px-4 py-2 text-right font-semibold">Estimated amount</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr><td colSpan={4} className="px-4 py-3 text-slate-700">No orders to preview for India run #{sequence}.</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <div className="space-y-2 border-t border-slate-200 px-4 py-3">
-        {coverage?.holdings_available === false && (
-          <p>Stage 1 holdings evidence is unavailable{coverage.rejected_holdings_receipt?.reason
-            ? ` · ${coverage.rejected_holdings_receipt.reason}` : "."}</p>
-        )}
-        {coverage && <p>Stage 2 has usable results from {coverage.successful} of {coverage.selected} selected sources.</p>}
-        {incompleteSources.length > 0 && (
-          <ul aria-label="Incomplete Stage 2 sources" className="list-disc space-y-1 pl-5">
-            {incompleteSources.map(([key, source]) => (
-              <li key={key}>
-                <span className="font-medium">{basketScreenerNames[key] ?? key}</span>
-                {" · "}{source.error || source.status}
-              </li>
-            ))}
-          </ul>
-        )}
-        <Link href={`/console/auto-rebalance-runs/zerodha/${sequence}`} className="inline-block text-blue-700 underline">
-          View India run #{sequence} evidence
-        </Link>
-      </div>
-    </section>
-  );
-}
+const partialOrderBlocker = "A verified Stage 1 and Stage 2 publication is required to generate orders.";
 
 function ScopedZerodhaBasketPreviewDialog({
   open,
@@ -3138,8 +3088,10 @@ function ScopedZerodhaBasketPreviewDialog({
   const [profilePending,setProfilePending] = useState(false);
   const [scorecardsExpanded, setScorecardsExpanded] = useState(false);
   const scoreRevision = savedRevision;
+  const analysisOnly = detailsData.analysisOnly;
   const shownScorecards = scorecardsExpanded ? scoreRevision?.scorecards ?? [] : [];
-  const scoreRow = scoreListing ? scoreRevision?.finalRows?.get(scoreListing) : undefined;
+  const savedScoreRow = analysisOnly?.rows.find(row => row.listing === scoreListing);
+  const scoreRow = scoreListing ? savedScoreRow ?? scoreRevision?.finalRows?.get(scoreListing) : undefined;
   const swingRows = new Map<string, SwingPlaybooksBasketRow>();
   for (const row of savedSwingRun?.rows ?? []) {
     if (row.listing === stockIdentity(row.symbol, row.exchange) && !swingRows.has(row.listing)) swingRows.set(row.listing, row);
@@ -3226,7 +3178,7 @@ function ScopedZerodhaBasketPreviewDialog({
     "Target Indmoney Stocks": "Target IndMoney Stocks", "Target Indmoney Amount": "Target IndMoney Amount",
   } : {}), ...(savedSwingRun ? {Consensus: "Evidence review", "Historical Weighted Score": "Historical Swing rank", "Screener": "Playbook", "Upstox LTP": "Saved price"} : {}), ...columnPreferences?.names, ...(churnEnabled ? {"Action New":"Raw Proposed Trade","Target Weight":"Model Target Weight","Weight Difference":"Model Weight Difference","Target Zerodha Stocks":"Model Target Zerodha Stocks","Target Zerodha Amount":"Model Target Zerodha Amount","Target Indmoney Stocks":"Model Target IndMoney Stocks","Target Indmoney Amount":"Model Target IndMoney Amount","Side":"Trade side"} : {}) } as Record<string, string>;
   const marketOpenForQuotes = useCallback(() => usBasket ? usEquitySession() !== "closed" : getIndiaMarketStatus().open, [usBasket]);
-  const readingBasket = (open || captureEvidence) && !savedSwingRun;
+  const readingBasket = (open || captureEvidence) && !savedSwingRun && !analysisOnly;
   const quoteRead = useBasketDisplayQuotes(readingBasket, tradingViewMarket, quoteInstruments,
     detailsData.portfolioSnapshot?.captured_at ?? null, { upstoxOnly: isZerodhaPreview, marketOpen: marketOpenForQuotes });
   const referenceListings = new Map((quoteRead.referenceListings ?? []).map(row => [row.instrument, row]));
@@ -3741,7 +3693,7 @@ function ScopedZerodhaBasketPreviewDialog({
       screeners: [...new Set([...(assigned ? [assigned] : []), ...labels])],
     }];
   });
-  const receiptDisabled = Boolean(churn.previewActive || churnSettingsOpen || savedSwingRun || scoreRevision?.preview || placing || !displayCalculations.historyReady ||
+  const receiptDisabled = Boolean(analysisOnly || churn.previewActive || churnSettingsOpen || savedSwingRun || scoreRevision?.preview || placing || !displayCalculations.historyReady ||
     receiptRows.length !== selectedOrders.length || !receiptRows.length);
   const freezeApproved = <FreezeBasketButton market={tradingViewMarket} finalId={scoreRevision?.finalId}
     sequence={scoreRevision?.sequence} rows={receiptRows} disabled={receiptDisabled} />;
@@ -3885,7 +3837,11 @@ function ScopedZerodhaBasketPreviewDialog({
     && !quoteRead.upstoxQuotes?.length;
   const selectionIsOnlyBlocker = isZerodhaPreview && orderBlockers.length === 1 && !selectedCount
     && orderBlockers[0] === "Select at least one stock.";
-  const reviewBlockers = churn.previewActive || churnSettingsOpen ? ["Close the blocker preview and save settings before reviewing orders."] : usBasket ? usSelectionBlockers : orderBlockers;
+  const reviewBlockers = analysisOnly
+    ? [partialOrderBlocker]
+    : churn.previewActive || churnSettingsOpen
+      ? ["Close the blocker preview and save settings before reviewing orders."]
+      : usBasket ? usSelectionBlockers : orderBlockers;
   const usReviewTitle = usEstimatesOnly ? "Review Basket Estimates" : "Review Final Order";
   const buttonText = isZerodhaPreview ? "Place Order" : usEstimatesOnly ? usReviewTitle : (primaryButtonLabel ?? "Place Order");
   const busyText = executionMode === "direct_market" ? "Placing…" : "Opening…";
@@ -3971,7 +3927,7 @@ function ScopedZerodhaBasketPreviewDialog({
     <Button
       type="button"
       onClick={() => {
-        if (savedSwingRun || churn.previewActive || churnSettingsOpen) return;
+        if (analysisOnly || savedSwingRun || churn.previewActive || churnSettingsOpen) return;
         refreshEntryClock(version => version + 1);
         if (!usBasket) return onPlaceOrder(selectableRows);
         const needsQuoteCheck = usSession === "open" && selectedOrders.some(order => {
@@ -3996,6 +3952,28 @@ function ScopedZerodhaBasketPreviewDialog({
     </Button>
   );
 
+  const savedBasketAt = analysisOnly?.updated_at ?? scoreRevision?.capturedAt;
+  const usBuyHistoryEvidence = !savedSwingRun && usBasket && <div data-basket-v2-section="orders blocked" className="sticky left-5">
+      {open && widthOwner != null && currentBrokerReceiptSnapshot && <PortfolioTradeReconciliation
+        key={String(widthOwner) + ":" + currentBrokerReceiptSnapshot.id + ":" + currentBrokerReceiptSnapshot.captured_at}
+        market="us" expectedSnapshot={currentBrokerReceiptSnapshot} />}
+      {!loading && !currentBrokerReceiptSnapshot && <p role="status" className="mb-2 text-xs text-amber-800">Current broker ledger: holdings snapshot unavailable; reconciliation not verified.</p>}
+      {!loading && detailsData.partialBuyHistory !== undefined && (detailsData.partialBuyHistory
+        ? open && widthOwner != null && <PartialUsBuyHistory
+          key={String(widthOwner) + ":" + detailsData.partialBuyHistory.finalId + ":" + detailsData.partialBuyHistory.snapshot.id}
+          receipt={detailsData.partialBuyHistory} />
+        : <p role="status" className="mb-2 text-xs text-amber-800">Saved partial holdings acquisition history not assessed: exact frozen receipt unavailable.</p>)}
+      {!loading && detailsData.partialBuyHistory === undefined && !buyHistorySnapshot && <p role="status" className="mb-2 text-xs text-amber-800">
+        Basket buy history and purchase-time score coverage not assessed: no eligible saved basket holdings snapshot.
+        The broker ledger is independent; no purchase evidence has been inferred.
+      </p>}
+      {buyHistorySnapshot && <p className="mb-2 text-xs text-slate-600">Basket buy-history holdings capture: <time
+        dateTime={buyHistorySnapshot.captured_at}>{formatCompactQuoteTime(buyHistorySnapshot.captured_at)}</time>.
+        Coverage below is for this saved basket, not a later broker capture.</p>}
+      {buyHistorySnapshot && buyHistory.loading && <p role="status" className="mb-2 text-xs text-slate-600">Checking saved basket acquisition history…</p>}
+      {buyHistorySnapshot && buyHistory.error && <p role="alert" className="mb-2 text-xs text-red-700">Basket acquisition history unavailable. <button type="button" className="underline" onClick={buyHistory.retry}>Retry</button></p>}
+    </div>;
+
   return (
     <>
     <div inert={churnSettingsOpen || scoreRow || displayCalculations.popupOpen || protection.popupOpen || unitsDetailOrder || columnMenu || renameColumn || marketNoticeOpen || usOrderReview || swingParametersOpen ? true : undefined} className="basket-review-backdrop" onClick={onClose}>
@@ -4009,7 +3987,7 @@ function ScopedZerodhaBasketPreviewDialog({
             </div>
             <div className="mt-2 flex flex-wrap items-center gap-3">
               <div><h3 className="text-xl font-bold text-slate-950">{basketTitle}</h3>
-                {isZerodhaPreview && <p className="text-xs text-slate-600">Last updated: {scoreRevision?.capturedAt ? new Date(scoreRevision.capturedAt).toLocaleString("en-IN", {timeZone:"Asia/Kolkata"}) + " IST" : "Unavailable"}</p>}
+                {(isZerodhaPreview || analysisOnly) && <p className="text-xs text-slate-600">Last updated: {savedBasketAt ? formatTimestamp(savedBasketAt) : "Unavailable"}</p>}
               </div>
               <BasketMarketClosedNotice closed={usBasket ? usSession === "closed" : !marketStatus.open} executionMode={executionMode} onOpenChange={setMarketNoticeOpen} market={tradingViewMarket} />
               {usSession === "unknown" && <span className="text-xs text-slate-600">US session schedule unavailable</span>}
@@ -4025,12 +4003,12 @@ function ScopedZerodhaBasketPreviewDialog({
                 </button>
                 {basketInfoOpen ? (
                   <div className="absolute left-0 top-10 z-20 w-96 max-w-[calc(100vw-3rem)] rounded-2xl border border-blue-100 bg-white p-4 text-sm leading-6 text-slate-600 shadow-xl shadow-slate-900/10">
-                    {basketInfoText}
+                    {analysisOnly ? "Review the scores and signals saved for this run. " + partialOrderBlocker : basketInfoText}
                   </div>
                 ) : null}
               </div>
               <TradingViewUrlListButton
-                items={orders.map((order) => ({
+                items={(analysisOnly?.rows ?? orders).map((order) => ({
                   symbol: order.symbol,
                   market: tradingViewMarket,
                   exchange: order.exchange,
@@ -4078,7 +4056,17 @@ function ScopedZerodhaBasketPreviewDialog({
         <div role="region" aria-label="Basket orders, scroll to inspect" tabIndex={0} className="basket-review-content">
           {loading ? (isZerodhaPreview ? <ZerodhaBasketLoading /> : (
             <ZerodhaBasketLoading label={loadingLabel}/>
-          )) : orders.length || allocationUniverse.length || reviewRows.length || !error || usBasket ? (
+          )) : analysisOnly ? (
+            <>
+              {error && <p role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">{error}</p>}
+              <AnalysisOnlyBasketPreview final={analysisOnly} market={exitMarket} compact={v2 && basketV2Compact}
+                board={weightBoard} onOpenScore={setScoreListing}
+                riskCell={row => <ExitRiskCell state={exitCoverage} market={exitMarket} listing={row.listing}
+                  identity={usBasket ? row.identity : row.isin} />} />
+              <ExitRiskBanner state={exitCoverage} market={exitMarket} />
+              {usBuyHistoryEvidence}
+            </>
+          ) : orders.length || allocationUniverse.length || reviewRows.length || !error || usBasket ? (
             <>
               <div className="sticky left-5">
                 {scoreRevision?.sourceNotice && (
@@ -4232,26 +4220,7 @@ function ScopedZerodhaBasketPreviewDialog({
               <h3 data-basket-v2-section="orders blocked" className="sticky left-5 mb-2 text-lg font-bold text-slate-900">Order Basket</h3>
               <ExitRiskBanner state={exitCoverage} market={exitMarket} />
               {pilot.error && <p role="alert" className="sticky left-5 mb-3 text-sm text-red-700">{pilot.error}</p>}
-              {!savedSwingRun && tradingViewMarket === "us" && <div data-basket-v2-section="orders blocked" className="sticky left-5">
-                {open && widthOwner != null && currentBrokerReceiptSnapshot && <PortfolioTradeReconciliation
-                  key={String(widthOwner) + ":" + currentBrokerReceiptSnapshot.id + ":" + currentBrokerReceiptSnapshot.captured_at}
-                  market="us" expectedSnapshot={currentBrokerReceiptSnapshot} />}
-                {!loading && !currentBrokerReceiptSnapshot && <p role="status" className="mb-2 text-xs text-amber-800">Current broker ledger: holdings snapshot unavailable; reconciliation not verified.</p>}
-                {!loading && detailsData.partialBuyHistory !== undefined && (detailsData.partialBuyHistory
-                  ? open && widthOwner != null && <PartialUsBuyHistory
-                    key={String(widthOwner) + ":" + detailsData.partialBuyHistory.finalId + ":" + detailsData.partialBuyHistory.snapshot.id}
-                    receipt={detailsData.partialBuyHistory} />
-                  : <p role="status" className="mb-2 text-xs text-amber-800">Saved partial holdings acquisition history not assessed: exact frozen receipt unavailable.</p>)}
-                {!loading && detailsData.partialBuyHistory === undefined && !buyHistorySnapshot && <p role="status" className="mb-2 text-xs text-amber-800">
-                  Basket buy history and purchase-time score coverage not assessed: no eligible saved basket holdings snapshot.
-                  The broker ledger is independent; no purchase evidence has been inferred.
-                </p>}
-                {buyHistorySnapshot && <p className="mb-2 text-xs text-slate-600">Basket buy-history holdings capture: <time
-                  dateTime={buyHistorySnapshot.captured_at}>{formatCompactQuoteTime(buyHistorySnapshot.captured_at)}</time>.
-                  Coverage below is for this saved basket, not a later broker capture.</p>}
-                {buyHistorySnapshot && buyHistory.loading && <p role="status" className="mb-2 text-xs text-slate-600">Checking saved basket acquisition history…</p>}
-                {buyHistorySnapshot && buyHistory.error && <p role="alert" className="mb-2 text-xs text-red-700">Basket acquisition history unavailable. <button type="button" className="underline" onClick={buyHistory.retry}>Retry</button></p>}
-              </div>}
+              {usBuyHistoryEvidence}
               {!savedSwingRun && buyCoverage && <p role="status" className={`sticky left-5 mb-2 text-xs ${buyCoverage.reconciled === buyCoverage.total && !buyCoverage.identityGaps.length ? "text-emerald-700" : "text-amber-800"}`}>
                 Buy history: {buyCoverage.reconciled}/{buyCoverage.total} holdings reconciled · {buyCoverage.scored}/{buyCoverage.total} with purchase scores.
                 {buyCoverage.identityGaps.length > 0 && <> Unresolved holdings identity: {buyCoverage.identityGaps.join(", ")}.</>}
@@ -4592,13 +4561,12 @@ function ScopedZerodhaBasketPreviewDialog({
                   No Sell All, Trim, Add more, or Buy New {basketBrokerLabel} actionables are available yet.
                 </div>
               )}
-              {detailsData.analysisOnly && <ZerodhaAnalysisOnlyOrderPreview {...detailsData.analysisOnly} />}
             </>
           )}
         </div>
 
         <div className="basket-v2-footer sticky bottom-0 z-10 flex shrink-0 items-end gap-3 border-t border-slate-200 bg-white p-4 sm:p-5">
-          {!isZerodhaPreview ? <div className="min-w-0 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          {!isZerodhaPreview && !analysisOnly ? <div className="min-w-0 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
             Review selected US stock quantities and USD amounts before confirming the final basket.
           </div> : null}
           <span role="status" className="shrink-0 text-sm font-semibold">{selectedCount} {churn.previewActive?"preview candidates":"selected"}</span>
@@ -4687,12 +4655,12 @@ function ScopedZerodhaBasketPreviewDialog({
         ] as const).map(([label, value]) => <Fragment key={label}><dt className="font-medium">{label}</dt><dd>{value ?? "—"}</dd></Fragment>)}
       </dl>
     </BasketModalLayer>}
-    {scoreRow && !savedSwingRun && <WeightDialog key={scoreRow.listing+":"+Boolean(weightBoard)} row={scoreRow} weights={scoreRevision?.weights} board={weightBoard} onCancel={()=>setScoreListing(null)}
-      onSave={weightBoard && refreshWeights && scoreRevision?.finalId ? async (weights,version)=>{
+    {scoreRow && !savedSwingRun && <WeightDialog key={scoreRow.listing+":"+Boolean(weightBoard)} row={scoreRow} weights={analysisOnly?.policy?.weights ?? scoreRevision?.weights} board={weightBoard} onCancel={()=>setScoreListing(null)}
+      onSave={!analysisOnly && weightBoard && refreshWeights && scoreRevision?.finalId ? async (weights,version)=>{
         const receipt=await refreshWeights(weights,version);
         setManualDraftUnits({});setPriceReviews(new Set());return receipt;
       } : undefined}
-      basketState={{finalId:scoreRevision?.finalId,ready:displayCalculations.historyReady,error:displayCalculations.historyIssue}} retryBasket={displayCalculations.retry}/>}
+      basketState={analysisOnly ? undefined : {finalId:scoreRevision?.finalId,ready:displayCalculations.historyReady,error:displayCalculations.historyIssue}} retryBasket={displayCalculations.retry}/>}
     {displayCalculations.renderPopup(netPurchases, selectedFees)}
     {protection.popup}
     {unitsDetailOrder ? <BasketUnitsPopup row={unitsDetailOrder} broker={basketBrokerLabel} onClose={() => setUnitsDetailId(null)} /> : null}
@@ -6337,13 +6305,13 @@ export function RebalanceWorkflowSections({
         return;
       }
       if (finalResult.value?.analysis_only) {
-        const { sequence, stage2_coverage } = finalResult.value;
+        const { stage2_coverage } = finalResult.value;
         setZerodhaBasketDetailsData({
           portfolioSnapshot: null, eventsAnalysis: null, threatsAnalysis: null, error: null,
-          analysisOnly: { sequence, stage2_coverage },
+          analysisOnly: finalResult.value,
         });
         setZerodhaBasketError(stage2_coverage?.reason ?? "PARTIAL / ANALYSIS-ONLY — no executable orders");
-        setVerificationIssue("A verified Stage 1 and Stage 2 publication is required to generate orders.");
+        setVerificationIssue(partialOrderBlocker);
         setZerodhaDirectMarketAvailable(false);
         return;
       }
@@ -6584,12 +6552,12 @@ export function RebalanceWorkflowSections({
         return;
       }
       if (final.analysis_only) {
-        // The exact archived snapshot is for acquisition evidence ONLY; leave
-        // the execution snapshot, allocation universe and score revision empty.
+        // Keep saved analysis and acquisition evidence outside the order calculation inputs.
         const savedSnapshot = final.snapshot_id
           ? await apiService.indmoneyUsPortfolioSnapshot(final.snapshot_id).catch(() => null) : null;
         if (generation !== indmoneyPreparation.current) return;
         setIndmoneyBasketDetailsData({ portfolioSnapshot: null, buyHistorySnapshot: stockFlow.portfolioSnapshot,
+          analysisOnly: final,
           partialBuyHistory: partialUsBuyHistoryReceipt(final, savedSnapshot, sequence && !previous ? sequence : undefined),
           eventsAnalysis: null, threatsAnalysis: null, error: null });
         setIndmoneyBasketError(final.stage2_coverage?.reason ?? "PARTIAL / ANALYSIS-ONLY — no executable orders");
