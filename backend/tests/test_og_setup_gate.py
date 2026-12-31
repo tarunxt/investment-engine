@@ -1,7 +1,8 @@
 """Regression and walk-forward fixtures for the shared India/US admission gate."""
 import unittest
 
-from app.domains.scorecards.og_setup_gate import chart_gate, SCANS
+from app.domains.scorecards.india_chart_recovery import ChartRecovery
+from app.domains.scorecards.og_setup_gate import chart_gate, verified_reclaim_rejection, SCANS
 from app.domains.scorecards.og_chart_advice import tight_base_channel
 from app.domains.scorecards.og_setup_replay import replay
 
@@ -61,6 +62,34 @@ class SetupGateTests(unittest.TestCase):
         self.check("base-reclaim", [candle(95, 100, 90)] * 126 + [bars[-3]], "Does not fit")
         self.check("base-reclaim", bars[:-1] + [candle(93, 95, 92)], "Does not fit")
         self.check("base-reclaim", bars[:-1] + [candle(110, 112, 108)], "Does not fit")
+
+    def test_verified_short_reclaim_rejection_matches_full_gate(self):
+        full = dated(reclaim()[:-1] + [candle(93, 95, 92)])
+        trailing = full[-60:]
+        expected = chart_gate("base-reclaim", full)
+        self.assertEqual(expected["status"], "Does not fit")
+        self.assertEqual(chart_gate("base-reclaim", trailing)["status"], "Unverified")
+        self.assertEqual(verified_reclaim_rejection(trailing), {
+            "short_rejection": True, "reasons": expected["reasons"],
+            "rejection_session_start": trailing[0][0], "rejection_session_end": trailing[-1][0],
+        })
+
+        recovery = ChartRecovery()
+        recovery.record_windows({"NSE:TEST": {"bars": trailing}}, "base-reclaim")
+        charts, coverage, unresolved = recovery.coverage({"NSE:TEST": "test"}, 0, "base-reclaim")
+        self.assertEqual(charts, {})
+        self.assertEqual(unresolved, set())
+        self.assertEqual(coverage["verified_short_window_rejections"], 1)
+
+    def test_short_reclaim_cannot_qualify_or_reject_an_invalid_window(self):
+        good = dated(reclaim())[-60:]
+        self.assertIsNone(verified_reclaim_rejection(good))
+        self.assertIsNone(verified_reclaim_rejection(good[1:]))
+        invalid = [*good[:-1], (good[-1][0], (100, 99, 98, 100, 100))]
+        self.assertIsNone(verified_reclaim_rejection(invalid))
+        recovery = ChartRecovery()
+        recovery.record_windows({"NSE:TEST": {"bars": good}}, "base-reclaim")
+        self.assertEqual(recovery.coverage({"NSE:TEST": "test"}, 0, "base-reclaim")[2], {"NSE:TEST"})
 
     def test_replay_uses_next_open_and_only_completed_forward_horizons(self):
         bars = dated(trend() + [candle(110)] * 10)

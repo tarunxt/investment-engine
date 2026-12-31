@@ -15,14 +15,35 @@ test('rule based screener status and elapsed time stay aligned for India and US'
     import { createRoot } from 'react-dom/client';
     import { useState } from 'react';
     import { PlaybookScanTile } from '@/components/screeners/PlaybookScanTile';
+    import { PlaybookScanResults } from '@/components/screeners/PlaybookScanResults';
+    import { UsRuleScanStage } from '@/components/screeners/UsRuleScanStage';
     import { CsvScreenerTile } from '@/components/screeners/CsvScreenerTile';
     import { TileRunSelection } from '@/components/shared/TileRunSelection';
     const start = ${JSON.stringify(start)}, finish = ${JSON.stringify(finish)};
     const market = new URLSearchParams(location.search).get('market') || 'us';
     const client = { get: async () => ({version:1, market:{timezone:'UTC'}}), post: async () => { throw Error('Writes forbidden'); } };
+    const savedEvidenceClient = {
+      get(path, options) {
+        const timeout = options?.timeoutMs ?? 5000;
+        return new Promise((resolve, reject) => setTimeout(() => {
+          if (timeout < 6000) { reject(Error('Saved evidence timed out')); return; }
+          if (path.endsWith('/capture/trend-pullback?record=42')) {
+            resolve({id:42,failure:true,error:'Directory source timed out'}); return;
+          }
+          if (path.endsWith('/gpt-output-2/42?scan=trend-pullback&chart_revision=51')) {
+            resolve({capture:{query:'Archived India source conditions'},columns:[],rows:[]}); return;
+          }
+          reject(Error('Unexpected saved evidence route'));
+        }, Math.min(timeout, 6000)));
+      },
+      post: client.post,
+    };
     const modes = ['queued','running','retry','missing-start','invalid-start','fresh-wait','fresh-captured','fresh-charts','completed','failed'];
     function Fixture(){
       const [mode,setMode]=useState(new URLSearchParams(location.search).get('mode') || 'running');
+      if (mode === 'saved-evidence') return market === 'us'
+        ? <UsRuleScanStage client={savedEvidenceClient} scan="trend-pullback" record={42} view="output" assignment={null}/>
+        : <PlaybookScanResults client={savedEvidenceClient} scan="trend-pullback" record={42} chartRevision={51} showResults={false}/>;
       const retry=mode==='retry', fresh=mode.startsWith('fresh-'), terminal=['completed','failed'].includes(mode);
       const state=terminal?mode:retry||mode==='queued'||fresh?'queued':'running';
       const workflow={id:42,status:state,error:null,count:terminal?25:0,parameters:33,
@@ -106,6 +127,11 @@ test('rule based screener status and elapsed time stay aligned for India and US'
       await choose('queued'); await verify('—');
       await choose('missing-start'); await verify('Awaiting start time');
       await choose('invalid-start'); await verify('Awaiting start time');
+      await page.goto(origin+'/?mode=saved-evidence&market='+market);
+      await page.getByText(market === 'us' ? 'Loading screener results…' : 'Loading Screener.in results…').waitFor();
+      await page.clock.runFor(6200);
+      await page.getByText(market === 'us' ? /Capture #42 failed · Directory source timed out/ : 'Archived India source conditions').waitFor();
+      assert.equal(await page.getByText('Saved evidence timed out').count(),0);
       assert.deepEqual(errors,[]);
       await page.close();
     }

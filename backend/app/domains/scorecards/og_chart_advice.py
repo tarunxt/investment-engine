@@ -5,6 +5,7 @@ from statistics import mean
 POLICY = "og-chart-advice-v1"
 TIGHT_BASE = "tight-base"
 BASE_RECLAIM = "base-reclaim"
+BASE_RECLAIM_MA_WINDOW = 60
 SETUPS = (TIGHT_BASE, BASE_RECLAIM)
 TIGHT_BASE_SESSIONS = 28
 TIGHT_BASE_WIDTH_SESSIONS = 8  # Seven completed sessions before the decision candle.
@@ -120,7 +121,7 @@ def base_reclaim(bars):
     if len(bars) < 21:
         return fit(BASE_RECLAIM, "Unverified", "At least 21 completed sessions are required for a local pivot.")
     prices = [bar for _, bar in bars]
-    full_ma_window = len(bars) >= 60
+    full_ma_window = len(bars) >= BASE_RECLAIM_MA_WINDOW
     close = prices[-1][3]
     prior_highs = [bar[1] for bar in prices[-21:-1] if bar[1] > close]
     metrics = {"decision_close": close, "sma50": mean(bar[3] for bar in prices[-50:]) if len(prices) >= 50 else None,

@@ -4,10 +4,10 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from .og_chart_advice import (
-    CHANNEL_HISTORY_SESSIONS, TIGHT_BASE, eligible_tight_base_channel, exceeds_tight_base_width,
+    BASE_RECLAIM, CHANNEL_HISTORY_SESSIONS, TIGHT_BASE, eligible_tight_base_channel, exceeds_tight_base_width,
     tight_base, tight_base_channel,
 )
-from .og_setup_gate import chart_gate
+from .og_setup_gate import chart_gate, verified_reclaim_rejection
 
 BATCH_SIZE = 100
 
@@ -51,6 +51,10 @@ class ChartRecovery:
                     continue
                 if gate["status"] != "Unverified":
                     self.decisions[listing] = {"reasons": gate["reasons"]}
+                    continue
+                if setup == BASE_RECLAIM and len(bars) < CHANNEL_HISTORY_SESSIONS:
+                    if rejection := verified_reclaim_rejection(bars):
+                        self.decisions[listing] = rejection
                     continue
                 if setup != TIGHT_BASE or len(bars) >= CHANNEL_HISTORY_SESSIONS:
                     continue

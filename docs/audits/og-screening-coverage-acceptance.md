@@ -119,6 +119,32 @@ Recurring mandatory checks (every US rule capture and each release):
   gates. Record the served release, scheduler and source evidence and retain
   guarded outcomes as preview-only. No paid run or broker order is needed.
 
+### 31 December 2026 — retained chart and directory evidence
+
+- India #369. Re-read captures 7138, 7131 and 7128 at the existing 29 December
+  session cutoff. Verify all missing same-venue sessions or a provable setup
+  rejection on the saved inputs. Base & Reclaim can be rejected on the final
+  60 completed, contiguous, consistently adjusted sessions if the same 50 DMA
+  and local pivot rules fail. A passing trailing window still needs all 127
+  sessions before qualification. Test incomplete and invalid trailing data,
+  equivalent full-window rejection reasons and append-only recovery receipts.
+- US #199 and #200. Preserve the original venue failures. Before closing the
+  directory finding, verify that each full same-session Nasdaq and SEC receipt
+  was available by its decision cutoff and satisfies the original CAP1 gates.
+  An SEC identity read and the official Nasdaq Trader listing file establish
+  venue evidence only. Verify all three rule scans before crediting recovery.
+- Save and open the original failed US #200 capture, record 7358. A saved
+  capture that responds after five seconds must still display its own
+  source-by-source failure within the existing scorecard read budget. Compare
+  the exact India saved capture and pinned chart revision through the same
+  class of read. Exercise the slow-success and terminal-error displays.
+- Check the two Exit Scans routes on the served build and compare exact
+  holdings membership, archive dates and the safe projection after reload.
+  Preserve the separate natural required-read failure and optional US archive
+  failure acceptance checks. Require nonzero eligible V1/V2 preview rows for
+  both markets with verified quotes, spendable cash and costs, with broker
+  submission guarded. A legitimately empty preview leaves this check open.
+
 ## 26 December 2026 — chart coverage and run-log investigation (OPEN)
 
 Read-only saved India #360 evidence: Trend & Pullback capture 6515, partial
