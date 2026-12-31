@@ -112,6 +112,13 @@ test("both OG basket presentations wait for verified history and pin the same se
   assert.match(launch, /openIndmoneyBasketPreview\(basketSequence\)/);
 });
 
+test("saved run selections share the scorecard read budget and remain cancellable", () => {
+  const selection = readFileSync(new URL("../lib/useWorkflowRunSelection.ts", import.meta.url), "utf8");
+  assert.match(selection, /import \{ SCORECARD_READ_OPTIONS \} from "\.\/independentScorecards"/);
+  assert.match(selection, /client\.get<Saved>\(path, \{ \.\.\.SCORECARD_READ_OPTIONS, signal: controller\.signal \}\)/);
+  assert.match(selection, /return \(\) => controller\.abort\(\)/);
+});
+
 test("stage cards keep every shortcut as an independent native button", () => {
   const tileStart = sharedTileSource.indexOf("function WorkflowStageTile");
   const tileEnd = sharedTileSource.length;

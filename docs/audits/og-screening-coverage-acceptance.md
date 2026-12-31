@@ -148,7 +148,9 @@ Recurring mandatory checks (every US rule capture and each release):
   authoritative saved-workflow lookup. India also needs its saved scorecard
   selection. After those reads settle, both buttons must use the same current
   sequence, including an analysis-only saved run. Regress the fresh-load window
-  and the disabled controls in the stage views.
+  and the disabled controls in the stage views. Exercise a saved selection
+  response after the ordinary five-second deadline and within the scorecard
+  read budget. The view controls must wait for the actual preference receipt.
 
 ## 26 December 2026 — chart coverage and run-log investigation (OPEN)
 

@@ -22,13 +22,25 @@ try {
  import {WorkflowStageLedger,WorkflowStageLedgerViews} from ${JSON.stringify(path.join(frontend,'components/shared/WorkflowStageLedger.tsx'))};
  import {ZerodhaRunGate} from ${JSON.stringify(path.join(frontend,'components/shared/ZerodhaRunGate.tsx'))};
  import {WorkflowStageTile,STAGE_ORDER} from ${JSON.stringify(path.join(frontend,'components/shared/WorkflowStageTile.tsx'))};
+ import {useWorkflowRunSelection} from ${JSON.stringify(path.join(frontend,'lib/useWorkflowRunSelection.ts'))};
  window.actions=[];
  const now=Date.parse('2026-11-01T03:00:00Z');
  const getStatus=async()=>({connected:Boolean(window.brokerConnected)});
  const connect=async()=>{window.actions.push('connect');if(window.rejectLogin)throw new Error('Broker sign-in cancelled');window.brokerConnected=true;};
+ const selectionClient={
+   get:(path,options)=>new Promise((resolve,reject)=>{
+     const responseMs=6000, timeoutMs=options?.timeoutMs??5000;
+     setTimeout(()=>timeoutMs<responseMs?reject(new Error('Saved selection timed out')):resolve({excluded:[]}),
+       Math.min(responseMs,timeoutMs));
+   }),
+   post:async()=>{throw new Error('This saved selection fixture is read only');},
+ };
  function Fixture(){
  const [market,setMarket]=useState('India'),[view,setView]=useState('ledger'),[state,setState]=useState(new URLSearchParams(location.search).get('fixture')||'loaded'),[checks,setChecks]=useState({});
  const board=new URLSearchParams(location.search).has('board');
+ const slowSelection=new URLSearchParams(location.search).has('slow-selection');
+ const selection=useWorkflowRunSelection(selectionClient,'india',slowSelection);
+ const basketUnavailable=state==='loading'||(slowSelection&&!selection.ready)?'Waiting for saved workflow evidence':undefined;
  const call=(name)=>()=>window.actions.push(name);
  const stages=[...STAGE_ORDER].sort((a,b)=>["sync","swing","rebalance","technical","threats","pairwise","actionables"].indexOf(a)-["sync","swing","rebalance","technical","threats","pairwise","actionables"].indexOf(b)).map((stage,index)=>{
  const palette=new URLSearchParams(location.search).get('palette');
@@ -64,7 +76,7 @@ try {
  }
  return <WorkflowStageTile key={stage} stage={stage} info={info} now={now} selectable={state==='selection'} selected={Boolean(checks[stage])} onClick={state==='selection'?()=>setChecks({...checks,[stage]:!checks[stage]}):call('open:'+stage)} onInfoClick={!['sync','actionables'].includes(stage)?call('models:'+stage):undefined} onInputClick={stage!=='sync'?call('inputs:'+stage):undefined} onPromptClick={!['sync','actionables'].includes(stage)?call('prompt:'+stage):undefined} onOutputClick={call('output:'+stage)} onSyncNowClick={stage==='sync'?call('sync'):undefined}
    onPlaceOrderClick={stage==='actionables'?call('order:'+market):undefined} onPlaceOrderV2Click={stage==='actionables'?call('order-v2:'+market):undefined}
-   placeOrderUnavailable={state==='loading'?'Waiting for saved workflow evidence':undefined} placeOrderLabel={market==='US'?'Final Order':'Place Order'} onCalculationsClick={stage==='actionables'?call('calculation'):undefined}/>;
+   placeOrderUnavailable={basketUnavailable} placeOrderLabel={market==='US'?'Final Order':'Place Order'} onCalculationsClick={stage==='actionables'?call('calculation'):undefined}/>;
  });
  return <main className="mx-auto max-w-[1380px] p-4 text-slate-700"><h1 className="mb-3 text-xl font-bold text-slate-950">Automated rebalance · offline fixture</h1>
  <WorkflowStageLedgerViews market={market==='India'?'zerodha':'indmoneyUs'} view={view} onChange={(m,v)=>{setMarket(m==='zerodha'?'India':'US');setView(v)}}/>
@@ -221,6 +233,16 @@ try {
      await button.click();
      assert.equal(await page.evaluate(()=>window.actions.at(-1)),(index?'order-v2:':'order:')+market);
    }
+ }
+ await page.goto(origin+'?board=1&slow-selection=1');
+ for(const name of ['Place Order','View Final Basket 2']){
+   const control=board.getByRole('button',{name,exact:true});
+   await control.waitFor();
+   assert.equal(await control.isDisabled(),true);
+ }
+ for(const [name,label] of [['Place Order','order:India'],['View Final Basket 2','order-v2:India']]){
+   await board.getByRole('button',{name,exact:true}).click({timeout:11000});
+   assert.equal(await page.evaluate(()=>window.actions.at(-1)),label);
  }
  for (const [market, fragment] of [['zerodha','india-workflow'],['indmoney-us','us-workflow']]) {
    await page.goto(origin+'?board=1#'+fragment);
