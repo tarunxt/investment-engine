@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { apiService } from "@/services/api";
+import { SCORECARD_READ_OPTIONS } from "./independentScorecards";
 import type { BoardMarket } from "./scorecardBoard";
 import { URLs } from "./urls";
 
@@ -20,7 +21,7 @@ export function useWorkflowRunSelection(client: Pick<typeof apiService, "get" | 
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
-    client.get<Saved>(path, { signal: controller.signal }).then(data => {
+    client.get<Saved>(path, { ...SCORECARD_READ_OPTIONS, signal: controller.signal }).then(data => {
       if (controller.signal.aborted) return;
       if (!Array.isArray(data.excluded)) throw new Error("Invalid saved selection");
       setSaved(data);
