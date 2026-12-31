@@ -7,6 +7,81 @@ from test_recommendation_audit_integration import db, source  # noqa: F401
 
 AS_OF = datetime(2026, 10, 28, 18, tzinfo=timezone.utc)
 
+
+@pytest.mark.parametrize("market,portfolio,exchange,other_exchange", [
+    ("india", "india", "NSE", "BSE"), ("us", "indmoney_us", "NASDAQ", "NYSE"),
+])
+def test_analysis_basket_reads_pinned_partial_and_original_history_by_listing(db, market, portfolio, exchange, other_exchange):
+    from app.domains.runs.models import AutoRebalanceWorkflow as Workflow, AutoRebalanceWorkflowStage as Stage
+    from app.domains.scorecards.storage import stage_key
+
+    Workflow.__table__.create(db.bind)
+    Stage.__table__.create(db.bind)
+    end = AS_OF.replace(microsecond=123456)
+
+    def workflow(sequence, owner=1, venue=portfolio):
+        entry = Workflow(user_id=owner, portfolio=venue, sequence=sequence, label=str(sequence))
+        db.add(entry)
+        db.flush()
+        return entry
+
+    def saved(symbol, final, venue=exchange, **overrides):
+        return {"listing": f"{venue}:{symbol}", "exchange": venue, "symbol": symbol, "final": final,
+                "analysis_only": True, "trade_eligible": False, "action": None, "suggested_units": None, **overrides}
+
+    def capture(entry, revision, offset, rows, status="partial"):
+        stage = Stage(workflow_id=entry.id, stage=stage_key("final", f"fixture-{revision}", revision), status=status,
+                      created_at=(end - offset).replace(tzinfo=None), summary_json={"revision_id": revision, "result": {
+                          "schema": "independent-scorecards-v1", "sequence": entry.sequence, "portfolio": entry.portfolio,
+                          "revision_id": revision, "analysis_only": status == "partial",
+                          "stage2_coverage": {"status": status, "analysis_only": status == "partial"}, "rows": rows,
+                      }})
+        db.add(stage)
+        db.flush()
+        return stage
+
+    past = workflow(1)
+    capture(past, 10, timedelta(days=2), [saved("STOCK", 44)])
+    previous = capture(past, 11, timedelta(days=1), [saved("STOCK", 60), saved("STOCK", 35, other_exchange)])
+    capture(past, 12, timedelta(microseconds=-1), [saved("STOCK", 99)])
+    published = workflow(2)
+    capture(published, 20, timedelta(days=2), [saved("STOCK", 70)], "completed")
+    capture(published, 21, timedelta(days=1), [saved("STOCK", 90)])
+    capture(workflow(3), 30, timedelta(days=5), [saved("STOCK", 100)])
+    capture(workflow(4, owner=2), 40, timedelta(days=1), [saved("STOCK", 100)])
+    wrong_portfolio = "indmoney_us" if portfolio == "india" else "india"
+    capture(workflow(5, venue=wrong_portfolio), 50, timedelta(days=1), [saved("STOCK", 100)])
+    current = workflow(6)
+    pin = capture(current, 60, timedelta(), [
+        saved("STOCK", 80), saved("ZERO", 0), saved("MISSING", None), saved("INVALID", True),
+        saved("TRADE", 50, suggested_units=1), saved("DUPE", 50), saved("DUPE", 52),
+        saved("WRONG", 75, listing=f"{exchange}:TRADE"), saved("OTHER", 500),
+    ])
+    capture(current, 61, timedelta(microseconds=-1), [saved("STOCK", 98)])
+    db.commit()
+
+    def read(**overrides):
+        return score_history_view(db, **({"user_id": 1, "market": market, "days": 5, "as_of": end, "timezone_name": "UTC",
+            "symbols": ["STOCK", "ZERO", "MISSING", "INVALID", "TRADE", "DUPE", "OTHER"],
+            "basis": "analysis_workflow_final", "analysis_final_id": pin.id} | overrides))
+
+    result = read()
+    assert result["analysis_final_id"] == pin.id and not result["truncated"]
+    assert [(r["sequence"], r["score"], r["source"], r.get("final_id")) for r in result["workflow_finals"]
+            if r["exchange"] == exchange and r["symbol"] == "STOCK"] == [
+        (2, 70, "published", None), (1, 60, "analysis_only", previous.id), (6, 80, "analysis_only", pin.id),
+    ]
+    assert {(r["exchange"], r["symbol"], r["score"]) for r in result["workflow_finals"]} == {
+        (exchange, "STOCK", 60), (exchange, "STOCK", 70), (exchange, "STOCK", 80),
+        (exchange, "ZERO", 0), (other_exchange, "STOCK", 35),
+    }
+    for options in ({"analysis_final_id": None}, {"analysis_final_id": previous.id}, {"user_id": 2},
+                    {"market": "us" if market == "india" else "india"}, {"basis": "workflow_final"}):
+        with pytest.raises(ValueError):
+            read(**options)
+    assert [r["score"] for r in read(basis="workflow_final", analysis_final_id=None)["workflow_finals"]] == [70]
+
+
 def add(db, run, when, score=2.5, venue='NSE'):
     row = FinalActionableHistory(user_id=run.user_id, rebalance_run_id=run.id, market='india', stock_symbol='FIXTUREEQ', covered_at=when, formula_version='score-matrix-v1', formula_inputs_json={'stockExchange': venue}, coverage_status='suggested', score=score, action='Hold')
     db.add(row); db.commit(); return row

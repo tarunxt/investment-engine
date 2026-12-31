@@ -16,7 +16,7 @@ export type WorkflowCalculation = {
   divisor?: number | null; signed?: number | null; rationale?: number | null; mean_action?: number | null;
   pairwise?: number | null; threat?: number | null;
 };
-export type WorkflowFinalObservation = { calculation?: WorkflowCalculation; sequence: number; symbol: string; exchange: string; covered_at: string; score: number | null; currentBasket?: boolean };
+export type WorkflowFinalObservation = { calculation?: WorkflowCalculation; sequence: number; symbol: string; exchange: string; covered_at: string; score: number | null; currentBasket?: boolean; source?: "published" | "analysis_only"; final_id?: number };
 export type WorkflowScoreChartData = {
   start: string;
   end: string;
@@ -30,7 +30,8 @@ export type WorkflowScoreChartData = {
     amount?: number | null;
   }[];
 };
-export type BasketScoreHistory = { basis?: 'workflow_final'; workflow_finals?: WorkflowFinalObservation[]; market: 'india' | 'us'; symbols: string[]; as_of: string; window_start: string; timezone: string; days: number; truncated: boolean; observations: SavedScoreObservation[]; notes: string[] };
+export type BasketScoreHistory = { basis?: 'workflow_final' | 'analysis_workflow_final'; analysis_final_id?: number; workflow_finals?: WorkflowFinalObservation[]; market: 'india' | 'us'; symbols: string[]; as_of: string; window_start: string; timezone: string; days: number; truncated: boolean; observations: SavedScoreObservation[]; notes: string[] };
+export type BasketScoreHistoryRequest = Pick<BasketScoreHistory, "market" | "symbols" | "days" | "basis" | "analysis_final_id"> & { as_of?: string };
 export type DisplayParameters = { maximumStocks: number; days: number; cash: number; normalised: number; valid: boolean };
 export const defaultDisplayParameters = (): DisplayParameters => ({ maximumStocks: DEFAULT_MAXIMUM_STOCKS, days: 5, cash: 5, normalised: 9.5, valid: true });
 export const stockIdentity = (symbol: string, exchange: string) => `${exchange.toUpperCase()}:${symbol.toUpperCase()}`;
@@ -41,7 +42,7 @@ export function workflowFinalMean(history: BasketScoreHistory, symbol: string, e
     row.symbol === symbol && row.exchange === exchange && Number.isSafeInteger(row.sequence) && row.sequence > 0 &&
     typeof row.score === "number" && Number.isFinite(row.score) && row.score >= 0 && row.score <= 100 &&
     Date.parse(row.covered_at) > start && Date.parse(row.covered_at) <= end;
-  const saved = (history.basis === 'workflow_final' ? history.workflow_finals ?? [] : []).filter(eligible);
+  const saved = (history.basis === 'workflow_final' || history.basis === 'analysis_workflow_final' ? history.workflow_finals ?? [] : []).filter(eligible);
   const rows = current && eligible(current) && !history.truncated
     ? [...saved.filter(row => row.sequence !== current.sequence), {...current, currentBasket: true}]
     : saved;
