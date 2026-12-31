@@ -4,8 +4,12 @@ import {useBuyHistory} from "@/components/BuyHistoryDetails";
 import {partialUsBuyHistoryCoverage, type PartialUsBuyHistoryReceipt} from "@/lib/basketBuyHistory";
 
 /** This panel deliberately has no order, quote, scoring or import actions. */
-export function PartialUsBuyHistory({receipt}: {receipt: PartialUsBuyHistoryReceipt}) {
-  const history = useBuyHistory(true, "us", [...receipt.holdings.values()].map(row => row.listing), receipt.snapshot.captured_at);
+export function PartialUsBuyHistory({receipt, sharedHistory}: {
+  receipt: PartialUsBuyHistoryReceipt;
+  sharedHistory?: ReturnType<typeof useBuyHistory>;
+}) {
+  const localHistory = useBuyHistory(!sharedHistory, "us", [...receipt.holdings.values()].map(row => row.listing), receipt.snapshot.captured_at);
+  const history = sharedHistory ?? localHistory;
   const coverage = !history.loading && !history.error ? partialUsBuyHistoryCoverage(receipt, history.rows) : null;
   const complete = coverage && coverage.reconciled === coverage.total && coverage.scored === coverage.total &&
     coverage.screened === coverage.total;

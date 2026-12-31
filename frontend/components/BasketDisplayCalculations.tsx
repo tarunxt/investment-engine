@@ -1,4 +1,5 @@
 "use client";
+import { basketSizingColumns } from "@/lib/basketOrderColumns";
 import {usableIndiaBasketScore} from "@/lib/scorecardBasket";
 import { scorecardMean } from "@/lib/independentScorecards";
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
@@ -541,8 +542,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
     return <button type="button" className={draftUnits !== undefined ? "min-w-10 px-2 py-2 text-inherit transition-colors hover:brightness-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 rounded" : "whitespace-nowrap text-blue-700 transition-colors hover:text-blue-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 rounded"} aria-label={`${stock.symbol} ${label} calculation`} onClick={() => setPopup({ stock, kind: market === "india" ? "Action Zerodha Stocks" : "Action Indmoney Stocks", request, ...(draftUnits !== undefined && draftUnits !== null ? { draftUnits } : {}) })}>{quantity === null ? missingAllocation : `${draftUnits === undefined && quantity > 0 ? "+" : ""}${number(quantity)}`}</button>;
   };
   const issuerPeers = (stock: Stock) => stock.isin ? stocks.filter(other => other.isin === stock.isin && other.exchange !== stock.exchange) : [];
-  const cells = (stock: Stock, entryCell?: ReactNode, churnCells?: ReactNode, finalTrade?: {units:number; amount:number; side:"BUY"|"SELL"|null}) => {
-    const { mean, weight, pricing, target, comparison, shown, actionSizing, sourceStock, usTarget } = metrics(stock);
+  const historyCell = (stock: Stock, { mean, target, sourceStock }: Pick<ReturnType<typeof metrics>, "mean" | "target" | "sourceStock"> = metrics(stock)) => {
     const previousScore = previousHistory
       ? meanWithBasketScores(previousHistory.data, stock, previousHistory.finalRows, previousHistory.workflow).score
       : null;
@@ -552,6 +552,24 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
       : india && historyIncomplete ? "History incomplete"
       : (india || usFinals) && data && !data.truncated && !mean?.rows.length ? "No eligible score"
       : "Unavailable";
+    return <td className="whitespace-nowrap px-4 py-3" data-sort-value={mean?.score ?? previousScore ?? ""}>
+        {previousScore == null ? <button type="button" className="text-blue-700 transition-colors hover:text-blue-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 rounded"
+            aria-label={`${stock.symbol} Historical Weighted Score calculation`}
+            onClick={() => setPopup({ stock, kind: "Historical Weighted Score", request })}>
+            {loading ? <span role="status">Loading…</span> : mean?.score == null ? missingMean : formatMean(mean.score)}
+          </button>
+          : <span className="text-slate-700">{formatMean(previousScore)}<small className="block">Previous calculation</small></span>}
+        {previousScore == null && useFinals && data && !loading && !error && (!india || !historyIncomplete) && <small className="block text-slate-600">
+          {historyIncomplete ? "Incomplete history" : mean?.score != null ? `${mean.rows.length} workflow final(s) · out of 100` : "Coverage unavailable"}
+        </small>}
+        {india && target===0 && sourceStock.holdingQuantity===0 && issuerPeers(sourceStock).filter(peer=>(peer.holdingQuantity??0)>0).map(peer=>{
+          const listing = stockIdentity(peer.symbol,peer.exchange), shares = india.venues.get(listing)?.shares;
+          return <small key={listing} className="block text-slate-600">Same ISIN · {listing}: {peer.holdingQuantity} held{shares!=null && (" → "+shares+" target")}</small>;
+        })}
+      </td>;
+  };
+  const cells = (stock: Stock, entryCell?: ReactNode, churnCells?: ReactNode, finalTrade?: {units:number; amount:number; side:"BUY"|"SELL"|null}) => {
+    const { mean, weight, pricing, target, comparison, shown, actionSizing, sourceStock, usTarget } = metrics(stock);
     const pct = (value: number | null) => value === null ? "Unavailable" : `${(value * 100).toFixed(2)}%`;
     const button = (kind: string, value: number | null | undefined, text?: string) => <button type="button" className="text-blue-700 transition-colors hover:text-blue-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 rounded" title={kind === "Target Zerodha Stocks" || kind === "Target Zerodha Amount" ? pricing.label : undefined} aria-label={`${stock.symbol} ${kind} calculation`} onClick={() => setPopup({ stock, kind, request })}>{(loading || stock.quoteLoading && pricing.basis !== "limit_estimate" && (kind === "Target Zerodha Stocks" || kind === "Target Zerodha Amount")) ? <span role="status">Loading…</span> : text ?? number(value)}</button>;
     const labels = { actionStocks: `Action ${sizingBroker} Stocks`, actionAmount: `Action ${sizingBroker} Amount`, targetStocks: `Target ${sizingBroker} Stocks`, targetAmount: `Target ${sizingBroker} Amount` };
@@ -561,17 +579,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
       : `${actionSizing.amount > 0 ? "+" : ""}${formatBasketDisplayCurrency(actionSizing.amount, "USD")}`;
     const targetAmount = market === "india" ? formatBasketIntegerCurrency(targetShown?.amount) : formatBasketDisplayCurrency(targetShown?.amount, "USD");
     return <>
-      <td className="whitespace-nowrap px-4 py-3" data-sort-value={mean?.score ?? previousScore ?? ""}>
-        {previousScore == null ? button("Historical Weighted Score", mean?.score, mean?.score == null ? missingMean : formatMean(mean.score))
-          : <span className="text-slate-700">{formatMean(previousScore)}<small className="block">Previous calculation</small></span>}
-        {previousScore == null && useFinals && data && !loading && !error && (!india || !historyIncomplete) && <small className="block text-slate-600">
-          {historyIncomplete ? "Incomplete history" : mean?.score != null ? `${mean.rows.length} workflow final(s) · out of 100` : "Coverage unavailable"}
-        </small>}
-        {india && target===0 && sourceStock.holdingQuantity===0 && issuerPeers(sourceStock).filter(peer=>(peer.holdingQuantity??0)>0).map(peer=>{
-          const listing = stockIdentity(peer.symbol,peer.exchange), shares = india.venues.get(listing)?.shares;
-          return <small key={listing} className="block text-slate-600">Same ISIN · {listing}: {peer.holdingQuantity} held{shares!=null && (" → "+shares+" target")}</small>;
-        })}
-      </td>
+      {historyCell(stock, { mean, target, sourceStock })}
       {entryCell}
       <td className="whitespace-nowrap px-4 py-3" title={market === "india" ? "Stock current value (settled + T1 units) ÷ (portfolio exposure (settled + T1) + available margin)" : "Stock current holdings value ÷ (Current Portfolio Holdings Value + Available Margin)"}>{pct(comparison.current)}</td>
       <td className="whitespace-nowrap px-4 py-3">{target === null ? missingAllocation : button("Target Weight", target, pct(target))}</td>
@@ -591,7 +599,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   };
 
   const sizingBroker = market === "india" ? "Zerodha" : "Indmoney";
-  const headersWithChurn = (extra?: ReactNode) => <>{["Historical Weighted Score", ...(includeEntry ? ["Entry"] : []), "Current Weight", "Target Weight", "Weight Difference", "Action New", `Action ${sizingBroker} Stocks`, `Action ${sizingBroker} Amount`, `Target ${sizingBroker} Stocks`, `Target ${sizingBroker} Amount`].flatMap(label => [<th key={label} data-column-label={label} className="px-4 py-3">{useFinals && label === "Historical Weighted Score" ? meanLabel : label}</th>, ...(label === "Action New" && extra ? [extra] : [])])}</>;
+  const headersWithChurn = (extra?: ReactNode) => <>{basketSizingColumns(market, includeEntry).flatMap(label => [<th key={label} data-column-label={label} className="px-4 py-3">{useFinals && label === "Historical Weighted Score" ? meanLabel : label}</th>, ...(label === "Action New" && extra ? [extra] : [])])}</>;
   const headers = headersWithChurn();
 
   const activePopup = open && popup?.request === request ? popup : null;
@@ -708,5 +716,5 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   }
   return popupContent;
   };
-  return { historyReady: Boolean(data && !historyIncomplete), historyIncomplete, historyIssue: error || (historyIncomplete ? "Basket history is incomplete." : !parameters.valid ? "Review the basket parameters." : undefined), parameters, setParameters, cells, metrics, units, headers, headersWithChurn, renderDisclosure, renderPopup, popupOpen: Boolean(activePopup), lower, upper, showAll, loading, error, indiaBasis, strategies: india?.strategies ?? us?.strategies, strategyTrades, retry: () => setRetry(value => value + 1) };
+  return { historyReady: Boolean(data && !historyIncomplete), historyIncomplete, historyIssue: error || (historyIncomplete ? "Basket history is incomplete." : !parameters.valid ? "Review the basket parameters." : undefined), parameters, setParameters, cells, historyCell, metrics, units, headers, headersWithChurn, renderDisclosure, renderPopup, popupOpen: Boolean(activePopup), lower, upper, showAll, loading, error, indiaBasis, strategies: india?.strategies ?? us?.strategies, strategyTrades, retry: () => setRetry(value => value + 1) };
 }
