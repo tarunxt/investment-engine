@@ -139,22 +139,30 @@ async def test_india_tight_base_can_reject_a_verified_local_range_without_longer
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("swing_high,action,expected", [(120, False, True), (108, False, False), (120, True, False)])
-async def test_india_trend_recheck_can_prove_excess_depth_from_sparse_exchange_trades(
-    db_factory, monkeypatch, swing_high, action, expected,
+@pytest.mark.parametrize("setup,high,decision_bar,action,expected", [
+    ("trend-pullback", 120, True, False, True), ("trend-pullback", 120, False, False, True),
+    ("trend-pullback", 108, True, False, False), ("trend-pullback", 120, True, True, False),
+    ("tight-base", 120, False, False, True), ("tight-base", 104, False, False, False),
+    ("tight-base", 120, False, True, False),
+])
+async def test_india_recheck_can_prove_price_limit_from_sparse_exchange_trades(
+    db_factory, monkeypatch, setup, high, decision_bar, action, expected,
 ):
     from app.domains.bottom_fishing import archive_readiness
     from app.domains.runs.log_safety import safe_details
     from app.domains.scorecards.og_advice_sources import india_tight_base_assessment
-    from app.domains.scorecards.og_setup_gate import TREND_PULLBACK
 
     end = date(2026, 12, 29)
     days = tuple((end - timedelta(days=offset)).isoformat() for offset in reversed(range(127)))
     schedule = {day: day + "T15:30:00+05:30" for day in days}
     cutoff = STAMP("2026-12-30T09:30:00+05:30")
     monkeypatch.setattr(archive_readiness, "archive_scope", AsyncMock(return_value=({"NSE": schedule}, None, None, None)))
-    rows = {day: india_candle(INDIA, ISIN, day, schedule[day], cutoff.isoformat(), high=float(high))
-            for day, high in ((days[-12], swing_high), (days[-2], 104), (days[-1], 104))}
+    trend = setup == "trend-pullback"
+    examples = [(days[-12] if trend else days[-7], high), (days[-2], 104)]
+    if decision_bar:
+        examples.append((days[-1], 104))
+    rows = {day: india_candle(INDIA, ISIN, day, schedule[day], cutoff.isoformat(), high=float(price))
+            for day, price in examples}
     identities = {INDIA: ISIN}
     events = [{"date": days[-4], "kind": "Rights", "multiplier": None}] if action else []
     url = market_archive.nse_action_url(date.fromisoformat(days[-21]), end)
@@ -164,7 +172,7 @@ async def test_india_trend_recheck_can_prove_excess_depth_from_sparse_exchange_t
         await market_archive.store_bars(db, "india", identities, {INDIA: rows})
         await market_archive.store_action_windows(db, identities, days[-21], days[-1], {ISIN: events}, url, cutoff)
         charts, coverage = await india_tight_base_assessment(db, [(resolution, None, None)], cutoff,
-            setup=TREND_PULLBACK, recover=True, allow_network=False, resolved_receipts=receipts)
+            setup=setup, recover=True, allow_network=False, resolved_receipts=receipts)
 
     assert charts == {}
     assert coverage["unverified"] == int(not expected)
@@ -172,12 +180,47 @@ async def test_india_trend_recheck_can_prove_excess_depth_from_sparse_exchange_t
     if expected:
         receipt, = safe_details({"listing_coverage": receipts})["listing_coverage"]
         assert receipt["status"] == "short_window_rejected"
-        assert receipt["contiguous_sessions"] == 2
-        assert receipt["pullback_depth_floor_pct"] > 10
-        assert receipt["rejection_session_start"] == days[-21]
+        assert receipt["contiguous_sessions"] == (2 if decision_bar else 0)
+        field, threshold = ("pullback_depth_floor_pct", 10) if trend else ("tight_base_width_floor_pct", 8)
+        assert receipt[field] > threshold
+        assert receipt["rejection_session_start"] == days[-21 if trend else -8]
         assert receipt["rejection_session_end"] == days[-1]
     else:
         assert not receipts
+
+
+@pytest.mark.asyncio
+async def test_india_demerger_suffix_can_reject_reclaim_without_an_unverified_basis(db_factory, monkeypatch):
+    from app.domains.bottom_fishing import archive_readiness
+    from app.domains.scorecards.og_advice_sources import india_tight_base_assessment
+
+    end = date(2026, 12, 29)
+    days = tuple((end - timedelta(days=offset)).isoformat() for offset in reversed(range(127)))
+    schedule = {day: day + "T15:30:00+05:30" for day in days}
+    cutoff = STAMP("2026-12-30T09:30:00+05:30")
+    monkeypatch.setattr(archive_readiness, "archive_scope", AsyncMock(return_value=({"NSE": schedule}, None, None, None)))
+    rows = {day: india_candle(INDIA, ISIN, day, close, cutoff.isoformat()) for day, close in schedule.items()}
+    identities = {INDIA: ISIN}
+    action = {"date": days[-101], "kind": "Demerger", "multiplier": None}
+    url = market_archive.nse_action_url(date.fromisoformat(days[0]), end)
+    resolution = {"exchange": "NSE", "symbol": "ENRIN", "isin": ISIN}
+    receipts = []
+    async with db_factory.begin() as db:
+        await market_archive.store_bars(db, "india", identities, {INDIA: rows})
+        await market_archive.store_action_windows(db, identities, days[0], days[-1], {ISIN: [action]}, url, cutoff)
+        charts, coverage = await india_tight_base_assessment(db, [(resolution, None, None)], cutoff,
+            setup="base-reclaim", recover=True, allow_network=False, resolved_receipts=receipts)
+
+    assert charts == {}
+    assert coverage["unverified"] == 0
+    assert coverage["verified_short_window_rejections"] == 1
+    proof, = receipts
+    assert proof["normalized_sessions"] == 101
+    assert proof["rejection_session_start"] == days[-60]
+    assert proof["rejection_session_end"] == days[-1]
+    assert proof["action_sources"] == [{"url": url}]
+    assert proof["action_receipts"] == [{"session": days[-101], "action_kind": "demerger",
+                                         "reason": "corporate_action_basis_unresolved"}]
 
 
 @pytest.mark.asyncio

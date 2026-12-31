@@ -7,8 +7,8 @@ from math import isfinite
 from statistics import mean
 
 from .og_chart_advice import (
-    BASE_RECLAIM, BASE_RECLAIM_MA_WINDOW, CHANNEL_HISTORY_SESSIONS, TIGHT_BASE, base_reclaim,
-    eligible_tight_base_channel, tight_base_channel,
+    BASE_RECLAIM, BASE_RECLAIM_MA_WINDOW, CHANNEL_HISTORY_SESSIONS, TIGHT_BASE,
+    TIGHT_BASE_WIDTH_SESSIONS, base_reclaim, eligible_tight_base_channel, tight_base_channel,
 )
 
 POLICY = "og-setup-gates-v2"
@@ -16,6 +16,8 @@ TREND_PULLBACK = "trend-pullback"
 PULLBACK_SESSIONS = 21
 PULLBACK_HIGH_END = -3
 MAX_PULLBACK_PCT = 10
+TREND_MA_WINDOW = 50
+SHORT_REJECTION_SESSIONS = {TREND_PULLBACK: TREND_MA_WINDOW, BASE_RECLAIM: BASE_RECLAIM_MA_WINDOW}
 SCANS = (TREND_PULLBACK, TIGHT_BASE, BASE_RECLAIM)
 FIELDS = {scan: f"{scan.replace('-', ' ')} verified setup" for scan in SCANS}
 REQUIREMENTS = {
@@ -32,13 +34,25 @@ def result(scan, status, reasons, metrics=None):
 def pullback_depth_floor(prices, sessions):
     """Bound the regular gate's depth using observed highs and subsequent lows."""
     days = sessions[-PULLBACK_SESSIONS:]
-    if len(days) < PULLBACK_SESSIONS or days[-1] not in prices:
+    if len(days) < PULLBACK_SESSIONS:
         return None
     # The actual swing high cannot be lower than an observed high in its
     # search window. The final three sessions always follow that swing.
     high = max((prices[day][1] for day in days[:PULLBACK_HIGH_END] if day in prices), default=None)
-    low = min(prices[day][2] for day in days[PULLBACK_HIGH_END:] if day in prices)
-    return 100 * (1 - low / high) if high else None
+    low = min((prices[day][2] for day in days[PULLBACK_HIGH_END:] if day in prices), default=None)
+    return 100 * (1 - low / high) if high and low is not None else None
+
+
+def tight_base_width_floor(prices, sessions):
+    days = sessions[-TIGHT_BASE_WIDTH_SESSIONS:-1]
+    observed = [prices[day] for day in days if day in prices]
+    if len(sessions) < TIGHT_BASE_WIDTH_SESSIONS or not observed:
+        return None
+    # The full range can only be wider. Its mean closing price cannot exceed
+    # its maximum high, even if the missing sessions all set new highs.
+    high = max(bar[1] for bar in observed)
+    low = min(bar[2] for bar in observed)
+    return 100 * (1 - low / high)
 
 
 def trend_pullback(bars):
@@ -50,7 +64,7 @@ def trend_pullback(bars):
     correction = prices[index + 1:]
     low = min(bar[2] for bar in correction)
     close = prices[-1][3]
-    support = mean(bar[3] for bar in prices[-50:])
+    support = mean(bar[3] for bar in prices[-TREND_MA_WINDOW:])
     depth = 100 * (1 - low / high)
     last_drawdown = 100 * (1 - close / high)
     volumes = [bar[4] for bar in prices[index - 20:index]]
@@ -81,7 +95,8 @@ def trend_pullback(bars):
 def valid_chart_bars(bars):
     return all(all(isinstance(x, (float, int)) and isfinite(x) and x > 0 for x in bar[:4])
                and bar[2] <= min(bar[0], bar[3]) <= max(bar[0], bar[3]) <= bar[1]
-               and (bar[4] is None or (isfinite(bar[4]) and bar[4] >= 0)) for _, bar in bars)
+               and (bar[4] is None or (isinstance(bar[4], (float, int)) and isfinite(bar[4]) and bar[4] >= 0))
+               for _, bar in bars)
 
 
 def reclaim_gate(bars):
@@ -99,16 +114,24 @@ def reclaim_gate(bars):
     return result(BASE_RECLAIM, "Fits", chart["reasons"], metrics)
 
 
-def verified_reclaim_rejection(bars):
-    """A complete trailing MA and pivot window can disprove a reclaim."""
-    window = bars[-BASE_RECLAIM_MA_WINDOW:]
-    if len(window) != BASE_RECLAIM_MA_WINDOW or not valid_chart_bars(window):
+def _verified_short_rejection(bars, size, evaluate):
+    """Prove a failure using the full lookback of the underlying setup checks."""
+    window = bars[-size:]
+    if len(window) != size or not valid_chart_bars(window) or any(bar[4] == 0 for _, bar in window):
         return None
-    gate = reclaim_gate(window)
+    gate = evaluate(window)
     if gate["status"] != "Does not fit":
         return None
     return {"short_rejection": True, "reasons": gate["reasons"],
             "rejection_session_start": window[0][0], "rejection_session_end": window[-1][0]}
+
+
+def verified_reclaim_rejection(bars):
+    return _verified_short_rejection(bars, BASE_RECLAIM_MA_WINDOW, reclaim_gate)
+
+
+def verified_trend_rejection(bars):
+    return _verified_short_rejection(bars, TREND_MA_WINDOW, trend_pullback)
 
 
 def chart_gate(scan, bars):

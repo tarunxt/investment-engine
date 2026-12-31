@@ -166,6 +166,53 @@ async def test_historical_cutoff_never_fetches_or_uses_later_directory():
 
 
 @pytest.mark.asyncio
+async def test_frozen_same_day_replay_uses_first_verified_observation_without_network():
+    cache, calls, receipt = Cache(), [], {}
+    initial, _ = await acquire(cache, now=NOW - timedelta(hours=1))
+    await acquire(cache, now=NOW + timedelta(hours=1), refresh=True)
+    async with httpx.AsyncClient(transport=sources(calls)) as client:
+        results = await directory.acquire(client, cache, NOW, LAST_CLOSE, limit=6,
+                                           receipt=receipt, observed_at=NOW + timedelta(hours=2), retained_only=True)
+    assert results == (initial, set())
+    assert receipt["archived_session"] == LAST_CLOSE.isoformat()
+    assert datetime.fromisoformat(receipt["available_at"]) <= NOW
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_foreground_uses_complete_archive_if_live_cache_is_unusable():
+    cache, calls, receipt = Cache(), [], {}
+    initial, _ = await acquire(cache, now=NOW - timedelta(hours=1))
+    cache.data[directory.CACHE_KEY] = "unreadable"
+    recovered = await acquire(cache, calls=calls, receipt=receipt, prefer_cached=True)
+    assert recovered == (initial, set())
+    assert receipt["status"] == "last-known-good"
+    assert receipt["archived_session"] == LAST_CLOSE.isoformat()
+    assert calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("available", ["late", "missing"])
+async def test_frozen_same_day_replay_rejects_late_or_unverifiable_publication(available):
+    cache, calls, receipt = Cache(), [], {}
+    await acquire(cache, now=NOW - timedelta(minutes=1))
+    key = directory.session_archive_key(LAST_CLOSE)
+    envelope = json.loads(cache.data[key])
+    if available == "late":
+        envelope["payload"]["available_at"] = (NOW + timedelta(seconds=1)).isoformat()
+    else:
+        envelope["payload"].pop("available_at")
+    envelope["sha256"] = directory.digest(envelope["payload"])
+    cache.data[key] = cache.data[directory.CACHE_KEY] = json.dumps(envelope)
+    async with httpx.AsyncClient(transport=sources(calls)) as client:
+        with pytest.raises(directory.DirectoryUnavailable, match="Fallback availability was unverified"):
+            await directory.acquire(client, cache, NOW, LAST_CLOSE, limit=6,
+                                    receipt=receipt, observed_at=NOW + timedelta(minutes=1), retained_only=True)
+    assert receipt["status"] == "failed"
+    assert calls == []
+
+
+@pytest.mark.asyncio
 async def test_post_close_refresh_replaces_pre_close_cache_and_preserves_first_complete_snapshot():
     cache, calls, receipt = Cache(), [], {}
     before_close = datetime(2026, 12, 24, 17, tzinfo=timezone.utc)

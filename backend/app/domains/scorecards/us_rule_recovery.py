@@ -248,28 +248,22 @@ async def reuse_saved_cap_metadata(db, owner, universe, close, cutoff):
         refresh_cap_metadata(universe, saved.get("universe", ()), close, cutoff)
 
 
-async def recover_cap_metadata(data, cutoff, observed_at):
+async def recover_cap_metadata(data, cutoff):
     scans = (data.get("report") or {}).get("scans", {})
     wanted = {item["listing"] for result in scans.values() for item in result["listing_coverage"]
               if "market capitalization" in item.get("missing_fields", ())}
     if not wanted:
         return
-    # Keep the universe and original decision cutoff frozen. A directory read
-    # may repair metadata, but never add, substitute or re-rank listings.
-    if observed_at.astimezone(rules.NEW_YORK).date() != cutoff.astimezone(rules.NEW_YORK).date():
-        # The live directory cannot be re-labelled as a past decision day.
-        return
-    # Look up the entire directory, not the top 500 after current ranking.
-    # A frozen member may have fallen outside that ranking. Bypass same-day
-    # cache at most once per run, solely for venues with unresolved cap.
-    venues = sorted({row["venue"] for row in data["universe"] if listing_key(row) in wanted})
-    force = venues if not data.get("cap_directory_refreshed") else ()
-    data["cap_directory_refreshed"] = True
+    # A frozen listing can sit outside the top 500. Read the complete
+    # directory as it was available at the original decision instant.
+    receipt = {}
     try:
-        fresh, _ = await rules.read_universe(cutoff, limit=None, refresh_venues=force)
-    except Exception:
-        log.warning("US rule capitalization metadata retry unavailable", exc_info=True)
+        fresh, _ = await rules.read_universe(cutoff, limit=None, retained_only=True, receipt=receipt)
+    except DirectoryUnavailable as exc:
+        data["cap_directory_recovery"] = receipt
+        log.warning("US rule capitalization metadata retry unavailable: %s", exc)
         return
+    data["cap_directory_recovery"] = receipt
     affected = [row for row in data["universe"] if listing_key(row) in wanted]
     refresh_cap_metadata(affected, fresh, data["market_as_of"], cutoff)
     session = datetime.fromisoformat(data["market_as_of"]).date().isoformat()
@@ -319,7 +313,7 @@ async def capture(owner, data, cutoff, now):
     relaxed = data.get("us_relaxed_queries", {})
     channel = data.get("tight_base_policy") == TIGHT_BASE_CHANNEL_POLICY
     setups = tuple(scan for scan in queries if scan in SETUP_FIELDS) if data.get("setup_policy") == SETUP_POLICY else ()
-    await recover_cap_metadata(data, cutoff, now)
+    await recover_cap_metadata(data, cutoff)
     evidence = {}
     close, fresh = await rules.collect(owner, requested_listings(data), cutoff, queries, evidence=evidence,
                                        relaxed_queries=relaxed, channel=channel, setups=setups, observed_at=now)
@@ -435,6 +429,7 @@ async def execute_job(sessions, record_id, owner, data):
                                                  if "current price" in item["missing_fields"]}),
                        next_retry_at=due, provider_stats=stats, error=error,
                          directory_failed=directory_failed,
+                        **({"cap_directory_recovery": data["cap_directory_recovery"]} if data.get("cap_directory_recovery") else {}),
                         **({"directory_provenance": data["directory_provenance"]} if data.get("directory_provenance") else {}))
     previous_checks = data.get("price_history_checks", [])[-7:]
     terminal = "failed" if failed else "partial" if data.get("closing_archive") and pending else "completed"
