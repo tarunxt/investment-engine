@@ -7,7 +7,7 @@ from math import isfinite
 from statistics import mean
 
 from .og_chart_advice import (
-    BASE_RECLAIM, CHANNEL_HISTORY_SESSIONS, TIGHT_BASE, base_reclaim,
+    BASE_RECLAIM, BASE_RECLAIM_MA_WINDOW, CHANNEL_HISTORY_SESSIONS, TIGHT_BASE, base_reclaim,
     eligible_tight_base_channel, tight_base_channel,
 )
 
@@ -78,13 +78,44 @@ def trend_pullback(bars):
     return result(TREND_PULLBACK, "Does not fit" if reasons else "Fits", reasons or ["Controlled pullback with support and stabilization."], metrics)
 
 
+def valid_chart_bars(bars):
+    return all(all(isinstance(x, (float, int)) and isfinite(x) and x > 0 for x in bar[:4])
+               and bar[2] <= min(bar[0], bar[3]) <= max(bar[0], bar[3]) <= bar[1]
+               and (bar[4] is None or (isfinite(bar[4]) and bar[4] >= 0)) for _, bar in bars)
+
+
+def reclaim_gate(bars):
+    chart = base_reclaim(bars)
+    metrics = chart["metrics"].copy()
+    if chart["status"] == "Unverified":
+        return result(BASE_RECLAIM, "Unverified", chart["reasons"], metrics)
+    level = metrics.get("cross_level")
+    extension = 100 * (metrics["decision_close"] / level - 1) if level else None
+    metrics["extension_pct"] = extension
+    if chart["status"] != "Reclaim held":
+        return result(BASE_RECLAIM, "Does not fit", chart["reasons"], metrics)
+    if extension is None or not 0 <= extension <= 5:
+        return result(BASE_RECLAIM, "Does not fit", ["Price is extended more than 5% above reclaimed level."], metrics)
+    return result(BASE_RECLAIM, "Fits", chart["reasons"], metrics)
+
+
+def verified_reclaim_rejection(bars):
+    """A complete trailing MA and pivot window can disprove a reclaim."""
+    window = bars[-BASE_RECLAIM_MA_WINDOW:]
+    if len(window) != BASE_RECLAIM_MA_WINDOW or not valid_chart_bars(window):
+        return None
+    gate = reclaim_gate(window)
+    if gate["status"] != "Does not fit":
+        return None
+    return {"short_rejection": True, "reasons": gate["reasons"],
+            "rejection_session_start": window[0][0], "rejection_session_end": window[-1][0]}
+
+
 def chart_gate(scan, bars):
     if len(bars) < CHANNEL_HISTORY_SESSIONS:
         return result(scan, "Unverified", ["127 verified consecutive completed sessions required."])
     bars = bars[-CHANNEL_HISTORY_SESSIONS:]
-    if any(not all(isinstance(x, (float, int)) and isfinite(x) and x > 0 for x in bar[:4])
-           or not bar[2] <= min(bar[0], bar[3]) <= max(bar[0], bar[3]) <= bar[1]
-           or (bar[4] is not None and (not isfinite(bar[4]) or bar[4] < 0)) for _, bar in bars):
+    if not valid_chart_bars(bars):
         return result(scan, "Unverified", ["Invalid price or volume observation."])
     if scan == TREND_PULLBACK:
         return trend_pullback(bars)
@@ -106,16 +137,5 @@ def chart_gate(scan, bars):
             reasons.append("Support is still deteriorating.")
         return result(scan, "Does not fit" if reasons else "Fits", reasons or ["Compressed, low-volume base at stable lower-channel support."], metrics)
     if scan == BASE_RECLAIM:
-        chart = base_reclaim(bars)
-        metrics = chart["metrics"].copy()
-        if chart["status"] == "Unverified":
-            return result(scan, "Unverified", chart["reasons"], metrics)
-        level = metrics.get("cross_level")
-        extension = 100 * (metrics["decision_close"] / level - 1) if level else None
-        metrics["extension_pct"] = extension
-        if chart["status"] != "Reclaim held":
-            return result(scan, "Does not fit", chart["reasons"], metrics)
-        if extension is None or not 0 <= extension <= 5:
-            return result(scan, "Does not fit", ["Price is extended more than 5% above reclaimed level."], metrics)
-        return result(scan, "Fits", chart["reasons"], metrics)
+        return reclaim_gate(bars)
     raise ValueError(f"Unknown chart setup: {scan}")

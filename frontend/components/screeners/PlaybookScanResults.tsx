@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { TradingViewSymbolLink } from "@/components/shared/TradingViewSymbolLink";
 import { StageEvidence } from "@/components/shared/WorkflowStageNavigation";
+import { SCORECARD_READ_OPTIONS } from "@/lib/independentScorecards";
 import { csvDate, portfolioCsvApi, scanCsvPath, tightBaseEmptyMessage, type CsvClient, type PortfolioCsvDataset, type PortfolioCsvUpload,
   type TightBaseCoverage, type TightBaseGapReason } from "./csvScreener";
 import { screenerHref, type PlaybookScan } from "@/lib/screenerLibrary";
@@ -70,7 +71,7 @@ function ChartCoverage({ client, scan, capture, coverage, verifiedAt, revision, 
     ["Recovery batches", batch?.batches], ["Listings in latest recovery batch", batch?.size],
     ["Unverified listings awaiting a batch this sweep", batch?.remaining_in_sweep],
     ["Listings with fewer than 127 sessions", stats.history_ineligible],
-    ["Rejected by verified compression or volume checks", stats.verified_short_window_rejections],
+    ["Rejected using a verified shorter window", stats.verified_short_window_rejections],
     ["Missing exchange sessions", stats.gaps?.bars], ["Missing corporate-action evidence", stats.gaps?.actions],
     ["Exchange calendar incomplete", stats.gaps?.calendar], ["Unusable price basis or volume", stats.gaps?.basis_or_volume],
     ["NSE action archive", stats.archive_check?.actions],
@@ -118,9 +119,9 @@ export function PlaybookScanResults({ client, scan, record, chartRevision, showR
     let active = true;
     const base = portfolioCsvApi("india");
     const id = record ? Promise.resolve(record)
-      : client.get<PortfolioCsvUpload[]>(scanCsvPath(base, scan)).then(items => items[0]?.id);
+      : client.get<PortfolioCsvUpload[]>(scanCsvPath(base, scan), SCORECARD_READ_OPTIONS).then(items => items[0]?.id);
     id.then(async id => id ? { id, data: await client.get<PortfolioCsvDataset>(scanCsvPath(base + "/" + id, scan) +
-      (chartRevision != null ? `&chart_revision=${chartRevision}` : "")) } : null)
+      (chartRevision != null ? `&chart_revision=${chartRevision}` : ""), SCORECARD_READ_OPTIONS) } : null)
       .then(data => { if (active) setResult(data); })
       .catch(error => { if (active) setIssue(String(error)); });
     return () => { active = false; };

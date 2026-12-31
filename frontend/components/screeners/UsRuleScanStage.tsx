@@ -5,6 +5,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { WorkflowStageTabs, StageEvidence, StageRun } from "@/components/shared/WorkflowStageNavigation";
 import { StageCsvExport } from "@/components/shared/StageCsvExport";
 import { readStageSection } from "@/lib/workflowStageNavigation";
+import { SCORECARD_READ_OPTIONS } from "@/lib/independentScorecards";
 import { csvScreenerId, playbookScans, screenerApi, screenerHref, usRuleCaptureHref, usRuleCaptureRefreshPath, type CandidateSelection, type DirectoryProvenance, type PriceHistoryCheck, type ScreenerInScan, type UsRuleCaptureRefresh } from "@/lib/screenerLibrary";
 import { PortfolioCsvTable } from "./PortfolioCsvTable";
 import { ChartFitPanel, chartFitScan } from "./ChartFitPanel";
@@ -184,7 +185,10 @@ export function UsRuleScanStage({ client, scan, record, view, assignment }: {
   }, [client, tab, refreshing]);
   useEffect(() => {
     let active = true;
-    client.get<Capture | FailedCapture | null>(screenerApi("us") + "/capture/" + scan + (record ? "?record=" + record : ""))
+    client.get<Capture | FailedCapture | null>(
+      screenerApi("us") + "/capture/" + scan + (record ? "?record=" + record : ""),
+      SCORECARD_READ_OPTIONS,
+    )
       .then(result => { if (active) { setCapture(result); setError(""); } })
       .catch(reason => { if (active) setError(String(reason)); });
     return () => { active = false; };
