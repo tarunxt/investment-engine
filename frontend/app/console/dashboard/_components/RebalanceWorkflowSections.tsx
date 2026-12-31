@@ -9986,19 +9986,25 @@ ${zerodhaExecutionMode === "direct_market"
     const preferences = isUs ? usSelection : indiaSelection;
     const checked = (id:string) => id === "parameters" ? preferences.waitForParameters : STAGE_ORDER.includes(id as WorkflowStageKey)
       ? selectedStages[section.portfolio].has(id as WorkflowStageKey) : !excludedExtras[section.portfolio].includes(id);
+    const basketHistoryReady = isUs ? usHistoryReady : indiaHistoryReady;
+    const basketSequence = (isSectionRunning
+      ? activeAutoRebalanceMetadata[portfolio]?.auto_rebalance_sequence : latestWorkflow?.sequence) ?? undefined;
+    const basketUnavailable = !runtimeOwner || !basketHistoryReady || (isSectionRunning && !basketSequence) ||
+      (!isUs && (!board || !preferences.ready)) ? "Waiting for saved workflow evidence" : undefined;
     // A presentation choice is not a preparation or trading action. Both entry
     // buttons invoke the same existing opener with identical native arguments.
     const launchFinalBasket = (presentation: BasketPresentation) => {
+      if (basketUnavailable) return;
       if (section.portfolio === "zerodha") {
         setZerodhaBasketPresentation(presentation);
         void openZerodhaBasketPreview({
           selectedCards: indiaBoard?.enabled.filter(card => checked(isCard(card) ? card : "card/" + card)) ?? [],
-          liveSequence: displayedWorkflowSequence ?? undefined,
+          liveSequence: basketSequence,
           workflowActive: Boolean(showPauseKillControls || savedActive),
         });
       } else {
         setIndmoneyBasketPresentation(presentation);
-        void openIndmoneyBasketPreview(displayedWorkflowSequence ?? undefined);
+        void openIndmoneyBasketPreview(basketSequence);
       }
     };
     const selectionDisabled = isBusy || !preferences.ready;
@@ -10364,6 +10370,7 @@ ${zerodhaExecutionMode === "direct_market"
               onPlaceOrderClick={stage === "actionables" ? () => launchFinalBasket("v1") : undefined}
               onPlaceOrderV2Click={basketV2Enabled && stage === "actionables" ? () => launchFinalBasket("v2") : undefined}
               placeOrderLabel="View Final Basket"
+              placeOrderUnavailable={stage === "actionables" ? basketUnavailable : undefined}
               onCalculationsClick={
                 stage === "actionables"
                   ? () => {

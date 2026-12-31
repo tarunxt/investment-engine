@@ -62,7 +62,9 @@ try {
    info.runStatus=stage==='technical'?'failed':stage==='actionables'?'derived from latest rebalance/technical scan':'completed';
    info.evidence=stage==='actionables'?{kind:'derived',references:['Timestamp source: run #102 · failed · 2026-11-01T12:00:00Z','Stock-count source: run #101 · completed · 2026-10-30T12:00:00Z']}:{kind:'saved',references:['india workflow #7 · '+stage+' · '+info.runStatus+' · 2026-10-30T12:00:00Z']};
  }
- return <WorkflowStageTile key={stage} stage={stage} info={info} now={now} selectable={state==='selection'} selected={Boolean(checks[stage])} onClick={state==='selection'?()=>setChecks({...checks,[stage]:!checks[stage]}):call('open:'+stage)} onInfoClick={!['sync','actionables'].includes(stage)?call('models:'+stage):undefined} onInputClick={stage!=='sync'?call('inputs:'+stage):undefined} onPromptClick={!['sync','actionables'].includes(stage)?call('prompt:'+stage):undefined} onOutputClick={call('output:'+stage)} onSyncNowClick={stage==='sync'?call('sync'):undefined} onPlaceOrderClick={stage==='actionables'?call('order:'+market):undefined} placeOrderLabel={market==='US'?'Final Order':'Place Order'} onCalculationsClick={stage==='actionables'?call('calculation'):undefined}/>;
+ return <WorkflowStageTile key={stage} stage={stage} info={info} now={now} selectable={state==='selection'} selected={Boolean(checks[stage])} onClick={state==='selection'?()=>setChecks({...checks,[stage]:!checks[stage]}):call('open:'+stage)} onInfoClick={!['sync','actionables'].includes(stage)?call('models:'+stage):undefined} onInputClick={stage!=='sync'?call('inputs:'+stage):undefined} onPromptClick={!['sync','actionables'].includes(stage)?call('prompt:'+stage):undefined} onOutputClick={call('output:'+stage)} onSyncNowClick={stage==='sync'?call('sync'):undefined}
+   onPlaceOrderClick={stage==='actionables'?call('order:'+market):undefined} onPlaceOrderV2Click={stage==='actionables'?call('order-v2:'+market):undefined}
+   placeOrderUnavailable={state==='loading'?'Waiting for saved workflow evidence':undefined} placeOrderLabel={market==='US'?'Final Order':'Place Order'} onCalculationsClick={stage==='actionables'?call('calculation'):undefined}/>;
  });
  return <main className="mx-auto max-w-[1380px] p-4 text-slate-700"><h1 className="mb-3 text-xl font-bold text-slate-950">Automated rebalance · offline fixture</h1>
  <WorkflowStageLedgerViews market={market==='India'?'zerodha':'indmoneyUs'} view={view} onChange={(m,v)=>{setMarket(m==='zerodha'?'India':'US');setView(v)}}/>
@@ -205,6 +207,21 @@ try {
  await page.keyboard.press('Escape');
  await board.getByRole('button',{name:'Final Order',exact:true}).click();
  assert.equal(await page.evaluate(()=>window.actions.at(-1)),'order:US');
+ for(const [view, market, original] of [['India stage ledger','India','Place Order'],['US stage ledger','US','Final Order']]){
+   await page.getByRole('button',{name:view,exact:true}).click();
+   const buttons=[board.getByRole('button',{name:original,exact:true}),board.getByRole('button',{name:'View Final Basket 2',exact:true})];
+   await page.getByLabel('Fixture state').selectOption('loading');
+   for(const button of buttons){
+     assert.equal(await button.isDisabled(),true);
+     assert.equal(await button.getAttribute('title'),'Waiting for saved workflow evidence');
+   }
+   await page.getByLabel('Fixture state').selectOption('loaded');
+   for(const [index,button] of buttons.entries()){
+     assert.equal(await button.isEnabled(),true);
+     await button.click();
+     assert.equal(await page.evaluate(()=>window.actions.at(-1)),(index?'order-v2:':'order:')+market);
+   }
+ }
  for (const [market, fragment] of [['zerodha','india-workflow'],['indmoney-us','us-workflow']]) {
    await page.goto(origin+'?board=1#'+fragment);
    await page.getByRole('button',{name:market==='zerodha'?'India stage ledger':'US stage ledger',exact:true}).click();
