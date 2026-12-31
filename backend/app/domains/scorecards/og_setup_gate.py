@@ -7,8 +7,8 @@ from math import isfinite
 from statistics import mean
 
 from .og_chart_advice import (
-    BASE_RECLAIM, CHANNEL_HISTORY_SESSIONS, TIGHT_BASE, base_reclaim,
-    eligible_tight_base_channel, tight_base_channel,
+    BASE_RECLAIM, CHANNEL_HISTORY_SESSIONS, TIGHT_BASE, TIGHT_BASE_WIDTH_SESSIONS,
+    base_reclaim, eligible_tight_base_channel, tight_base_channel,
 )
 
 POLICY = "og-setup-gates-v2"
@@ -16,6 +16,7 @@ TREND_PULLBACK = "trend-pullback"
 PULLBACK_SESSIONS = 21
 PULLBACK_HIGH_END = -3
 MAX_PULLBACK_PCT = 10
+SHORT_REJECTION_SESSIONS = {TREND_PULLBACK: 50, BASE_RECLAIM: 60}
 SCANS = (TREND_PULLBACK, TIGHT_BASE, BASE_RECLAIM)
 FIELDS = {scan: f"{scan.replace('-', ' ')} verified setup" for scan in SCANS}
 REQUIREMENTS = {
@@ -32,13 +33,25 @@ def result(scan, status, reasons, metrics=None):
 def pullback_depth_floor(prices, sessions):
     """Bound the regular gate's depth using observed highs and subsequent lows."""
     days = sessions[-PULLBACK_SESSIONS:]
-    if len(days) < PULLBACK_SESSIONS or days[-1] not in prices:
+    if len(days) < PULLBACK_SESSIONS:
         return None
     # The actual swing high cannot be lower than an observed high in its
     # search window. The final three sessions always follow that swing.
     high = max((prices[day][1] for day in days[:PULLBACK_HIGH_END] if day in prices), default=None)
-    low = min(prices[day][2] for day in days[PULLBACK_HIGH_END:] if day in prices)
-    return 100 * (1 - low / high) if high else None
+    low = min((prices[day][2] for day in days[PULLBACK_HIGH_END:] if day in prices), default=None)
+    return 100 * (1 - low / high) if high and low is not None else None
+
+
+def tight_base_width_floor(prices, sessions):
+    days = sessions[-TIGHT_BASE_WIDTH_SESSIONS:-1]
+    observed = [prices[day] for day in days if day in prices]
+    if len(sessions) < TIGHT_BASE_WIDTH_SESSIONS or not observed:
+        return None
+    # The full range can only be wider. Its mean closing price cannot exceed
+    # its maximum high, even if the missing sessions all set new highs.
+    high = max(bar[1] for bar in observed)
+    low = min(bar[2] for bar in observed)
+    return 100 * (1 - low / high)
 
 
 def trend_pullback(bars):
@@ -78,13 +91,47 @@ def trend_pullback(bars):
     return result(TREND_PULLBACK, "Does not fit" if reasons else "Fits", reasons or ["Controlled pullback with support and stabilization."], metrics)
 
 
+def valid_bars(bars):
+    return all(all(isinstance(x, (float, int)) and isfinite(x) and x > 0 for x in bar[:4])
+               and bar[2] <= min(bar[0], bar[3]) <= max(bar[0], bar[3]) <= bar[1]
+               and (bar[4] is None or (isinstance(bar[4], (float, int)) and isfinite(bar[4]) and bar[4] >= 0))
+               for _, bar in bars)
+
+
+def base_reclaim_gate(bars):
+    chart = base_reclaim(bars)
+    metrics = chart["metrics"].copy()
+    if chart["status"] == "Unverified":
+        return result(BASE_RECLAIM, "Unverified", chart["reasons"], metrics)
+    level = metrics.get("cross_level")
+    extension = 100 * (metrics["decision_close"] / level - 1) if level else None
+    metrics["extension_pct"] = extension
+    if chart["status"] != "Reclaim held":
+        return result(BASE_RECLAIM, "Does not fit", chart["reasons"], metrics)
+    if extension is None or not 0 <= extension <= 5:
+        return result(BASE_RECLAIM, "Does not fit", ["Price is extended more than 5% above reclaimed level."], metrics)
+    return result(BASE_RECLAIM, "Fits", chart["reasons"], metrics)
+
+
+def short_setup_rejection(scan, bars):
+    """Prove a failure using the entire lookback of the underlying setup checks."""
+    required = SHORT_REJECTION_SESSIONS.get(scan)
+    if required is None or not required <= len(bars) < CHANNEL_HISTORY_SESSIONS:
+        return None
+    window = bars[-required:]
+    if not valid_bars(window) or any(bar[4] == 0 for _, bar in window):
+        return None
+    gate = trend_pullback(window) if scan == TREND_PULLBACK else base_reclaim_gate(window)
+    if gate["status"] == "Does not fit":
+        return {"short_rejection": True, "reasons": gate["reasons"],
+                "rejection_session_start": window[0][0], "rejection_session_end": window[-1][0]}
+
+
 def chart_gate(scan, bars):
     if len(bars) < CHANNEL_HISTORY_SESSIONS:
         return result(scan, "Unverified", ["127 verified consecutive completed sessions required."])
     bars = bars[-CHANNEL_HISTORY_SESSIONS:]
-    if any(not all(isinstance(x, (float, int)) and isfinite(x) and x > 0 for x in bar[:4])
-           or not bar[2] <= min(bar[0], bar[3]) <= max(bar[0], bar[3]) <= bar[1]
-           or (bar[4] is not None and (not isfinite(bar[4]) or bar[4] < 0)) for _, bar in bars):
+    if not valid_bars(bars):
         return result(scan, "Unverified", ["Invalid price or volume observation."])
     if scan == TREND_PULLBACK:
         return trend_pullback(bars)
@@ -106,16 +153,5 @@ def chart_gate(scan, bars):
             reasons.append("Support is still deteriorating.")
         return result(scan, "Does not fit" if reasons else "Fits", reasons or ["Compressed, low-volume base at stable lower-channel support."], metrics)
     if scan == BASE_RECLAIM:
-        chart = base_reclaim(bars)
-        metrics = chart["metrics"].copy()
-        if chart["status"] == "Unverified":
-            return result(scan, "Unverified", chart["reasons"], metrics)
-        level = metrics.get("cross_level")
-        extension = 100 * (metrics["decision_close"] / level - 1) if level else None
-        metrics["extension_pct"] = extension
-        if chart["status"] != "Reclaim held":
-            return result(scan, "Does not fit", chart["reasons"], metrics)
-        if extension is None or not 0 <= extension <= 5:
-            return result(scan, "Does not fit", ["Price is extended more than 5% above reclaimed level."], metrics)
-        return result(scan, "Fits", chart["reasons"], metrics)
+        return base_reclaim_gate(bars)
     raise ValueError(f"Unknown chart setup: {scan}")

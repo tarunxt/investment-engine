@@ -261,9 +261,11 @@ def capture(query, listings, values, close, now, missing_venues, evidence=None, 
             "csv": {"source": SOURCE, "columns": columns, "data_as_of": close, "uploaded_at": now.isoformat()}}
 
 
-async def read_universe(now, *, limit=UNIVERSE_LIMIT, refresh_venues=(), receipt=None):
+async def read_universe(now, *, limit=UNIVERSE_LIMIT, refresh_venues=(), receipt=None, retained_only=False):
     async with redis_client() as cache, httpx.AsyncClient(timeout=7, headers=REQUEST_HEADERS) as client:
         kwargs = {"refresh_venues": refresh_venues} if refresh_venues else {}
+        if retained_only:
+            kwargs["retained_only"] = True
         from .us_market_sessions import completed_sessions
 
         days, _ = completed_sessions(now, 1)

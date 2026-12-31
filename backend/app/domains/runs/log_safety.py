@@ -48,7 +48,7 @@ search_result_count tariff_estimated_cost_usd token_cost cost_paise row_count so
 batch_index batch_count total_rows assessed schema_version details_omitted fields_omitted
 session_files_checked session_files_waiting session_files_no_match cached_session_files
 missing_bars completed required multiplier price_factor volume_factor sizing_version line valid_rows rejected_rows duplicate_rows identity_conflicts duration_seconds source_row private_cached_action_windows
-pullback_depth_floor_pct""".split())
+pullback_depth_floor_pct tight_base_width_floor_pct""".split())
 _CODES = frozenset("""status previous_status reason error_type error_code phase source stage screener_id
 requested_provider actual_provider requested_model actual_model provider venue cache session market_as_of
 started_at finished_at checked_at capture_at received_at retry_at next_retry_at requested_at uploaded_at known_by

@@ -7,7 +7,7 @@ from .og_chart_advice import (
     CHANNEL_HISTORY_SESSIONS, TIGHT_BASE, eligible_tight_base_channel, exceeds_tight_base_width,
     tight_base, tight_base_channel,
 )
-from .og_setup_gate import chart_gate
+from .og_setup_gate import chart_gate, short_setup_rejection
 
 BATCH_SIZE = 100
 
@@ -40,7 +40,7 @@ class ChartRecovery:
         self.batches += bool(batch)
         return batch
 
-    def record_windows(self, windows, setup):
+    def record_windows(self, windows, setup, *, recover=False):
         for listing, observation in windows.items():
             bars = observation["bars"]
             if setup:
@@ -51,6 +51,10 @@ class ChartRecovery:
                     continue
                 if gate["status"] != "Unverified":
                     self.decisions[listing] = {"reasons": gate["reasons"]}
+                    continue
+                if recover and (rejection := short_setup_rejection(setup, bars)):
+                    self.decisions[listing] = {**rejection, "action_sources": [
+                        {"url": url} for url in observation.get("action_sources", ())]}
                     continue
                 if setup != TIGHT_BASE or len(bars) >= CHANNEL_HISTORY_SESSIONS:
                     continue

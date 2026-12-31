@@ -347,3 +347,35 @@ parsing. Existing immutable close receipts are not overwritten. Regression:
 cooldowns; malformed markers and explicit close priority; exact pre/post
 split, no venue/identity alias, shared scheduled and manual archive parity.
 Pure isolated tests pass; integrated CI and production acceptance pending.
+
+### 31 December — India #369 and US #200 recovery and basket sign-off
+
+Record the original capture, cutoff, exact listing identity and a new recovery
+receipt for every gap. India #369 baseline is five occurrences across four
+listings (Trend 3, Tight Base 1, Base & Reclaim 1). Require 127 consecutive
+verified sessions for any qualification. A shorter comparable window can
+record a rule rejection if the whole failing check is observable. Test a
+60-session reclaim, a 50-session trend, and the conservative exchange-price
+bounds for sparse Trend and Tight Base windows. Prove that a short passing
+window, an unresolved price basis within the evidence interval, an incorrect
+listing or an inconclusive bound leaves no qualified candidate. Retain the
+actual rejection interval and action sources independently of any chart gap.
+
+For frozen US capitalization recovery, require a complete checksummed CAP1
+roster available by the original decision instant, including same-New York-day
+replay. Verify full venue coverage, exact frozen identities, source and receipt
+times and a failure with a post-cutoff or availability-unknown roster. Confirm
+the retained-first lookup makes zero provider calls and the foreground can
+reuse the complete same-session archive when its current cache is unusable. Verify prefetch and
+foreground failure receipts separately for all three venues and SEC. Reconcile
+US #200's 33 merged identities, accepted scoring-input revision, all four
+attempts and provisional final. The scoring record alone cannot close a
+directory failure or permit an order.
+
+For each market, test V1 and V2 on the same legitimately executable saved run
+with a nonzero preview. Reconcile rows, sides, trade quantities, prices and
+settled cash before and after reload. Separately verify provisional runs show
+zero executable rows and keep submission disabled. Record the release's
+served frontend and backend versions, worker health, scheduler receipts, CI
+and live evidence. Keep the exact baseline captures and document open gaps in
+the audit plan and both registers. Preview only. No paid run or paid API call.

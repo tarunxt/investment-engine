@@ -250,7 +250,7 @@ async def test_final_reports_numeric_contributors_for_the_saved_aggregation(audi
         from app.domains.scorecards.coverage import Stage, Workflow
         def scoped(*columns):
             return select(*columns).select_from(Stage).join(Workflow).where(Workflow.id==7001)
-        _,summary = await coverage.rebalance_summary(db,scoped,rev.id,False,7,"india")
+        _,summary = await coverage.rebalance_summary(db,scoped,rev.id,7,"india")
         expected = {"technical":{"output_id":attempts["technical"],"listings":2},
                     "threats":{"output_id":attempts["threats"],"listings":1}}
         if aggregation == SCORECARD_MEAN:

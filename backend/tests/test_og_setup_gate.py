@@ -1,7 +1,7 @@
 """Regression and walk-forward fixtures for the shared India/US admission gate."""
 import unittest
 
-from app.domains.scorecards.og_setup_gate import chart_gate, SCANS
+from app.domains.scorecards.og_setup_gate import chart_gate, SCANS, short_setup_rejection
 from app.domains.scorecards.og_chart_advice import tight_base_channel
 from app.domains.scorecards.og_setup_replay import replay
 
@@ -61,6 +61,19 @@ class SetupGateTests(unittest.TestCase):
         self.check("base-reclaim", [candle(95, 100, 90)] * 126 + [bars[-3]], "Does not fit")
         self.check("base-reclaim", bars[:-1] + [candle(93, 95, 92)], "Does not fit")
         self.check("base-reclaim", bars[:-1] + [candle(110, 112, 108)], "Does not fit")
+
+    def test_short_recovery_requires_complete_gate_and_can_only_prove_rejection(self):
+        for scan, fixture, lookback in (("trend-pullback", trend, 50), ("base-reclaim", reclaim, 60)):
+            bars = fixture()
+            rejected = bars[:-1] + [candle(87)]
+            full = self.check(scan, rejected, "Does not fit")
+            self.check(scan, bars[-lookback:], "Unverified")
+            self.assertIsNone(short_setup_rejection(scan, dated(bars)[-lookback:]))
+            self.assertIsNone(short_setup_rejection(scan, dated(rejected)[1 - lookback:]))
+            short = short_setup_rejection(scan, dated(rejected)[-lookback:])
+            self.assertEqual(short["reasons"], full["reasons"])
+            self.assertEqual(short["rejection_session_start"], f"{127 - lookback:03}")
+            self.assertEqual(short["rejection_session_end"], "126")
 
     def test_replay_uses_next_open_and_only_completed_forward_horizons(self):
         bars = dated(trend() + [candle(110)] * 10)
