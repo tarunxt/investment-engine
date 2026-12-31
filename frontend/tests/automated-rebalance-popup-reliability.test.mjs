@@ -101,6 +101,17 @@ test("shared order previews expose the correct broker in the close action", () =
   assert.doesNotMatch(workflowSource, /aria-label="Close Zerodha basket preview"/);
 });
 
+test("both OG basket presentations wait for verified history and pin the same sequence", () => {
+  const start = baseWorkflowSource.indexOf("const basketHistoryReady");
+  const launch = baseWorkflowSource.slice(start, baseWorkflowSource.indexOf("const selectionDisabled", start));
+  assert.match(launch, /isUs \? usHistoryReady : indiaHistoryReady/);
+  assert.match(launch, /auto_rebalance_sequence : latestWorkflow\?\.sequence/);
+  assert.match(launch, /!basketHistoryReady[^;]+!preferences\.ready/);
+  assert.match(launch, /if \(basketUnavailable\) return;/);
+  assert.match(launch, /liveSequence: basketSequence/);
+  assert.match(launch, /openIndmoneyBasketPreview\(basketSequence\)/);
+});
+
 test("stage cards keep every shortcut as an independent native button", () => {
   const tileStart = sharedTileSource.indexOf("function WorkflowStageTile");
   const tileEnd = sharedTileSource.length;

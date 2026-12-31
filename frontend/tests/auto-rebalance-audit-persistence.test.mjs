@@ -480,6 +480,7 @@ test("workflow card retains pending status and omits the failed-history banner",
   for (const status of ["pending", "failed"]) {
     const bindings = {
       indiaBoard:null, boardIssue:"", reloadBoard:()=>{}, apiService:{}, customStatuses:{},excludedExtras:{zerodha:[]},basketV2Enabled:true,
+      runtimeOwner: { id:7 },
       indiaScreeners:{library:{assigned:{og:["swing"]}},remove:()=>{}},indiaScorecardRemoval:{remove:()=>{}},
       TileRunSelection:{Provider:({children})=>children},CustomBoardTiles:()=>null,
       cards:["rebalance","technical","threats","pairwise"],
@@ -500,9 +501,10 @@ test("workflow card retains pending status and omits the failed-history banner",
       URLs: { routes: { console: { autoRebalanceRuns: () => "/console/auto-rebalance-runs?portfolio=zerodha" } } },
       formatTimestamp: () => "03 Oct", formatCompactStageTime: value => value ?? "Not available", isBusy: false, STAGE_ORDER: stages, now: 0,
       ZerodhaRunGate: ({ children }) => children, getBrokerStatus: () => {}, connectBroker: () => {},
-      WorkflowStageTile: ({ stage, onPlaceOrderClick, placeOrderLabel }) => createElement("div", null,
+      WorkflowStageTile: ({ stage, onPlaceOrderClick, onPlaceOrderV2Click, placeOrderLabel, placeOrderUnavailable }) => createElement("div", null,
         createElement("button", null, `View output ${stage}`),
-        onPlaceOrderClick && createElement("button", {onClick:onPlaceOrderClick}, placeOrderLabel)),
+        onPlaceOrderClick && createElement("button", {onClick:onPlaceOrderClick, disabled:Boolean(placeOrderUnavailable)}, placeOrderLabel),
+        onPlaceOrderV2Click && createElement("button", {onClick:onPlaceOrderV2Click, disabled:Boolean(placeOrderUnavailable)}, "View Final Basket 2")),
       stageLedger: false, ledgerView: "ledger", surface: undefined,
       WorkflowStageLedger: ({ children }) => createElement("div", null, children),
       indiaSelection:{ready:true,waitForParameters:false,select:()=>{}},usSelection:{ready:true,waitForParameters:false,select:()=>{}},
@@ -512,6 +514,8 @@ test("workflow card retains pending status and omits the failed-history banner",
     const card = new Function(...Object.keys(bindings), source)(...Object.values(bindings));
     const html = renderToStaticMarkup(card({ portfolio: "zerodha", title: "Run Zerodha Auto-Rebalance", buttonLabel: "Run" }));
     if (status === "pending") assert.match(html, /Completed outputs remain available/);
+    assert.match(html, /<button disabled="">View Final Basket<\/button>/);
+    assert.match(html, /<button disabled="">View Final Basket 2<\/button>/);
     const brokerBindings = { ...bindings, surface: { market: "india" } };
     const brokerCard = new Function(...Object.keys(brokerBindings), source)(...Object.values(brokerBindings));
     const brokerHtml = renderToStaticMarkup(brokerCard({ portfolio: "zerodha", title: "Run Zerodha Auto-Rebalance", buttonLabel: "Run" }));

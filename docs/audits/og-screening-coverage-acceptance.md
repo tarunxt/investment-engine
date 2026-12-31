@@ -144,6 +144,11 @@ Recurring mandatory checks (every US rule capture and each release):
   failure acceptance checks. Require nonzero eligible V1/V2 preview rows for
   both markets with verified quotes, spendable cash and costs, with broker
   submission guarded. A legitimately empty preview leaves this check open.
+- On a cold India or US page load, both basket entry buttons must wait for the
+  authoritative saved-workflow lookup. India also needs its saved scorecard
+  selection. After those reads settle, both buttons must use the same current
+  sequence, including an analysis-only saved run. Regress the fresh-load window
+  and the disabled controls in the stage views.
 
 ## 26 December 2026 — chart coverage and run-log investigation (OPEN)
 

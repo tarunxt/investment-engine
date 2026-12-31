@@ -306,9 +306,9 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
               </div>
             </article>
             {item.onPlaceOrderClick && (item.onPlaceOrderV2Click ? <div className="flex flex-wrap items-center justify-center gap-2">
-              <WorkflowBasketButton ready={basketReady} onClick={item.onPlaceOrderClick}>{item.placeOrderLabel ?? "Place Order"}</WorkflowBasketButton>
-              <WorkflowBasketButton ready={basketReady} onClick={item.onPlaceOrderV2Click}>View Final Basket 2</WorkflowBasketButton>
-            </div> : <WorkflowBasketButton ready={basketReady} onClick={item.onPlaceOrderClick}>{item.placeOrderLabel ?? "Place Order"}</WorkflowBasketButton>)}
+              <WorkflowBasketButton ready={basketReady} unavailable={item.placeOrderUnavailable} onClick={item.onPlaceOrderClick}>{item.placeOrderLabel ?? "Place Order"}</WorkflowBasketButton>
+              <WorkflowBasketButton ready={basketReady} unavailable={item.placeOrderUnavailable} onClick={item.onPlaceOrderV2Click}>View Final Basket 2</WorkflowBasketButton>
+            </div> : <WorkflowBasketButton ready={basketReady} unavailable={item.placeOrderUnavailable} onClick={item.onPlaceOrderClick}>{item.placeOrderLabel ?? "Place Order"}</WorkflowBasketButton>)}
           </div>;
         });
         return <section key={lane.title} className="flex min-w-0 flex-col items-stretch rounded-xl border border-slate-200 bg-white p-3">
@@ -430,8 +430,8 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
       </fieldset> : null}
       <div className="mt-3 flex flex-wrap gap-2">{stages.map(item => <span key={item.stage}>
         {item.onSyncNowClick ? <button type="button" className={control} onClick={item.onSyncNowClick}>Sync Now</button> : null}
-        {item.onPlaceOrderClick ? <button type="button" className="inline-flex min-h-9 items-center rounded-lg border border-indigo-700 bg-indigo-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2" onClick={item.onPlaceOrderClick}>{item.placeOrderLabel ?? "Place Order"}</button> : null}
-        {item.onPlaceOrderV2Click ? <button type="button" className="ml-2 inline-flex min-h-9 items-center rounded-lg border border-indigo-700 px-3 py-1.5 text-sm font-medium text-indigo-700 hover:bg-indigo-50 focus-visible:ring-2 focus-visible:ring-indigo-600" onClick={item.onPlaceOrderV2Click}>View Final Basket 2</button> : null}
+        {item.onPlaceOrderClick ? <button type="button" disabled={Boolean(item.placeOrderUnavailable)} title={item.placeOrderUnavailable} className="inline-flex min-h-9 items-center rounded-lg border border-indigo-700 bg-indigo-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2 disabled:opacity-50" onClick={item.onPlaceOrderClick}>{item.placeOrderLabel ?? "Place Order"}</button> : null}
+        {item.onPlaceOrderV2Click ? <button type="button" disabled={Boolean(item.placeOrderUnavailable)} title={item.placeOrderUnavailable} className="ml-2 inline-flex min-h-9 items-center rounded-lg border border-indigo-700 px-3 py-1.5 text-sm font-medium text-indigo-700 hover:bg-indigo-50 focus-visible:ring-2 focus-visible:ring-indigo-600 disabled:opacity-50" onClick={item.onPlaceOrderV2Click}>View Final Basket 2</button> : null}
       </span>)}</div>
     </section>
     <StageDurationBreakdownDialog open={Boolean(durationStage)} stageLabel={durationStage ? STAGE_METADATA[durationStage.stage].idle : ""} info={durationStage?.info ?? { state: "idle" }} now={durationStage?.now ?? 0} onClose={() => setDurationStage(null)} />
