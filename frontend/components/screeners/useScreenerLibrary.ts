@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiService } from "@/services/api";
+import { SCORECARD_READ_OPTIONS } from "@/lib/independentScorecards";
 import { workflowOwnedApi } from "@/lib/workflowOwnedApi";
 import { screenerApi, type Library, type Strategy } from "@/lib/screenerLibrary";
 import type { WorkflowOwner } from "@/lib/workflowOwnerLifetime";
@@ -19,7 +20,7 @@ export function useScreenerLibrary(owner: WorkflowOwner|null, market: "india" | 
     if (!owner || !enabled) return;
     let active = true;
     setError("");
-    client.get<Library>(screenerApi(market)).then(value => {
+    client.get<Library>(screenerApi(market), SCORECARD_READ_OPTIONS).then(value => {
       if (active) setLibrary(current => current && current.version > value.version ? current : value);
     }).catch(reason => { if (active) setError(String(reason)); });
     return () => { active = false; };
