@@ -139,6 +139,52 @@ async def test_india_tight_base_can_reject_a_verified_local_range_without_longer
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sessions,action_coverage,expected", [
+    (60, True, True),
+    (127, True, True),
+    (59, True, False),
+    (60, False, False),
+])
+async def test_india_reclaim_recovery_uses_verified_trailing_archive(
+    db_factory, monkeypatch, sessions, action_coverage, expected,
+):
+    from app.domains.bottom_fishing import archive_readiness
+    from app.domains.scorecards.og_advice_sources import india_tight_base_assessment
+    from app.domains.scorecards.og_chart_advice import BASE_RECLAIM
+
+    end = date(2026, 12, 29)
+    days = tuple((end - timedelta(days=offset)).isoformat() for offset in reversed(range(127)))
+    schedule = {day: day + "T15:30:00+05:30" for day in days}
+    cutoff = STAMP("2026-12-30T09:30:00+05:30")
+    monkeypatch.setattr(archive_readiness, "archive_scope", AsyncMock(return_value=({"NSE": schedule}, None, None, None)))
+    rows = {day: india_candle(INDIA, ISIN, day, schedule[day], cutoff.isoformat()) for day in days[-sessions:]}
+    identities = {INDIA: ISIN}
+    resolution = {"exchange": "NSE", "symbol": "ENRIN", "isin": ISIN}
+    receipts = []
+    async with db_factory.begin() as db:
+        await market_archive.store_bars(db, "india", identities, {INDIA: rows})
+        if action_coverage:
+            source = market_archive.nse_action_url(date.fromisoformat(days[-60]), end)
+            await market_archive.store_action_windows(db, identities, days[-60], days[-1], {ISIN: []}, source, cutoff)
+        charts, coverage = await india_tight_base_assessment(
+            db, [(resolution, None, None)], cutoff, setup=BASE_RECLAIM, recover=True,
+            allow_network=False, resolved_receipts=receipts,
+        )
+
+    assert charts == {}
+    assert coverage["unverified"] == int(not expected)
+    assert coverage.get("verified_short_window_rejections", 0) == int(expected)
+    if expected:
+        receipt, = receipts
+        assert receipt["status"] == "short_window_rejected"
+        assert receipt["required_sessions"] == 127
+        assert receipt["rejection_session_start"] == days[-60]
+        assert receipt["rejection_session_end"] == days[-1]
+    else:
+        assert not receipts
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("swing_high,action,expected", [(120, False, True), (108, False, False), (120, True, False)])
 async def test_india_trend_recheck_can_prove_excess_depth_from_sparse_exchange_trades(
     db_factory, monkeypatch, swing_high, action, expected,

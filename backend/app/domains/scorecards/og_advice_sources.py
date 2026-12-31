@@ -11,8 +11,8 @@ from .india_chart_recovery import ChartRecovery
 from .og_setup_gate import MAX_PULLBACK_PCT, PULLBACK_SESSIONS, TREND_PULLBACK, pullback_depth_floor
 from .og_setup_gate import POLICY as SETUP_POLICY
 from .og_chart_advice import (
-    CHANNEL_HISTORY_SESSIONS, POLICY, SETUPS, TIGHT_BASE, TIGHT_BASE_SESSIONS, TIGHT_BASE_WIDTH_SESSIONS, chart_summary,
-    fit, setup_fit,
+    BASE_RECLAIM, BASE_RECLAIM_MA_WINDOW, CHANNEL_HISTORY_SESSIONS, POLICY, SETUPS, TIGHT_BASE, TIGHT_BASE_SESSIONS,
+    TIGHT_BASE_WIDTH_SESSIONS, chart_summary, fit, setup_fit,
 )
 
 log = logging.getLogger(__name__)
@@ -72,13 +72,14 @@ async def _verified_trend_rejections(db, exact, archive, schedule, decision, obs
 
 
 async def archived_windows(db, market, identities, decision_cutoff, known_at, *, calendar_events=None, schedules=None,
-                           gaps=None, private=None, cached_owner=None, cached_report=None, allow_short=False, allowed_feeds=None,
+                           gaps=None, private=None, cached_owner=None, cached_report=None, rejection_windows=(), allowed_feeds=None,
                            required_sessions=CHANNEL_HISTORY_SESSIONS, decision_window=False, gap_details=None,
                            trend_rejections=None):
     decision = market_archive.timestamp(decision_cutoff)
     observed = market_archive.timestamp(known_at)
     if not decision or not observed or observed < decision:
         return {}
+    minimum_rejection_window = min(rejection_windows, default=required_sessions)
     if market == "india" and schedules is None and calendar_events is None:
         from .technical_sources import read_verified_calendar_events
 
@@ -115,8 +116,7 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                 dates = dict.fromkeys(exact, (next(iter(schedule)), next(reversed(schedule))))
             else:
                 dates = {listing: (rows[0][0], rows[-1][0]) for listing, rows in windows.items()
-                         if rows and (gaps is None or len(rows) >= (
-                             TIGHT_BASE_WIDTH_SESSIONS if allow_short else required_sessions))}
+                         if rows and (gaps is None or len(rows) >= minimum_rejection_window)}
             action_windows = await market_archive.read_action_windows(
                 db, exact, dates, observed, combine=gaps is not None or decision_window,
             )
@@ -132,9 +132,9 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                 await private.fill(exact, schedule, archive, action_windows, splits=splits)
                 observed = datetime.now(timezone.utc)
                 windows = {listing: _contiguous_same_feed(archive.get(listing, {}), schedule) for listing in exact}
-            if allow_short:
-                # A recent, verified window can rule out a base even when an older action interval is missing.
-                for size in (TIGHT_BASE_SESSIONS, TIGHT_BASE_WIDTH_SESSIONS):
+            if rejection_windows:
+                # The rule can reject on a recent window with independently verified action coverage.
+                for size in rejection_windows:
                     recent = {key: (rows[-size][0], rows[-1][0]) for key, rows in windows.items()
                               if key not in action_windows and len(rows) >= size}
                     recovered = await market_archive.read_action_windows(db, exact, recent, observed, combine=True)
@@ -171,7 +171,7 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
             if gaps is not None:
                 if len(rows) < required_sessions:
                     gaps[listing] = "bars"
-                    if not (allow_short and len(rows) >= TIGHT_BASE_WIDTH_SESSIONS and listing in action_windows):
+                    if not (rejection_windows and len(rows) >= minimum_rejection_window and listing in action_windows):
                         continue
                 else:
                     gaps.pop(listing, None)
@@ -295,12 +295,18 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
         known_at = datetime.now(timezone.utc) if recover else captured_at
         schedules, manifest, _, _ = await archive_scope(db, captured_at.astimezone(INDIA).date(),
                                                         min(known_at, captured_at), None, None, CHANNEL_HISTORY_SESSIONS)
+        rejection_windows = {
+            None: (TIGHT_BASE_SESSIONS, TIGHT_BASE_WIDTH_SESSIONS),
+            TIGHT_BASE: (TIGHT_BASE_SESSIONS, TIGHT_BASE_WIDTH_SESSIONS),
+            BASE_RECLAIM: (BASE_RECLAIM_MA_WINDOW,),
+        }.get(setup, ()) if recover else ()
 
         async def read(candidates, observed, private=None, use_cached=False):
             cache_args = {"cached_owner": owner, "cached_report": private_report} if use_cached else {}
             trend_rejections = {} if recover and setup == TREND_PULLBACK else None
             windows = await archived_windows(db, "india", candidates, captured_at, observed, schedules=schedules,
-                                             gaps=gaps, gap_details=gap_details if recover else None, allow_short=recover and setup in (None, TIGHT_BASE), private=private,
+                                             gaps=gaps, gap_details=gap_details if recover else None,
+                                             rejection_windows=rejection_windows, private=private,
                                              trend_rejections=trend_rejections, **cache_args)
             state.record_windows(windows, setup)
             for listing, evidence in (trend_rejections or {}).items():

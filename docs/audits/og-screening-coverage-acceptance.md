@@ -128,6 +128,9 @@ Recurring mandatory checks (every US rule capture and each release):
   and local pivot rules fail. A passing trailing window still needs all 127
   sessions before qualification. Test incomplete and invalid trailing data,
   equivalent full-window rejection reasons and append-only recovery receipts.
+  Verify the archive-to-recovery path also supplies the trailing window when
+  earlier candles or earlier action coverage are missing. Require verified
+  action evidence across the trailing window before accepting the rejection.
 - US #199 and #200. Preserve the original venue failures. Before closing the
   directory finding, verify that each full same-session Nasdaq and SEC receipt
   was available by its decision cutoff and satisfies the original CAP1 gates.
