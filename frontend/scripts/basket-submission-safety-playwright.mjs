@@ -37,7 +37,7 @@ let production=workflow.slice(0,workflow.indexOf('export function RebalanceWorkf
 production=production.replace(/from "(\.\.?\/[^"]+)"/g,(_,relative)=>'from '+JSON.stringify(path.resolve(sourceDir,relative)));
 production=production.replace('function getIndiaMarketStatus(now = new Date()) {','function realIndiaMarketStatus(now = new Date()) {')+'\nfunction getIndiaMarketStatus(){return {open:true,label:"Synthetic open market"};}\n';
 production=production.replace('StockDetailsButton,','FixtureUnusedStockDetailsButton,').replace('ScoreMatrixButton,','FixtureUnusedScoreMatrixButton,').replace('ConsensusBreakupButton,','FixtureUnusedConsensusBreakupButton,');
-const entry=production+"import React from 'react'; import {createRoot} from 'react-dom/client';\nsetWorkflowOwner(71); const fixtureOwner=captureWorkflowOwner();\nconst params=new URL(location.href).searchParams, mode=params.get('mode')??'never-sent';\nconst captured=new Date().toISOString();\nconst stock={key:'NSE:ADD',symbol:'ADD',exchange:'NSE',rows:[]};\nconst detail={calculatedScore:3,technicalScanSourceRunId:null};\nconst order={id:'add',symbol:'ADD',exchange:'NSE',side:'BUY',action:'Add more',units:5,baseUnits:5,currentUnits:1,price:100,lastPrice:100,amount:500,availableBalance:9900,percent:100,orderKind:'Market',stock,detail,technicalScan:null};\nconst snapshot={captured_at:captured,snapshot_date:captured.slice(0,10),holdings_count:1,available_margin:mode==='budget'?1:9900,holdings:[{exchange:'NSE',tradingsymbol:'ADD',quantity:1,t1_quantity:0,last_price:100}],holdings_market_value:100};\nif(mode==='budget'||mode==='stale'){snapshot.holdings_count=2;snapshot.holdings.push({exchange:'NSE',tradingsymbol:'OTHER',quantity:100,t1_quantity:0,last_price:100});}\n\nfunction Fixture(){\nconst analysisOnly=mode==='analysis-only'||mode==='analysis-empty';\nconst analysisEvidence=analysisOnly?{id:523,sequence:366,revision_id:522,updated_at:captured,analysis_only:true,selected_cards:['technical'],policy:{weights:{technical:100}},rows:mode==='analysis-empty'?[]:partialRows('NSE'),stage2_coverage:{successful:1,selected:4,holdings_available:true,sources:{swing:{status:'completed'},'trend-pullback':{status:'failed',error:'Same-run Screener.in capture timed out.'},'tight-base':{status:'failed',error:'Same-run Screener.in capture timed out.'},'base-reclaim':{status:'failed',error:'Same-run Screener.in capture timed out.'}}}}:undefined;\nconst [zerodhaBasketOrders]=useState(analysisOnly?[]:[order]),[selectedZerodhaBasketIds,setSelected]=useState(new Set(analysisOnly?[]:['add']));\nconst [zerodhaBasketError,setZerodhaBasketError]=useState(analysisOnly?'PARTIAL / ANALYSIS-ONLY — no executable orders':null),[zerodhaBasketPlacing,setZerodhaBasketPlacing]=useState(false),[zerodhaBasketSubmission,setZerodhaBasketSubmission]=useState(null);\nconst scoreRevision=mode==='india-freeze'?{finalId:356,sequence:356,finalRows:new Map([['NSE:ADD',{listing:'NSE:ADD',symbol:'ADD',exchange:'NSE',isin:'IN0000000001',final:100,signed:100,status:'Complete',scores:{technical:100},settled:1,units:1,value:100,action:'Add more'}]]),divisors:[],differences:[],saved:new Map(),originals:new Map()}:null,zerodhaOrderSubmissionBlockedReason=null,zerodhaExecutionMode='direct_market';\nconst [portfolio,setPortfolio]=useState(analysisOnly?null:snapshot);\nconst basketSafety=useBasketSubmissionSafety(71),zerodhaBasketLtpRefreshing=false,zerodhaBasketDetailsData={portfolioSnapshot:portfolio},setSelectedZerodhaBasketIds=setSelected;\nconst [open,setOpen]=useState(true),zerodhaBasketOpen=open; const [view,setView]=useState(params.get('presentation')==='v2'?'v2':'v1');\nconst runtimeOwner=fixtureOwner,zerodhaBasketLoading=false;\nconst zerodhaBasketPreparation=analysisOnly?'unavailable':'ready';\nconst zerodhaPreparation=useRef(0),zerodhaBasketRequest=useRef();\nconst openZerodhaBasketPreview=useCallback(async (_request,portfolio)=>{window.fixtureRebuild=portfolio.captured_at;setPortfolio(portfolio);setSelected(new Set());},[]);\n__RECONCILIATION__\n__RECOVERY__\nconst placeSelectedZerodhaBasketOrders=__CALLBACK__;\nwindow.fixtureSubmit=()=>placeSelectedZerodhaBasketOrders([{...order,units:9,amount:900,draftContext:{action:'Add More',source:'Upstox race fixture',asOf:new Date(Date.now()-(mode==='stale'?180000:0)).toISOString()}}]);\nwindow.fixtureState={error:zerodhaBasketError,placing:zerodhaBasketPlacing,selected:[...selectedZerodhaBasketIds],blocked:basketSafety.blockedReason,staleAfterBasketReconciliation};\nreturn <><button onClick={()=>setOpen(true)}>Reopen fixture</button>{open&&<ScopedZerodhaBasketPreviewDialog open={true} presentation={view} onPresentationChange={setView} scoreRevision={scoreRevision} loading={false} error={zerodhaBasketError} orders={zerodhaBasketOrders} allocationUniverse={analysisOnly?[]:[{stock,detail,formulaScore:3,formulaAction:'Add more'}]} scoreSourceRuns={[]} selectedIds={selectedZerodhaBasketIds} onClose={()=>setOpen(false)} onToggle={id=>setSelected(s=>s.has(id)?new Set():new Set([id]))} onToggleAll={()=>{}} onToggleSection={()=>{}} onOrderKindChange={()=>{}} onPercentChange={()=>{}} onUnitsChange={()=>{}} onPlaceOrder={placeSelectedZerodhaBasketOrders} placing={zerodhaBasketPlacing} directMarketAvailable={true} orderSubmissionBlockedReason={basketAttemptNotice??(staleAfterBasketReconciliation?'Review refreshed basket':null)} selectionLocked={Boolean(pendingBasketAttempt||staleAfterBasketReconciliation)} receiptReview={pendingBasketAttempt?{startedAt:pendingBasketAttempt.startedAt,...receiptCheck}:undefined} executionMode='direct_market' onExecutionModeChange={()=>{}} onRefreshLtp={()=>{}} ltpRefreshing={false} ltpRefreshedAt={captured} submission={zerodhaBasketSubmission} detailsData={{portfolioSnapshot:portfolio,analysisOnly:analysisEvidence}} historicalRows={[]} formulaConfig={{}} onFormulaConfigChange={()=>{}} buyThreshold={1.5} buyThresholdDraft='1.5' onBuyThresholdDraftChange={()=>{}} />}</>;\n}\ncreateRoot(document.getElementById('root')).render(<Fixture/>);\n\nfunction StockDetailsButton(){return null} function ScoreMatrixButton(){return null} function ConsensusBreakupButton(){return null}\n".replace('__CALLBACK__',callbackSource).replace('__RECONCILIATION__',reconciliationSource).replace('__RECOVERY__',recoverySource);
+const entry=production+"import React from 'react'; import {createRoot} from 'react-dom/client';\nsetWorkflowOwner(71); const fixtureOwner=captureWorkflowOwner();\nconst params=new URL(location.href).searchParams, mode=params.get('mode')??'never-sent';\nconst captured=new Date().toISOString();\nconst stock={key:'NSE:ADD',symbol:'ADD',exchange:'NSE',rows:[]};\nconst detail={calculatedScore:3,technicalScanSourceRunId:null};\nconst order={id:'add',symbol:'ADD',exchange:'NSE',side:'BUY',action:'Add more',units:5,baseUnits:5,currentUnits:1,price:100,lastPrice:100,amount:500,availableBalance:9900,percent:100,orderKind:'Market',stock,detail,technicalScan:null};\nconst snapshot={captured_at:captured,snapshot_date:captured.slice(0,10),holdings_count:1,available_margin:mode==='budget'?1:9900,holdings:[{exchange:'NSE',tradingsymbol:'ADD',quantity:1,t1_quantity:0,last_price:100}],holdings_market_value:100};\nif(mode==='budget'||mode==='stale'){snapshot.holdings_count=2;snapshot.holdings.push({exchange:'NSE',tradingsymbol:'OTHER',quantity:100,t1_quantity:0,last_price:100});}\n\nfunction Fixture(){\nconst analysisOnly=mode==='analysis-only'||mode==='analysis-empty';\nconst analysisCapture={...snapshot,available_margin:50,holdings_market_value:50,holdings:[{exchange:'NSE',tradingsymbol:'SAVED',quantity:2,t1_quantity:0,last_price:25,average_price:20}]};\nconst analysisEvidence=analysisOnly?{id:523,sequence:366,revision_id:522,updated_at:captured,analysis_only:true,selected_cards:['technical'],policy:{weights:{technical:100}},rows:mode==='analysis-empty'?[]:partialRows('NSE'),stage2_coverage:{successful:1,selected:4,holdings_available:true,sources:{swing:{status:'completed'},'trend-pullback':{status:'failed',error:'Same-run Screener.in capture timed out.'},'tight-base':{status:'failed',error:'Same-run Screener.in capture timed out.'},'base-reclaim':{status:'failed',error:'Same-run Screener.in capture timed out.'}}}}:undefined;\nconst [zerodhaBasketOrders]=useState(analysisOnly?[]:[order]),[selectedZerodhaBasketIds,setSelected]=useState(new Set(analysisOnly?[]:['add']));\nconst [zerodhaBasketError,setZerodhaBasketError]=useState(analysisOnly?'PARTIAL / ANALYSIS-ONLY — no executable orders':null),[zerodhaBasketPlacing,setZerodhaBasketPlacing]=useState(false),[zerodhaBasketSubmission,setZerodhaBasketSubmission]=useState(null);\nconst scoreRevision=mode==='india-freeze'?{finalId:356,sequence:356,finalRows:new Map([['NSE:ADD',{listing:'NSE:ADD',symbol:'ADD',exchange:'NSE',isin:'IN0000000001',final:100,signed:100,status:'Complete',scores:{technical:100},settled:1,units:1,value:100,action:'Add more'}]]),divisors:[],differences:[],saved:new Map(),originals:new Map()}:null,zerodhaOrderSubmissionBlockedReason=null,zerodhaExecutionMode='direct_market';\nconst [portfolio,setPortfolio]=useState(analysisOnly?null:snapshot);\nconst basketSafety=useBasketSubmissionSafety(71),zerodhaBasketLtpRefreshing=false,zerodhaBasketDetailsData={portfolioSnapshot:portfolio},setSelectedZerodhaBasketIds=setSelected;\nconst [open,setOpen]=useState(true),zerodhaBasketOpen=open; const [view,setView]=useState(params.get('presentation')==='v2'?'v2':'v1');\nconst runtimeOwner=fixtureOwner,zerodhaBasketLoading=false;\nconst zerodhaBasketPreparation=analysisOnly?'unavailable':'ready';\nconst zerodhaPreparation=useRef(0),zerodhaBasketRequest=useRef();\nconst openZerodhaBasketPreview=useCallback(async (_request,portfolio)=>{window.fixtureRebuild=portfolio.captured_at;setPortfolio(portfolio);setSelected(new Set());},[]);\n__RECONCILIATION__\n__RECOVERY__\nconst placeSelectedZerodhaBasketOrders=__CALLBACK__;\nwindow.fixtureSubmit=()=>placeSelectedZerodhaBasketOrders([{...order,units:9,amount:900,draftContext:{action:'Add More',source:'Upstox race fixture',asOf:new Date(Date.now()-(mode==='stale'?180000:0)).toISOString()}}]);\nwindow.fixtureState={error:zerodhaBasketError,placing:zerodhaBasketPlacing,selected:[...selectedZerodhaBasketIds],blocked:basketSafety.blockedReason,staleAfterBasketReconciliation};\nreturn <><button onClick={()=>setOpen(true)}>Reopen fixture</button>{open&&<ScopedZerodhaBasketPreviewDialog open={true} presentation={view} onPresentationChange={setView} scoreRevision={scoreRevision} loading={false} error={zerodhaBasketError} orders={zerodhaBasketOrders} allocationUniverse={analysisOnly?[]:[{stock,detail,formulaScore:3,formulaAction:'Add more'}]} scoreSourceRuns={[]} selectedIds={selectedZerodhaBasketIds} onClose={()=>setOpen(false)} onToggle={id=>setSelected(s=>s.has(id)?new Set():new Set([id]))} onToggleAll={()=>{}} onToggleSection={()=>{}} onOrderKindChange={()=>{}} onPercentChange={()=>{}} onUnitsChange={()=>{}} onPlaceOrder={placeSelectedZerodhaBasketOrders} placing={zerodhaBasketPlacing} directMarketAvailable={true} orderSubmissionBlockedReason={basketAttemptNotice??(staleAfterBasketReconciliation?'Review refreshed basket':null)} selectionLocked={Boolean(pendingBasketAttempt||staleAfterBasketReconciliation)} receiptReview={pendingBasketAttempt?{startedAt:pendingBasketAttempt.startedAt,...receiptCheck}:undefined} executionMode='direct_market' onExecutionModeChange={()=>{}} onRefreshLtp={()=>{}} ltpRefreshing={false} ltpRefreshedAt={captured} submission={zerodhaBasketSubmission} widthOwner={analysisOnly?71:undefined} detailsData={{portfolioSnapshot:portfolio,analysisOnly:analysisEvidence,analysisOnlyIndiaSnapshot:analysisOnly&&mode!=='analysis-empty'?analysisCapture:null}} historicalRows={[]} formulaConfig={{}} onFormulaConfigChange={()=>{}} buyThreshold={1.5} buyThresholdDraft='1.5' onBuyThresholdDraftChange={()=>{}} />}</>;\n}\ncreateRoot(document.getElementById('root')).render(<Fixture/>);\n\nfunction StockDetailsButton(){return null} function ScoreMatrixButton(){return null} function ConsensusBreakupButton(){return null}\n".replace('__CALLBACK__',callbackSource).replace('__RECONCILIATION__',reconciliationSource).replace('__RECOVERY__',recoverySource);
 const swingFixture = `
 function SwingFixture() {
   const [open, setOpen] = useState(true);
@@ -61,12 +61,14 @@ function SwingFixture() {
 `;
 const usFixture = `
 function partialRows(exchange) {
+ const units=exchange==='NSE'?2:0.43219876;
  return [
   {listing:exchange+':SAVED',symbol:'SAVED',exchange,name:'Saved fixture stock',rank:1,final:75.25,status:'Provisional',
-   scores:{technical:75.25},screeners:['Saved fixture screener'],units:0.43219876,price:25,value:10.8,analysis_action:'Trim',
+   scores:{technical:75.25},screeners:['Saved fixture screener'],units,settled:units,price:25,value:units*25,analysis_action:'Trim',
+   origin:'holding',identity:exchange==='NASDAQ'?'us:'+JSON.stringify(['SEC:SAVED','XNAS','SAVED']):undefined,
    action:null,suggested_units:null,trade_eligible:false},
   {listing:exchange+':ZERO',symbol:'ZERO',exchange,name:'Zero score fixture stock',rank:2,final:0,status:'Provisional',
-   scores:{technical:0},units:0,analysis_action:null,action:null,suggested_units:null,trade_eligible:false},
+   scores:{technical:0},origin:'candidate',units:0,analysis_action:null,action:null,suggested_units:null,trade_eligible:false},
  ];
 }
 const usStocks = [{symbol:'FIXSELL',settled:0.43219876,value:60,score:0,action:'Sell All',price:42.26}, {symbol:'FIXBUY',settled:0,value:0,score:100,action:'Buy New',price:15}];
@@ -75,16 +77,20 @@ const usRevision={finalId:124,sequence:184,capturedAt:captured,finalRows:new Map
 const usUniverse=usRows.map(row=>({stock:{key:row.listing,symbol:row.symbol,exchange:row.exchange,rows:[],usIdentity:{holdingSafe:true}},detail:{calculatedScore:row.score,calculatedAction:row.action,technicalScanSourceRunId:null},formulaScore:row.score,formulaAction:row.action}));
 const usOrders=usRows.map((row,i)=>({id:'us-'+i,symbol:row.symbol,exchange:row.exchange,side:i?'BUY':'SELL',action:row.action,units:i?1:row.settled,baseUnits:i?1:row.settled,currentUnits:row.settled,price:row.price,lastPrice:row.price,amount:i?15:row.settled*row.price,availableBalance:940,percent:100,orderKind:'Market',stock:usUniverse[i].stock,detail:usUniverse[i].detail,technicalScan:null}));
 const usSnapshot={captured_at:captured,snapshot_date:captured.slice(0,10),parse_status:'parsed',holdings_count:1,reported_holdings_count:1,wallet_balance:940,current_value:60,holdings:[{symbol:'FIXSELL',quantity:0.43219876,current_value:60,invested_value:50}]};
+const partialUsSnapshot={...usSnapshot,id:205,holdings:[{symbol:'SAVED',quantity:0.43219876,current_value:0.43219876*25,invested_value:0.43219876*20,market_price:25,average_price:20}]};
+const partialUsFinal={
+ id:624,sequence:200,revision_id:623,updated_at:captured,analysis_only:true,selected_cards:['technical'],
+ snapshot_id:205,snapshot_at:captured,policy:{weights:{technical:100}},rows:partialRows('NASDAQ'),
+ stage2_coverage:{status:'partial',analysis_only:true,holdings:1,successful:1,selected:4,sources:{'trend-pullback':{status:'failed',error:'Saved directory unavailable.'}}},
+};
+const partialUsReceipt=partialUsBuyHistoryReceipt(partialUsFinal,partialUsSnapshot,200);
+if(!partialUsReceipt)throw Error('Invalid saved US portfolio fixture');
 function UsFixture(){
  const partial=mode==='us-analysis-only';
  const [selected,setSelected]=useState(new Set()),[view,setView]=useState(params.get('presentation')==='v2'?'v2':'v1');
  function toggle(id){setSelected(previous=>{const next=new Set(previous); if(next.has(id))next.delete(id);else next.add(id);return next;});}
  function toggleAll(ids){setSelected(previous=>{const next=new Set(previous),all=ids.every(id=>next.has(id));for(const id of ids)all?next.delete(id):next.add(id);return next;});}
- return <ScopedZerodhaBasketPreviewDialog open={true} presentation={view} onPresentationChange={setView} loading={false} error={partial?'PARTIAL / ANALYSIS-ONLY — no executable orders':null} orders={partial?[]:usOrders} allocationUniverse={partial?[]:usUniverse} scoreSourceRuns={[]} selectedIds={selected} onClose={()=>{}} onToggle={toggle} onToggleAll={toggleAll} onToggleSection={(_,ids)=>toggleAll(ids)} onOrderKindChange={()=>{}} onPercentChange={()=>{}} onUnitsChange={()=>{}} onPlaceOrder={()=>{window.unexpectedUSExecution=(window.unexpectedUSExecution??0)+1;}} placing={false} detailsData={partial?{portfolioSnapshot:null,partialBuyHistory:null,analysisOnly:{
-   id:624,sequence:200,revision_id:623,updated_at:captured,analysis_only:true,selected_cards:['technical'],
-   policy:{weights:{technical:100}},rows:partialRows('NASDAQ'),
-   stage2_coverage:{successful:1,selected:4,sources:{'trend-pullback':{status:'failed',error:'Saved directory unavailable.'}}},
-  }}:{portfolioSnapshot:usSnapshot}} historicalRows={[]} formulaConfig={{}} onFormulaConfigChange={()=>{}} buyThreshold={1.5} buyThresholdDraft='1.5' onBuyThresholdDraftChange={()=>{}} tradingViewMarket="us" basketBrokerLabel="IndMoney" basketCurrency="USD" basketTitle="IndMoney Final Order Basket" primaryButtonLabel="Review Final Order" scoreRevision={partial?undefined:usRevision} />;
+ return <ScopedZerodhaBasketPreviewDialog open={true} presentation={view} onPresentationChange={setView} loading={false} error={partial?'PARTIAL / ANALYSIS-ONLY — no executable orders':null} orders={partial?[]:usOrders} allocationUniverse={partial?[]:usUniverse} scoreSourceRuns={[]} selectedIds={selected} onClose={()=>{}} onToggle={toggle} onToggleAll={toggleAll} onToggleSection={(_,ids)=>toggleAll(ids)} onOrderKindChange={()=>{}} onPercentChange={()=>{}} onUnitsChange={()=>{}} onPlaceOrder={()=>{window.unexpectedUSExecution=(window.unexpectedUSExecution??0)+1;}} placing={false} widthOwner={partial?71:undefined} detailsData={partial?{portfolioSnapshot:null,partialBuyHistory:partialUsReceipt,analysisOnly:partialUsFinal}:{portfolioSnapshot:usSnapshot}} historicalRows={[]} formulaConfig={{}} onFormulaConfigChange={()=>{}} buyThreshold={1.5} buyThresholdDraft='1.5' onBuyThresholdDraftChange={()=>{}} tradingViewMarket="us" basketBrokerLabel="IndMoney" basketCurrency="USD" basketTitle="IndMoney Final Order Basket" primaryButtonLabel="Review Final Order" scoreRevision={partial?undefined:usRevision} />;
 }
 `;
 await writeFile(path.join(temporary,'entry.tsx'),entry
@@ -94,9 +100,26 @@ await writeFile(path.join(temporary,'api.ts'),"export class APIError extends Err
 // Synthetic broker read/approval responses. No URL outside localhost is permitted.
 await writeFile(path.join(temporary,'api.ts'),(await readFile(path.join(temporary,'api.ts'),'utf8'))+`
 const indiaHistory=apiService.getBasketScoreHistory;
-apiService.getBasketScoreHistory=async p=>p.market!=='us'?indiaHistory(p):({market:'us',symbols:p.symbols,days:p.days,as_of:p.as_of,window_start:new Date(Date.parse(p.as_of)-p.days*86400000).toISOString(),timezone:'UTC',truncated:false,notes:[],observations:[],basis:'workflow_final',workflow_finals:[]});
+apiService.getBasketScoreHistory=async p=>{
+ if (p.as_of && p.symbols.includes('SAVED')) {
+   const exchange=p.market==='india'?'NSE':'NASDAQ';
+   return {market:p.market,symbols:p.symbols,days:p.days,as_of:p.as_of,window_start:new Date(Date.parse(p.as_of)-p.days*86400000).toISOString(),
+     timezone:'UTC',truncated:false,notes:[],observations:[],basis:'workflow_final',
+     workflow_finals:[{sequence:1,symbol:'SAVED',exchange,score:54,covered_at:new Date(Date.parse(p.as_of)-3600000).toISOString()},
+       {sequence:2,symbol:'SAVED',exchange,score:62,covered_at:p.as_of}]};
+ }
+ if (p.market!=='us') return indiaHistory(p);
+ return {market:'us',symbols:p.symbols,days:p.days,as_of:p.as_of,window_start:new Date(Date.parse(p.as_of)-p.days*86400000).toISOString(),
+   timezone:'UTC',truncated:false,notes:[],observations:[],basis:'workflow_final',workflow_finals:[]};
+};
+apiService.getWorkflowScoreChart=async ({as_of})=>({start:new Date(Date.parse(as_of)-5*86400000).toISOString(),end:as_of,scores:[],purchases:[]});
 apiService.indmoneyDisplayQuotes=async keys=>{const at=new Date().toISOString();return {provider:'Alpaca',feed:'iex',checked_at:at,missing:[],quote_estimates:[],quotes:keys.map(instrument=>({instrument,provider:'Alpaca',feed:'iex',currency:'USD',security_id:instrument,listing_mic:'XNAS',share_class:'common',price:instrument.endsWith('FIXSELL')?42.26:15,as_of:at,received_at:at,source:'US vendor Alpaca · IEX offline fixture'}))};};
-apiService.post=async (endpoint,body)=>{if(endpoint.endsWith('/approvals')){window.fixtureApprovals??=[];window.fixtureApprovals.push({endpoint,body:structuredClone(body)});return {id:55,approved_at:new Date().toISOString()};}if(endpoint.endsWith('/read'))return {};throw Error('Unexpected fixture POST: '+endpoint);};
+apiService.post=async (endpoint,body)=>{if(endpoint.endsWith('/approvals')){window.fixtureApprovals??=[];window.fixtureApprovals.push({endpoint,body:structuredClone(body)});return {id:55,approved_at:new Date().toISOString()};}if(endpoint.endsWith('/buy-history/read')&&body.listings?.some(row=>row.symbol==='SAVED')){
+ const {exchange}=body.listings.find(row=>row.symbol==='SAVED');
+ const units=exchange==='NSE'?2:0.43219876;
+ return {[exchange+':SAVED']:[{id:19,symbol:'SAVED',exchange,side:'BUY',trade_date:'2026-01-09',executed_at:'2026-01-09T12:00:00Z',
+   quantity:units,price:20,purchase_workflow_sequence:159,purchase_final_score:60,purchase_score:57,purchase_score_count:2,buy_screeners:['Original purchase screener']}]};
+}if(endpoint.endsWith('/read'))return {};throw Error('Unexpected fixture POST: '+endpoint);};
 `);
 await writeFile(path.join(temporary,'loader.cjs'),`const ts=require(${JSON.stringify(require.resolve('typescript'))});module.exports=function(s){return ts.transpileModule(s,{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2020},fileName:this.resourcePath}).outputText;};`);
 await writeFile(path.join(temporary,'css-loader.cjs'),`module.exports=function(s){const names=[...s.matchAll(/\\.([a-zA-Z_][\\w-]*)/g)].map(m=>m[1]);return 'module.exports='+JSON.stringify(Object.fromEntries(names.map(n=>[n,n])))+';';};`);
@@ -319,23 +342,53 @@ try{
    assert.match(await saved.innerText(),/Saved fixture screener/);
    assert.match(await saved.innerText(),/Trim/);
    assert.equal(await zero.getByRole('button',{name:'0.00 / 100',exact:true}).count(),1);
-   assert.equal(await preview.getByRole('checkbox').count(),0);
+   assert.equal(await preview.locator('input[type=checkbox]:enabled').count(),0);
    assert.equal(await preview.locator('[data-basket-v2-executable="true"]').count(),0);
    await saved.getByRole('button',{name:'75.25 / 100',exact:true}).click();
    const savedScore=dialog.page().getByRole('dialog',{name:'Current Workflow final score',exact:true});
    await savedScore.getByText('Saved workflow calculation',{exact:true}).waitFor();
    assert.equal(await savedScore.getByRole('button',{name:'Refresh scores and basket',exact:true}).count(),0);
    await savedScore.getByRole('button',{name:'Done',exact:true}).click();
-   const fullHeader=preview.locator('th[data-column-label="scorecard:technical"]');
    const allColumns=dialog.getByRole('button',{name:'All columns',exact:true});
+   const headerIds = () => preview.locator('thead th[data-basket-column]:visible').evaluateAll(headers=>headers.map(header=>header.getAttribute('data-basket-column')));
+   const broker=exchange==='NSE'?'Zerodha':'Indmoney';
+   const dateFields=['Buy Date','Buy Screener','Purchase Workflow','Purchase-time final score','Buy Qty','Buy Price',
+     'Buy Amount','Current Value','P&L','Net chg.','Day chg.','5-day mean of Workflow final score at the time of purchase'];
+   const initial=['Selection','Stock','Buy History','Screener','Score','Consensus','Side','Historical Weighted Score','Entry','Current Weight','Target Weight',
+     'Weight Difference','Action New',`Action ${broker} Stocks`,`Action ${broker} Amount`,`Target ${broker} Stocks`,`Target ${broker} Amount`,
+     'Units','%',exchange==='NSE'?'Upstox LTP':'Vendor LTP','Quoted LTP','Limit Price','Amount','Order Type','Status'];
+   if (await allColumns.count()) await allColumns.click();
+   const buy = preview.getByRole('button',{name:'Buy History',exact:true});
+   const scores = preview.getByRole('button',{name:'Show scorecard columns',exact:true});
+   assert.deepEqual(await headerIds(),initial);
+   const priorMean = saved.getByRole('button',{name:'SAVED Historical Weighted Score calculation',exact:true}).filter({hasText:'58.00000'});
+   await priorMean.waitFor();
+   await priorMean.click();
+   const meanDetail = dialog.page().getByRole('dialog',{name:'5-day mean of Workflow final score',exact:true});
+   await meanDetail.getByText('Mean Workflow final score',{exact:true}).waitFor();
+   assert.match(await meanDetail.innerText(),/58 \/ 100/);
+   await meanDetail.getByRole('button',{name:'Done',exact:true}).click();
+   await scores.click();
+   const technical=preview.locator('th[data-column-label="scorecard:technical"]');
+   await technical.waitFor({state:'visible'});
+   assert.match(await technical.innerText(),/^Technical/);
+   await buy.click();
+   await preview.getByText('Original purchase screener',{exact:true}).first().waitFor();
+   const expanded = [...initial];
+   expanded.splice(expanded.indexOf('Score')+1,0,'scorecard:technical');
+   expanded.splice(expanded.indexOf('Buy History')+1,0,...dateFields);
+   assert.deepEqual(await headerIds(),expanded);
+   assert.match(await saved.locator('td[data-basket-column="Current Weight"]').innerText(),/^[0-9.]+%$/);
+   assert.equal(await saved.locator('td[data-basket-column="Units"]').innerText(),'—');
+   await buy.click();
+   await dialog.getByRole('button',{name:'Hide scorecard columns',exact:true}).click();
+   await technical.waitFor({state:'detached'});
    if (await allColumns.count()) {
      await dialog.getByRole('button',{name:'Compact',exact:true}).click();
-     await fullHeader.waitFor({state:'detached'});
+     await preview.locator('th[data-basket-column="Historical Weighted Score"]').waitFor({state:'hidden'});
      await allColumns.click();
+     await preview.locator('th[data-basket-column="Historical Weighted Score"]').waitFor({state:'visible'});
    }
-   await fullHeader.waitFor({state:'visible'});
-   assert.match(await fullHeader.innerText(),/^Technical/);
-   assert.match(await saved.innerText(),/0\.43219876/);
  };
  const checkAnalysisOrderTable=async()=>{
    await partialResult.waitFor();
@@ -377,7 +430,7 @@ try{
    assert.equal(await partialUs.getByRole('button',{name:'Copy selected orders',exact:true}).count(),0);
    assert.equal(await partialUs.getByRole('link',{name:'View US run #200 evidence'}).getAttribute('href'),'/console/auto-rebalance-runs/indmoneyUs/200');
    assert.match(await partialUs.getByRole('list',{name:'Incomplete Stage 2 sources'}).innerText(),/Saved directory unavailable/);
-   await partialUs.getByText('Saved partial holdings acquisition history not assessed: exact frozen receipt unavailable.',{exact:true}).waitFor();
+   await partialUs.getByRole('region',{name:'Saved partial holdings acquisition history',exact:true}).waitFor();
  };
  await checkPartialUs();
  await partialUs.getByRole('button',{name:presentation==='v1'?'Switch to Basket 2':'Switch to original Basket',exact:true}).click();
