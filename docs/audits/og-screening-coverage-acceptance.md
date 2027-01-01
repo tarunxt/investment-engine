@@ -351,6 +351,20 @@ before safe corrected publication. Neither new release nor full all-stage log
 acceptance is claimed. No paid API, order, containment change or historical
 rewrite. Exact PR evidence: issue comments 8099282399, 8099407944.
 
+### INOXGREEN market-discovery basis regression
+
+Keep the audit receipt tied to INOXGREEN, NSE ISIN INE510W01014, and the
+31 July 2026 demerger. The NSE listing circular assigns the ex-date
+session to the opening call auction. The two official NSE cash archives
+record the 30 July cum-date close at INR 175.25 and the 31 July auction
+open at INR 174.00, with the same ISIN moving from EQ to BE.
+Use 174.00 / 175.25 as the exchange-discovery adjustment for dates before
+the action. Retain the published price receipts and action notice.
+The share volumes and ex-date and later prices retain their original values.
+The control verifies the public-availability gate, exact action and
+127-session admission independently. A later or different listing's
+price remains excluded.
+
 ### 27 December — India #362 follow-up acceptance (open, not deployed)
 The three live saved inputs were Trend 6593 / pinned revision 6603, Tight Base
 6589 / 6600, Base & Reclaim 6586 / 6597. At the UI inspection the captures

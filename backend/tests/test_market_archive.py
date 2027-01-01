@@ -495,12 +495,26 @@ async def test_repair_uses_retained_bse_file_for_historical_isin_during_network_
 
 
 @pytest.mark.asyncio
-async def test_chart_uses_published_triveni_price_basis_without_adjusting_volume(db_factory):
+@pytest.mark.parametrize(
+    ("listing", "isin", "days", "known_by", "factor", "reason", "evidence"),
+    [
+        (
+            "NSE:TRIVENI", "INE256C01024", ("2026-07-21", "2026-07-22", "2026-07-23"),
+            "2026-08-04T00:00:00+05:30", 0.866, "verified_demerger_chart_basis",
+            "_COST_OF_ACQUISITION_TPTL.pdf",
+        ),
+        (
+            "NSE:INOXGREEN", "INE510W01014", ("2026-07-30", "2026-07-31", "2026-08-03"),
+            "2026-08-01T00:00:00+05:30", 174.0 / 175.25, "verified_demerger_price_discovery",
+            "20260731_F_0000.csv.zip",
+        ),
+    ],
+)
+async def test_chart_uses_verified_demerger_price_basis_without_adjusting_volume(
+        db_factory, listing, isin, days, known_by, factor, reason, evidence):
     from app.domains.runs.log_safety import safe_details
     from app.domains.scorecards.og_advice_sources import archived_windows
 
-    listing, isin = "NSE:TRIVENI", "INE256C01024"
-    days = ("2026-07-21", "2026-07-22", "2026-07-23")
     schedule = {day: day + "T15:30:00+05:30" for day in days}
     decision = STAMP("2026-12-29T16:00:00+05:30")
     event = {"date": days[1], "kind": "Demerger", "multiplier": None}
@@ -514,17 +528,21 @@ async def test_chart_uses_published_triveni_price_basis_without_adjusting_volume
         opts = {"schedules": {"NSE": schedule}, "required_sessions": len(days)}
         details = {}
         windows = await archived_windows(db, "india", identities, decision, decision, gaps={}, gap_details=details, **opts)
-        early = await archived_windows(db, "india", identities, STAMP(schedule[days[-1]]), decision, gaps={}, **opts)
+        early_cutoff = STAMP(known_by) - timedelta(seconds=1)
+        early_schedule = {day: close for day, close in schedule.items() if STAMP(close) <= early_cutoff}
+        early = await archived_windows(db, "india", identities, early_cutoff, decision, gaps={},
+                                       schedules={"NSE": early_schedule}, required_sessions=len(early_schedule))
 
     bars = dict(windows[listing]["bars"])
-    expected_pre = tuple(original[days[0]][field] * 0.866 for field in ("open", "high", "low", "close"))
+    expected_pre = tuple(original[days[0]][field] * factor for field in ("open", "high", "low", "close"))
     assert bars[days[0]] == pytest.approx((*expected_pre, 30))
     assert bars[days[1]][3:] == (102, 30)
     assert details[listing]["normalized_sessions"] == len(days)
     audit = safe_details({"listing_coverage": [details[listing]]})["listing_coverage"][0]
-    assert audit["action_receipts"][0]["price_factor"] == 0.866
+    assert audit["action_receipts"][0]["price_factor"] == pytest.approx(factor)
     assert audit["action_receipts"][0]["volume_factor"] == 1
-    assert any(source["url"].endswith("_COST_OF_ACQUISITION_TPTL.pdf") for source in audit["action_sources"])
+    assert audit["action_receipts"][0]["reason"] == reason
+    assert any(source["url"].endswith(evidence) for source in audit["action_sources"])
     assert days[0] not in dict(early[listing]["bars"])
 
 

@@ -100,6 +100,7 @@ def _url(value):
             and (parts.hostname, parts.path) in {
                 ("millworksindia.com", "/wp-content/uploads/2026/11/Financial-Result_30.09.2026.pdf"),
                 ("www.bseindia.com", "/downloads/UploadDocs/Notices/20260720-24/20260720-24.pdf"),
+                ("www.nseindia.in", "/static/products-services/equity-market-special-pre-open-session"),
             }):
         return f"https://{parts.hostname}{parts.path}"
     if (parts.scheme == "https" and parts.netloc == "nsearchives.nseindia.com"
